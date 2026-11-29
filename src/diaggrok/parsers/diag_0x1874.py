@@ -177,6 +177,62 @@ structurally.
       N/A (0x1874 not in their tables — internal MCPM log). 0x60 = not
       MCPM-field-relevant.
 
+## Layout for version=0x0b (50 bytes, SDX62 TCL MW513U)
+
+The v=0x0c layout at the v=0x0c offsets under version byte 0x0b, from a
+different SDX62 firmware build (TCL MW513U MW513U_00_02.00_68 / _72; the
+RM520N-GL on the same silicon emits v=0x0c). Per-byte histogram over all
+23,555 corpus records (9 captures, 100 % 50 B / byte0=0x0b):
+
+    Byte  0:      u8   version (always 0x0b)
+    Bytes 1..2:   u16  header_filler (always 0xffff — the v0x0c signature)
+    Byte  3:      u8   band_or_subtype ({0x04,0x0e,0x0f,0x10,0x18,0x19})
+    Byte  4:      u8   entry_count ({0,1,4,5,6,7})
+    Bytes 5..6:   zeros (flag_6 never set on this build)
+    Byte  7:      u8   subtype_a ({0x00,0x10,0x20,0x30,0x50,0x90,0xc0})
+    Bytes 8..14:  zeros (flags @10, flag_11 @11 and subtype_b @13 — all
+                       populated on v0x0c — are ZERO on every v0x0b record)
+    Byte 15:      u8   rare_flag ({0x00,0x03,0x60,0x63}: v0x0c's byte-15
+                       {0,3} OR'd with a 0x60 bit that v0x0c carries in byte
+                       10; exposed raw, the OR is an observation, not a law)
+    Bytes 16..21: zeros
+    Bytes 22..23: u16  freq_field (×75 enum: {0,1500,2325,3225,3900,4875,
+                       5475,6225} — v0x0c's exact set plus 1500)
+    Byte 24:      zero
+    Bytes 25..28: u32  measurement_a (u24; 1805054 on 97.7 %)
+    Byte 29:      zero
+    Bytes 30..31: u16  measurement_b (×75: {0,1125,1500,2175,2625,3300,3750})
+    Bytes 32..33: zeros
+    Bytes 34..41: u64  window_start (USTMR/QTimer tick; 41 bits populated)
+    Bytes 42..49: u64  window_end
+
+    F3-VERDICT v0x0b: GROUND (direct timer bind — stronger than v0x0c's).
+    MW513U LTE airplane-cycle capture (1,338 v0x0b records, 36,857 F3 frames,
+    100 % 0x99 resolved):
+    - **STRUCTURAL.** 23,555/23,555 corpus records decode, 0 refused;
+      window_end >= window_start on 23,555/23,555.
+    - **Window pair = the RF-link sleep-policy session on USTMR.**
+      ``rflm_qlnk_policy_mgmt.c:2291 "Qsleep policy FINAL! ... USTMR 0x%x"``:
+      of the 86 prints, 12 have a v0x0b record within 2,000 diag ticks, and
+      in **11/12** the printed USTMR lies strictly inside that record's
+      [window_start, window_end] (low 32 bits; start +37..+139, end
+      −85..−179 ticks; the 12th is 62 ticks before window_start). The print
+      precedes its record by 160–600 diag ticks, and every bound record is
+      the same class (band_or_subtype 0x04, entry_count 1, subtype_a 0xc0,
+      freq_field 3900). Chance: median window 237 ticks over a
+      ~1.1e10-tick span = 0.046 % per print (expected 0.04 hits vs 11).
+      An all-site inside-window sweep finds no other binding site (shifted-
+      value null 0). The Qsleep (RF power-collapse) policy is the MCPM-side
+      power manager, consistent with the MCPM identity of v0x04/v0x05/v0x0d.
+    - **freq_field is not EARFCN.** The capture's own LTE ML1 logs
+      (0xB193/0xB195) put serving and neighbours on 5-digit EARFCNs; no
+      freq_field value is in that set.
+    - **measurement_a / measurement_b are not dBm.** measurement_a is one
+      constant on 97.7 % of records; measurement_b takes 7 ×75 values.
+    - **Oracles.** F3: Qsleep USTMR bind above; no mcpm*.c file prints on
+      this build (mask-gated, as on v0x0c). 0x60: silent (71 event ids in
+      the capture, none MCPM/sleep). QCSuper/SCAT: N/A (internal MCPM log).
+
 ## Layout for version=0x05 (76 bytes, SDX24 EM120R-GL / EM160R-GL)
 
 The v=0x04 layout (same header, same five u24-in-u32 measurement words) with a
@@ -485,6 +541,7 @@ from diaggrok.registry import register
 _V04_PAYLOAD_SIZE = 52
 _V6_PAYLOAD_SIZE = 247
 _V0C_PAYLOAD_SIZE = 50
+_V0B_PAYLOAD_SIZE = 50   # v=0x0b (SDX62 TCL MW513U) — the v=0x0c layout
 _V6B_PAYLOAD_SIZE = 56
 _V05_PAYLOAD_SIZE = 76
 
@@ -910,6 +967,14 @@ def _parse_v0c(log_time: int, data: bytes) -> Diag0x1874V0c | None:
     )
 
 
+def _parse_v0b(log_time: int, data: bytes) -> Diag0x1874V0c | None:
+    # v=0x0b (SDX62 TCL MW513U) is the v=0x0c layout at the same offsets
+    # (23,555/23,555 corpus records, all 50 B). Same consequence check.
+    if len(data) != _V0B_PAYLOAD_SIZE:
+        return None
+    return _parse_v0c(log_time, data)
+
+
 def _parse_v04(log_time: int, data: bytes) -> Diag0x1874V04 | None:
     # Per-version consequence check: every v=0x04 record observed
     # (67K across SDX20 LM960 / EG12-GT / EG18-NA) is 52 bytes.
@@ -1129,19 +1194,22 @@ def _parse_v0d(log_time: int, data: bytes) -> Diag0x1874V0d | None:
     description=(
         "LTE ML1 DL power/quality measurement (0x1874) — version-dispatched. "
         "Decodes version=0x04 (52B), 0x05 (SDX24, 76B), 0x06 (SDX55, 247B), "
+        "0x0b (SDX62 MW513U, 50B, the v0x0c layout), "
         "0x0c (SDX62, 50B), 0x0d (SDX62 R562L5, 50B head + body_type tail), "
         "0x11 (SDX72, 58B head + body_type tail) and 0x6b (MDM9250, 56B); "
         "refuses unknown versions pending RE."
     ),
-    version=15,
+    version=16,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
         "Version-dispatched decode (byte 0 is the discriminator; size is a "
-        "per-version consequence-check) of seven attested versions: 0x04 (52B, "
+        "per-version consequence-check) of eight attested versions: 0x04 (52B, "
         "SDX20/SDX24/MDM9x07), 0x05 (76B, SDX24 EM120R-GL/EM160R-GL), 0x06 "
-        "(247B, SDX55), 0x0c (50B, SDX62), 0x0d (SDX62 Orbic R562L5, 50B head + "
+        "(247B, SDX55), 0x0b (50B, SDX62 TCL MW513U: the v0x0c layout; "
+        "Qsleep 'USTMR' prints land inside the window 11/12, chance 0.046 %), "
+        "0x0c (50B, SDX62), 0x0d (SDX62 Orbic R562L5, 50B head + "
         "body_type tail), 0x11 (SDX72 T99W640, 58B head + body_type tail) and "
         "0x6b (56B, MDM9250). Clean-room RE from per-byte histograms, offsets "
         "cross-validated across >=2 chipset generations per version; every "
@@ -1170,7 +1238,7 @@ def _parse_v0d(log_time: int, data: bytes) -> Diag0x1874V0d | None:
     fields_parsed=16,
     fields_identified=16,
     issues=(),
-    field_invariants={"version": {"enum": [0x04, 0x05, 0x06, 0x0C, 0x0D, 0x11, 0x6B]}},
+    field_invariants={"version": {"enum": [0x04, 0x05, 0x06, 0x0B, 0x0C, 0x0D, 0x11, 0x6B]}},
 )
 def parse_0x1874(
     log_time: int, data: bytes
@@ -1197,4 +1265,6 @@ def parse_0x1874(
         return _parse_v11(log_time, data)
     if version == 0x0D:
         return _parse_v0d(log_time, data)
+    if version == 0x0B:
+        return _parse_v0b(log_time, data)
     return None

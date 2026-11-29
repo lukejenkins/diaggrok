@@ -164,7 +164,7 @@ class Diag0x1CC6:
         "3,228/3,228). Slot SV ids are BDS-3 PRNs (220..242); az/el equal "
         "the co-emitted 0x1756 B1I slots (23,492/23,492) and AT!GPSSATINFO."
     ),
-    version=5,
+    version=6,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -180,13 +180,17 @@ class Diag0x1CC6:
         "equal on 23,179; AT!GPSSATINFO az/el within AT's whole-degree "
         "rounding on 1,434/1,434. SV ids 220..242 only (BDS-3; BDS-2 "
         "C08/C11..C14 appear on B1I only). Slot C/N0 and the fields not "
-        "checked above remain CANDIDATE (transfer from 0x1CCC)."
+        "checked above remain CANDIDATE (transfer from 0x1CCC). v6: v0x02 "
+        "(Inseego FX4200 SDX72, 5,359 records / 29 captures, N 0..2, all "
+        "47+118N): FC == L1Gps_MBlk FC 1,982/1,982, Wk/Ms == BDSClockEst "
+        "(mc_msg.c:1859) 1,799/1,799, CB/TMs median |d| <= 3.9e-7 ms; slots "
+        "== the co-emitted 0x1756 v0x02 B1I slots on az/el/SV ms 11/11."
     ),
     source_url="",
     issues=(),
     fields_identified=40, fields_parsed=38,
     field_invariants={
-        "version": {"enum": [1]},
+        "version": {"enum": [1, 2]},
         "payload_size": {"enum": list(_PAYLOAD_SIZES)},
         "slot_count": {"range": [min(_SLOT_COUNTS), max(_SLOT_COUNTS)]},
     },
@@ -194,10 +198,11 @@ class Diag0x1CC6:
 def parse_0x1cc6(log_time: int, data: bytes) -> Diag0x1CC6 | None:
     if len(data) not in _PAYLOAD_SIZES:
         return None
-    if data[0] != 1:
+    if data[0] not in (1, 2):
         return None
     # Also enforces len == 47 + 118 * byte[46] with byte[46] in _SLOT_COUNTS.
-    h = _parse_trio_header(data, _SLOT_COUNTS)
+    # byte 0 = 2 is the Inseego FX4200 (SDX72) form, same layout (as 0x1CCC).
+    h = _parse_trio_header(data, _SLOT_COUNTS, versions=(1, 2))
     if h is None:
         return None
     return Diag0x1CC6(

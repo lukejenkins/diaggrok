@@ -6,7 +6,7 @@ Log name: LOG_RGS_LOG_PACKET
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from struct import unpack_from
 from typing import Any
 
@@ -524,6 +524,57 @@ class Diag0x15BD:
       version byte == 2; 4 bytes shorter because it has NO header_tick —
       the 10 sub-records start at [5] and use the v=3 sub-record layout
       with [0:4] in seconds (see :class:`V2SubRecord`)
+    - **329 bytes** — SDX72 Inseego FX4200 (RM4210, MPSS.DE.7.0), version
+      byte == 6: the v=3 9-byte header plus 10 × **32 B** sub-records
+      (``329 = 9 + 10*32``). See ``v6_sub_records`` and the v=6 section below.
+
+    ## Body structure — v6 (SDX72 FX4200)
+
+    Grounded on four FX4200 sessions (gnss_xtra 727 records / 7,270
+    sub-records, gnss_skycheck 112 / 1,120, edge_cases_gnss_2026-11-23 warm
+    restart 54, gnss_2026-11-14 219 with a fix). A corpus walk over all 38
+    FX4200 captures (probes.diag_15bd_family: 3,486 records / 34,860
+    sub-records) parses 100% with 0 invariant violations, header_tick ==
+    last tick +0/+1 on 3,486/3,486, reserved zeros and end_tag_a == 1 on
+    34,860/34,860, classes 0x11 33,520 / 0x0D 1,335 / 0x01 5:
+
+    - The header is v=3's, byte for byte: sub_type 1, counter16 +1 per record
+      (726/726 + 111/111), record_type_tag 0x0A, and header_tick == the last
+      sub-record tick +0/+1 ms (727/727 + 112/112).
+    - header_tick is the same MILLISECOND clock. Against the independent DIAG
+      ts64 it runs at +0.24 / −1.28 / −0.94 / +1.19 ppm over 655 / 329 / 106 /
+      246 s steady segments (xtra) and +0.36 ppm over 232 s (skycheck). The
+      tick/ts64 residual steps by hundreds of ms only at the gnss_xtra warm
+      restarts, so do not fit one rate across a GNSS restart.
+    - ``0x60 EVENT_GNSS_TLE_TIME_UPDATE_C`` (1951, 15 B) LABELS it, as on
+      v=3: event payload [1:5] u32 − header_tick (interpolated at the event
+      ts64) has a median of −0.08 ms with 232/232 within ±50 ms (gnss_skycheck,
+      238 events, 0x98-wrapped and outer), and +0.03 ms with 115/115
+      (edge_cases_gnss_2026-11-23 warm restart), and +0.13 ms with 107/107
+      (gnss_2026-11-14). Time-shifted controls (±60 s, +600 s) get 0 hits on
+      all three.
+    - The 32 B sub-record is the 28 B v=3 sub-record with **field_y and
+      field_z widened from i16 to i32**. Everything after them sits 4 bytes
+      later:
+
+      | v=6 off | v=3 off | field | v=6 evidence |
+      |---------|---------|-------|--------------|
+      | [0:4]   | [0:4]   | tick (u32 ms) | header_tick == last tick |
+      | [4:8]   | [4:8]   | gps_time_s | kind A only (5 sub-records, all class 0x01, gnss_2026-11-14 with a fix): 0.44–0.45 s BELOW the GPS time of the nearest EVENT 1951 (GPS week [9:11] + ms-of-week [11:15], propagated by local ms), 5/5, i.e. the whole-second floor that grounded v=3. Top byte 0x58 |
+      | [8:12]  | [8:12]  | reserved zeros | 8,390/8,390 |
+      | [12:14] | [12:14] | field_x (u16) | 39,796..43,8xx, inside the v=3 range |
+      | [14:16] | [14:16] | flag_14 | 0 on every sub-record |
+      | [16:20] | [16:18] | field_y (**i32**) | −4,082..−3,081; [18:20] is 0xFFFF on every negative value, which is the sign extension, not a separate field |
+      | [20:24] | [18:20] | field_z (**i32**) | −3,971..−3,093, tracks field_y |
+      | [24:28] | [20:24] | reserved zeros | 8,390/8,390 |
+      | [28]    | [24]    | end_tag_a | constant 1 |
+      | [29]    | [25]    | end_tag_b (class) | 0x11 (8,188) / 0x0D (202) |
+      | [30]    | [26]    | aux_byte | 0x44 on the 5 kind-A sub-records (v=3: kind-A only). ⚠️ Also {0,1,2} on kind-B sub-records, where v=3's is always 0; meaning open |
+      | [31]    | [27]    | byte_27 | 0x03 on the 5 kind-A sub-records, 0 on every other one (as on v=3) |
+
+      Every field_y/field_z seen on v=6 is negative, so the corpus cannot yet
+      tell an i32 from an i16 followed by a 0xFFFF pad. A positive value with
+      [18:20] == 0x0000 would settle it.
 
     ## Invariants across modern (289B, version=3) chipsets
 
@@ -634,6 +685,9 @@ class Diag0x15BD:
     body_raw: bytes
     v2_sub_records: list[V2SubRecord]  # populated only when version == 2
     v3_sub_records: list[V3SubRecord]  # populated only when version == 3
+    # Populated only when version == 6: SDX72 FX4200 32 B sub-records, same
+    # fields as V3SubRecord with field_y/field_z widened to i32.
+    v6_sub_records: list[V3SubRecord] = field(default_factory=list)
 
     @property
     def counter16(self) -> int:
@@ -730,6 +784,8 @@ class Diag0x15BD:
             out['v2_sub_records'] = [s.to_dict() for s in self.v2_sub_records]
         if self.v3_sub_records:
             out['v3_sub_records'] = [s.to_dict() for s in self.v3_sub_records]
+        if self.v6_sub_records:
+            out['v6_sub_records'] = [s.to_dict() for s in self.v6_sub_records]
         return out
 
 
@@ -802,6 +858,36 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
     return sub_records
 
 
+# v=6 (SDX72 FX4200): 10 x 32 B sub-records.
+_V6_SUB_RECORD_SZ = 32
+
+
+def _decode_v6_sub_records(body: bytes) -> list[V3SubRecord]:
+    """Decode the 10x32B sub-record body of a v=6 (SDX72 FX4200) payload.
+
+    The v=3 sub-record with field_y/field_z widened to i32 at [16:20]/[20:24];
+    end_tag_b/aux_byte/byte_27 move from [25]/[26]/[27] to [29]/[30]/[31].
+    """
+    sub_records: list[V3SubRecord] = []
+    for i in range(len(body) // _V6_SUB_RECORD_SZ):
+        s = body[i * _V6_SUB_RECORD_SZ:(i + 1) * _V6_SUB_RECORD_SZ]
+        sub_records.append(V3SubRecord(
+            tick=unpack_from('<I', s, 0)[0],
+            kind=s[7],
+            aux_u16=unpack_from('<H', s, 4)[0],
+            field_x=unpack_from('<H', s, 12)[0],
+            field_y=unpack_from('<i', s, 16)[0],
+            field_z=unpack_from('<i', s, 20)[0],
+            aux_byte=s[30],
+            possibly_session_tag=s[6],
+            end_tag_b=s[29],
+            byte_27=s[31],
+            flag_14=unpack_from('<H', s, 14)[0],
+            gps_time_s=unpack_from('<I', s, 4)[0],
+        ))
+    return sub_records
+
+
 # Ground-truth recipe — not yet run on hardware (hw_run_performed=False); every
 # field is a hypothesis. Target: SIMCom SIM7600NA-H (MDM9207), a v=0x03 / 289B
 # emitter (same layout as the MDM9240 EP06-A). This is a
@@ -817,8 +903,9 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
     primary_issue=None,
     name="0x15BD",
     description=(
-        "Rare GNSS report (0x15BD) — 289B (version=3 modern chipsets) or "
-        "285B (version=2 MC7455 MDM9x30 legacy). Header fields: version, "
+        "Rare GNSS report (0x15BD) — 289B (version=3 modern chipsets), "
+        "285B (version=2 MC7455 MDM9x30 legacy) or 329B (version=6 SDX72 "
+        "FX4200: 10 x 32B sub-records, field_y/field_z widened to i32). Header fields: version, "
         "sub_type, counter16 (u16LE record counter @ [2..3], low byte "
         "counter / high byte byte_3), record_type_tag, header_tick (u32LE "
         "@ [5..8] on v=3, log-emission time in MILLISECONDS — equals the last "
@@ -834,7 +921,7 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
         "Back-compat: param_a/param_b/param_c/param_d on the record and "
         "tick/field_a/field_b on V2SubRecord are @property aliases."
     ),
-    version=9,
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -865,7 +952,13 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
         "per-sub-record class tag (0x01/0x0D/0x11/0x04). field_x/y/z co-vary "
         "with F3 SCFB (detrended rank rho ~0.71..0.83) but no F3 site prints "
         "them; their meaning, byte_27 and the [25] class meaning remain open. "
-        "A payload shorter than the fixed header + 10 x 28 B array returns None."
+        "v=6 (SDX72 Inseego FX4200, 329B) keeps the v=3 header (counter16 "
+        "+1/record, header_tick == last tick +0/+1 ms on 839/839 records, "
+        "header_tick within 1.3 ppm of DIAG ts64 on every steady segment of "
+        "2 sessions; EVENT_GNSS_TLE_TIME_UPDATE_C [1:5] == header_tick, "
+        "median -0.08 / +0.03 ms, 232/232 + 115/115 within 50 ms, shifted "
+        "controls 0) and widens field_y/field_z to i32 in a 32 B sub-record. "
+        "A payload shorter than the fixed header + 10 sub-record array returns None."
     ),
     source_url="",
     # v=3: 7 header + 120 sub-record fields (12 × 10 sub-records) = 127
@@ -901,7 +994,7 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
     #   wraps. Not asserted as an invariant (it is a running counter, exposed
     #   via counter16).
     field_invariants={
-        "version":         {"enum": [2, 3]},
+        "version":         {"enum": [2, 3, 6]},
         "sub_type":        {"enum": [1]},
         "record_type_tag": {"enum": [10]},
     },
@@ -909,20 +1002,24 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
 def parse_0x15bd(log_time: int, data: bytes) -> Diag0x15BD | None:
     if len(data) < 16:
         return None
-    if data[0] not in (2, 3):
+    if data[0] not in (2, 3, 6):
         return None
-    # Both versions are a fixed header + 10 x 28 B sub-records (v=2: 5 + 280
-    # = 285 B; v=3: 9 + 280 = 289 B). A shorter payload is truncated and
-    # returns None (registry WARN). Only the 10 declared sub-records are
-    # decoded; trailing bytes beyond them are tolerated.
+    # Every version is a fixed header + 10 sub-records (v=2: 5 + 10x28 = 285
+    # B; v=3: 9 + 10x28 = 289 B; v=6: 9 + 10x32 = 329 B). A shorter payload
+    # is truncated and returns None (registry WARN). Only the 10 declared
+    # sub-records are decoded; trailing bytes beyond them are tolerated.
     hdr = 5 if data[0] == 2 else 9
-    if len(data) < hdr + _SUB_RECORDS * _SUB_RECORD_SZ:
+    sub_sz = _V6_SUB_RECORD_SZ if data[0] == 6 else _SUB_RECORD_SZ
+    if len(data) < hdr + _SUB_RECORDS * sub_sz:
         return None
-    body = data[hdr:hdr + _SUB_RECORDS * _SUB_RECORD_SZ]
+    body = data[hdr:hdr + _SUB_RECORDS * sub_sz]
     v2_sub_records: list[V2SubRecord] = []
     v3_sub_records: list[V3SubRecord] = []
+    v6_sub_records: list[V3SubRecord] = []
     if data[0] == 2:
         v2_sub_records = _decode_v2_sub_records(body)
+    elif data[0] == 6:
+        v6_sub_records = _decode_v6_sub_records(body)
     else:
         v3_sub_records = _decode_v3_sub_records(body)
     return Diag0x15BD(
@@ -937,4 +1034,5 @@ def parse_0x15bd(log_time: int, data: bytes) -> Diag0x15BD | None:
         body_raw=data[16:],
         v2_sub_records=v2_sub_records,
         v3_sub_records=v3_sub_records,
+        v6_sub_records=v6_sub_records,
     )

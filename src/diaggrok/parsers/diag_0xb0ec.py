@@ -40,7 +40,7 @@ from diaggrok.registry import register
         "(Activate default EPS bearer context request: QCI / APN / PDN address "
         "/ APN-AMBR) decoded via the ESM L3 decoder"
     ),
-    version=13,
+    version=14,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -59,7 +59,7 @@ from diaggrok.registry import register
         "equivalent PLMNs / Mobile Identity 0x23 as ms_identity). The "
         "piggybacked ESM container (Activate default EPS bearer context "
         "request 0xC1) is inner-decoded via decode_esm_message (QCI, APN, "
-        "PDN address, APN-AMBR); PCO/ePCO are surfaced as presence + length. "
+        "PDN address, APN-AMBR); PCO/ePCO are surfaced as hex plus their TS 24.008 §10.5.6.3 container walk. "
         "Validation: an EG25-G failed-attach PDU 074408 decodes to cause 8 "
         "'EPS services and non-EPS services not allowed', matching tshark's "
         "'Attach reject' on the same frame; Inseego M2000 0x52 RAND/AUTN (16B "
@@ -76,6 +76,7 @@ from diaggrok.registry import register
         "whole trailing 1-octet IE or bytes past the message's known IEs."
     ),
     issues=(),
+    ascii_kinds=("config-token",),  # operator/APN DNS labels ('t-mobile', 'mnc260', 'mcc310') in the Attach Accept ESM container
     primary_issue=None,
     # EMM wrapper surfaces 8 wire fields via _parse_nas_ota → LteNasOtaMsg.to_dict():
     # version, rrc_rel, rrc_ver_major, rrc_ver_minor (DIAG outer header),

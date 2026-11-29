@@ -23,6 +23,33 @@ header only). Inseego M3100 SDX65 also emits N=1 (165 B, 634 records / 4
 captures).
 Accepted: N in {0, 1}, coupled to ``len == 47 + 118 * N``. Any other N or
 length returns None (fail loudly).
+
+v0x02: SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``
+--------------------------------------------------------------------
+Byte 0 = 0x02 across the FX4200 GNSS measurement family. Corpus: 2,525
+records / 12 captures, **all 47 B, N = 0**, so the v0x02 slot layout is
+unattested and a v0x02 record with N > 0 returns None. The header layout is
+unchanged. Joined to the same capture's prints:
+
+* ``mc_gnssmeasreport.c:10894 L5QzSbas_MBlk - N SVs,FC,Wk,Ms,CB,TMs,Src,Seq,C``
+  (the v0x01 site, renumbered on this build) by FC == u32@16: **2,525 /
+  2,525** joined, N SVs == [46], Seq == [1], Wk == u16@20, Ms == u32@22,
+  CB == f32@26 and TMs == f32@30 on every one. Control, the next epoch's
+  print: Ms 0 / 2,506, CB 1,194 / 2,506.
+* ``mc_msg.c:1391 GPSClockEst`` on (Wk, Ms): FreqB == ``freq_bias_mps`` 1,643
+  and FreqU == ``freq_unc_mps`` 1,642 of 1,650, exact at the print's 6 dp
+  (v0x01 only matched ``int()`` of the ``:6597`` print). The misses are
+  clock-reset epochs (the print shows FreqU re-initialised to 78.845413).
+* Byte [1] is the block's ``Seq`` and byte [2] (the low byte of
+  ``capture_marker``) its ``MaxNum``: ``sm_api.c:756 Allocated MeasBlk
+  System[13] Seq[k]/[m]`` gives k == [1] and m == [2] on **2,519 / 2,519**
+  epochs, (6, 9) or (7, 10) depending on whether the QZSS-L1 block (System 6)
+  is in the epoch. ``meas_blk_max`` exposes it. System 13 reports NumSvs 0
+  on every epoch, == N. Byte [3] stays raw (0x45 / 0x54).
+* ``0x60 EVENT_GNSS_TLE_TIME_UPDATE_C`` (1951) GPS wk/ms == (Wk, Ms) of the
+  nearest record 457 / 458 on two captures (control 0).
+* ``hdr_f32_42`` is 0.0 on all 2,525 (a per-session constant on v0x01 L5).
+  ``tick_a`` (u32@8) is not ClockEst's FCount; it stays a CANDIDATE.
 """
 from __future__ import annotations
 
@@ -73,12 +100,23 @@ class Diag0x1CE1:
         """Old name for ``fcount``."""
         return self.fcount
 
+    @property
+    def meas_blk_max(self) -> int:
+        """Header byte 2: the epoch's measurement-block count ``MaxNum``.
+
+        == F3 ``sm_api.c`` ``Seq[k]/[MaxNum]`` on v0x02 (2,519/2,519);
+        ``code_discriminator`` (byte 1) is the block's ``Seq``. Unverified on
+        v0x01.
+        """
+        return self.capture_marker & 0xFF
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "type": "Diag0x1CE1",
             "log_time": self.log_time,
             "version": self.version,
             "code_discriminator": self.code_discriminator,
+            "meas_blk_max": self.meas_blk_max,
             "capture_marker": self.capture_marker,
             "const_word": self.const_word,
             "tick_a": self.tick_a,
@@ -113,9 +151,12 @@ class Diag0x1CE1:
         "uncertainty header fields on 736/736 joined M3100 records. N=0 "
         "(47 B) on every SDX62/SDX65 source; N=1 (165 B, QZSS) on Inseego "
         "M3100 SDX65. code_discriminator is per-session (0x03, 0x05, 0x06 "
-        "on Quectel RM520N-GL; 0x07 on Sierra EM9291); do not enum-lock it."
+        "on Quectel RM520N-GL; 0x07 on Sierra EM9291); do not enum-lock it. "
+        "v0x02 (SDX72 Inseego FX4200, 2,525 records, all N=0): same header, "
+        "== L5QzSbas_MBlk 2,525/2,525; byte 1 / 2 == sm_api Seq / MaxNum."
     ),
-    version=3,
+    # v4 accepts v0x02 (SDX72 FX4200), N = 0 only.
+    version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -138,7 +179,7 @@ class Diag0x1CE1:
     issues=(),
     fields_identified=40, fields_parsed=38,
     field_invariants={
-        "version": {"enum": [1]},
+        "version": {"enum": [1, 2]},
         "payload_size": {"enum": list(_PAYLOAD_SIZES)},
         "slot_count": {"enum": sorted(_SLOT_COUNTS)},
     },
@@ -146,10 +187,13 @@ class Diag0x1CE1:
 def parse_0x1ce1(log_time: int, data: bytes) -> Diag0x1CE1 | None:
     if len(data) not in _PAYLOAD_SIZES:
         return None
-    if data[0] != 0x01:
+    if data[0] not in (0x01, 0x02):
         return None
-    # Also enforces len == 47 + 118 * byte[46] with byte[46] in _SLOT_COUNTS.
-    h = _parse_trio_header(data, _SLOT_COUNTS)
+    # v0x02 (SDX72) is header-only on every corpus record; its slot layout is
+    # unattested, so only N = 0 is accepted for it.
+    slot_counts = _SLOT_COUNTS if data[0] == 0x01 else frozenset({0})
+    # Also enforces len == 47 + 118 * byte[46] with byte[46] in slot_counts.
+    h = _parse_trio_header(data, slot_counts, versions=(1, 2))
     if h is None:
         return None
     return Diag0x1CE1(

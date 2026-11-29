@@ -7,14 +7,14 @@ measurement reports, handover commands, etc.).
 Version 20 layout (SDX20/SDX55/MDM9607):
     [0]     u8   version (20)
     [1]     u8   rrc_release (14 = Rel-14)
-    [2]     u8   constant 0x30 (not the channel; see [12])
-    [3]     u8   live 0 / 1 / 2 (surfaced raw as aux_b3_raw since v35; the
-                 0/1/2 shape of the v7 / v24 bearer partition, not
-                 correlated against the channel here)
+    [2]     u8   LTE RRC ASN.1 version, packed: hi nibble major, lo nibble
+                 minor (0x30 -> 14.3.0; not the channel, see [12])
+    [3]     u8   radio_bearer_id (0 common/SRB0, 1 SRB1, 2 SRB2)
     [4:6]   u16  physical_cell_id
     [6:10]  u32  earfcn (u32 - carries >65535 EARFCNs, e.g. B66)
-    [10:12] u16  sfn_subfn: subfn(4b) | sfn(10b) | reserved(2b)
-                 (sfn masked to 10 bits; top 2 bits are a separate field)
+    [10:12] u16  sfn_subfn: subfn(4b) | sfn(10b) | top 2 bits (unnamed)
+                 (sfn masked to 10 bits; the whole word, top 2 bits
+                 included, is sfn_subfn_raw - they are live, not reserved)
     [12]    u8   channel_type (the channel selector)
     [13:17] u32  sib_mask (SIB-presence bitmap, LE - see the sib_mask field)
     [17:19] u16  msg_length (bytes of ASN.1 PER-encoded RRC message)
@@ -23,10 +23,10 @@ Version 20 layout (SDX20/SDX55/MDM9607):
 Version 27 layout (SDX62/SDX55, the NR-capable header - RM520N-GL, RM500Q):
     [0]     u8   version (27)
     [1]     u8   rrc_release
-    [2]     u8   rrc_ver_major
-    [3]     u8   rrc_ver_minor
-    [4]     u8   log-encoding constant (0x60 SDX62 / 0x90 SDX55; NOT the bearer;
-                 surfaced raw as bearer_word_lo since v35)
+    [2]     u8   LTE RRC ASN.1 version, packed nibbles (0x10 -> 16.1.0)
+    [3]     u8   nr_rrc_release (16)
+    [4]     u8   NR RRC ASN.1 version, packed nibbles (0x60 -> 16.6.0); the
+                 same NR triple 0xB821 carries on the same chipset
     [5]     u8   radio_bearer_id (0=common/SRB0, 1=SRB1, 2=SRB2)
     [6:8]   u16  physical_cell_id
     [8:12]  u32  earfcn (u32 - carries >65535 EARFCNs, e.g. B66)
@@ -37,7 +37,7 @@ Version 27 layout (SDX62/SDX55, the NR-capable header - RM520N-GL, RM500Q):
     [21:]   bytes msg_data
 Version 30 layout (0x1E, Foxconn T99W640 / SDX72): the v27 header
 plus a 3-byte pad, so the header is 24 bytes, not 21:
-    [0:19]  as v27 (rrc_release 17, rrc_ver 32/17, byte[4] const 0x40)
+    [0:19]  as v27 (LTE 17.2.0, NR 17.4.0)
     [19:21] u16  msg_length (the EXACT PDU length: len - u16 == 24, 723/723)
     [21:24] 3 zero bytes (723/723)
     [24:]   bytes msg_data
@@ -190,8 +190,17 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     # same serving location seen in an EG95-NA v12 capture.
     # PCCH stays ct=4 (unique to the MDM9200-era enum; not the v9/v15 numbering).
     2: {2: "BCCH-DL-SCH", 4: "PCCH"},
-    # EM7455 / MDM9230. Idle camp - SIB broadcast + paging.
-    9: {9: "BCCH-DL-SCH", 11: "PCCH"},
+    # MDM9230 / MDM9x35 (EM7455, MC7455, AC791L). The v7 enum shifted by +7
+    #: 9/11 by QCSuper byte-join; 12-15 pinned from the corpus by four
+    # agreeing tests: stock tshark lte-rrc decodes each cohort clean as that
+    # channel with coherent content (12 RRCConnectionSetup 11/11, 13
+    # Release/DLInformationTransfer/Reconfiguration 28/28, 14
+    # RRCConnectionRequest 48/48, 15 SetupComplete/ReconfigurationComplete/
+    # MeasurementReport 21/21); every 14 record is 6 bytes (RRCConnectionRequest's
+    # fixed size); a 12 record is followed by a 15 record 11/11 (Setup then
+    # SetupComplete); and radio_bearer_id is 1 on 13/15 and 0 on 12/14.
+    9: {9: "BCCH-DL-SCH", 11: "PCCH", 12: "DL-CCCH", 13: "DL-DCCH",
+        14: "UL-CCCH", 15: "UL-DCCH"},
     # Quectel EG95-NA (MDM9207), 490 records / 20 captures. Shares v9's
     # contiguous small-int enum at byte[12]. A QCSuper byte-join on an EG95-NA
     # idle capture matched 38/38 PDUs by raw RRC bytes: ct=9->BCCH-DL-SCH (17/17,
@@ -199,11 +208,17 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     # ct=11->PCCH (21/21). Rare byte[12] values 12/13/14/15 (2..4 records each,
     # never oracle-decoded) stay unmapped and render as hex.
     12: {9: "BCCH-DL-SCH", 11: "PCCH"},
-    # Quectel EP06-A (MDM9x40), 142 records / 5 captures. A QCSuper byte-join on
-    # an EP06-A idle capture matched 65/65 PDUs: ct=4->PCCH (65/65). Only PCCH is
-    # observed in idle windows; other channels await a connected-mode v13
-    # capture and render as hex.
-    13: {4: "PCCH"},
+    # MDM9x40 (EP06-A, T77W676). The same enum as v7: 4 by QCSuper
+    # byte-join (65/65); the rest pinned from the corpus by four agreeing tests:
+    # stock tshark lte-rrc decodes each cohort clean as that channel with
+    # coherent content (2 SIB1 + SystemInformation 300/300, 5
+    # RRCConnectionSetup 12/12, 6 Reconfiguration/DLInformationTransfer/Release
+    # 71/72, 7 RRCConnectionRequest 212/212, 8 ReconfigurationComplete/
+    # MeasurementReport/ULInformationTransfer 89/89); every 7 record is 6 bytes;
+    # a 5 record is followed by an 8 record 11/12; and radio_bearer_id is 1/2
+    # on 6/8 and 0 on 2/5/7.
+    13: {2: "BCCH-DL-SCH", 4: "PCCH", 5: "DL-CCCH", 6: "DL-DCCH",
+         7: "UL-CCCH", 8: "UL-DCCH"},
     # Foxconn T77W595 (MDM9625, F0.0.0.6.5.VZ.017): v7 (0x07), 93 records / 7
     # captures, all ct=4, idle-camped on two Band-4 cells. The v<8 narrow header
     # (pci u16@4, earfcn u16@6, sfn_subfn@8, ct@10, sib_mask@11, msg_length@15,
@@ -302,31 +317,18 @@ class Diag0xB0C0:
     msg_length: int
     msg_data: bytes    # raw ASN.1 PER-encoded RRC message
     # Radio bearer id - Techplayon-documented `radio_bearer_id` (TS 36.331
-    # rb-Identity). On the version>=25 header this is the HIGH byte of the 2-byte
-    # field at [4:6] (byte[5]), just before pci@6. Values seen: 0 = common / broadcast (SRB0 - every
-    # BCCH-DL-SCH/PCCH/DL-CCCH/UL-CCCH record), 1 = SRB1, 2 = SRB2 (dedicated
-    # DL/UL-DCCH). The partition is byte-clean across BOTH SDX62 (RM520N-GL) and
-    # SDX55 (Inseego M2000): a common channel never carries 1/2, a DCCH never
-    # carries 0. The LOW byte [4] is a per-chipset log-encoding CONSTANT (0x60 on
-    # SDX62, 0x90 on SDX55 - invariant within a capture, orthogonal to the bearer)
-    # so it is deliberately NOT folded into this value. None on versions whose
-    # header places pci at byte[4] (no separate bearer field on the wire there).
-    # The exception is v24: there byte[3] carries the same 0/1/2 bearer
-    # partition (189/189 records), so v24 reports it from byte[3].
+    # rb-Identity): 0 = common / broadcast (SRB0: every BCCH-DL-SCH / PCCH /
+    # DL-CCCH / UL-CCCH record), 1 = SRB1, 2 = SRB2 (dedicated DL/UL-DCCH).
+    # byte[3] below version 25, byte[5] from version 25 on. Across the corpus
+    # a common channel never carries 1/2 and a DCCH never carries 0.
     radio_bearer_id: int | None = None
-    # byte[4] on the version>=25 header: the LOW byte of the [4:6] field whose
-    # high byte is radio_bearer_id. A per-chipset log-encoding constant (0x60
-    # SDX62, 0x90 SDX55, 0x40 SDX72) - invariant within a capture, orthogonal
-    # to the bearer, and never part of its value. Surfaced raw since v35
-    # because it is live ACROSS chipsets and was the one header byte the raw
-    # view discarded; nothing is decoded from it. None off the v>=25 header.
-    bearer_word_lo: int | None = None
-    # byte[3] on the v20 header, raw. Not reserved: a corpus walk over
-    # 9,728 v20 records found 0 on 9,597, 1 on 116 and 2 on 15 - the 0 / 1 / 2
-    # shape byte[3] carries on v7 / v24 (the SRB partition), where it is
-    # reported as radio_bearer_id. The channel correlation is NOT measured on
-    # v20, so it is surfaced as a raw byte, not named. None off v20.
-    aux_b3_raw: int | None = None
+    # NR RRC release triple, from version 25 on: byte[3] = release, byte[4] =
+    # packed major/minor nibbles. It equals the NR RRC header triple of 0xB821
+    # (its bytes [4]/[5]) on every capture holding both codes, and is
+    # constant within a firmware. None below version 25.
+    nr_rrc_release: int | None = None
+    nr_rrc_ver_major: int | None = None
+    nr_rrc_ver_minor: int | None = None
     # SIB mask - Techplayon-documented `sib_mask` ("bitmap of decoded SIB
     # IDs"). A u32-LE bitmap in the 4 bytes immediately
     # AFTER channel_type on every version but v2 (v20: byte[13:17]; v7:
@@ -400,15 +402,23 @@ class Diag0xB0C0:
     # sib_mask is 0 or None). See the sib_mask caveat above: an empty list does
     # not prove the SI carries no SIBs, and a non-empty list is a lower bound.
     sibs_present: list[int] = field(default_factory=list)
-    # RRC release minor/patch - populated on non-v20 versions where the wire
-    # carries them at byte[2]/byte[3] (the vendor log viewer labels them "RRC
-    # Release Number.Major.minor"). v20 puts channel_type/reserved at those
-    # offsets, so they remain None on v20. Matches the lte_nas_ota.py naming
-    # convention. A vendor decoder's rendered output for a v15 record shows
-    # "RRC Release Number.Major.minor = 13.2.1" → rrc_rel=13, rrc_ver_major=2,
-    # rrc_ver_minor=1.
+    # LTE RRC ASN.1 version nibbles of byte[2], on every version: with
+    # rrc_release (byte[1]) they form the TS 36.331 version triple, e.g. a v15
+    # record's 13 / 0x21 is "13.2.1" and v20's 14 / 0x30 is "14.3.0", never
+    # the whole byte as a major. byte[3] is the bearer, not a
+    # version minor.
     rrc_ver_major: int | None = None
     rrc_ver_minor: int | None = None
+    # The whole sfn_subfn u16, unmasked, on every version (parser v38). sfn and
+    # subfn above are its masked views ((w >> 4) & 0x3FF and w & 0xF), so its
+    # top 2 bits (14-15) were on no attribute. They are LIVE, not reserved:
+    # non-zero on 11 of 12 wire versions in the corpus sidecars (v0x0E 90/90,
+    # v0x0C 522/571, v0x09 1437/1764, v0x0F 4983/6415, v0x1B 170,396/288,211;
+    # v0x07 0/577), taking all four values. Raw and unnamed on purpose: F3
+    # labels an H-SFN only in the ML1 eDRX scheduler (never in lte_rrc), and
+    # the co-temporal 0x60 events carry the 10-bit SFN, never this word or a
+    # 12-bit extension. None only on a record the parser did not build.
+    sfn_subfn_raw: int | None = None
     # SIB1 decoded fields (populated when message is SIB1)
     sib1_mcc: str | None = None
     sib1_mnc: str | None = None
@@ -551,15 +561,19 @@ class Diag0xB0C0:
             # needs the PDU bytes, not just its length. Hex like dedicated_info_nas.
             'msg_data': self.msg_data.hex() if self.msg_data else '',
         }
+        # sfn_subfn_raw - the unmasked header word (bits 14-15 live, parser v38).
+        if self.sfn_subfn_raw is not None:
+            d['sfn_subfn_raw'] = self.sfn_subfn_raw
         # radio_bearer_id - present-only, header-level field.
         if self.radio_bearer_id is not None:
             d['radio_bearer_id'] = self.radio_bearer_id
-        # bearer_word_lo - present-only (v>=25), the raw byte[4] constant.
-        if self.bearer_word_lo is not None:
-            d['bearer_word_lo'] = self.bearer_word_lo
-        # aux_b3_raw - present-only (v20), the raw live byte[3].
-        if self.aux_b3_raw is not None:
-            d['aux_b3_raw'] = self.aux_b3_raw
+        # NR RRC release triple - present-only (version >= 25).
+        if self.nr_rrc_release is not None:
+            d['nr_rrc_release'] = self.nr_rrc_release
+            d['nr_rrc_ver_major'] = self.nr_rrc_ver_major
+            d['nr_rrc_ver_minor'] = self.nr_rrc_ver_minor
+            d['nr_rrc_version'] = (f"{self.nr_rrc_release}.{self.nr_rrc_ver_major}"
+                                   f".{self.nr_rrc_ver_minor}")
         # sib_mask - present-only. Emit the raw bitmap AND the derived
         # SIB-number list so downstream (WiGLE / pcap / SI analysis) sees which
         # SIBs the firmware flagged.
@@ -569,6 +583,8 @@ class Diag0xB0C0:
         if self.rrc_ver_major is not None:
             d['rrc_ver_major'] = self.rrc_ver_major
             d['rrc_ver_minor'] = self.rrc_ver_minor
+            d['rrc_version'] = (f"{self.rrc_release}.{self.rrc_ver_major}"
+                                f".{self.rrc_ver_minor}")
         if self.sib1_tac is not None:
             d['sib1_mcc'] = self.sib1_mcc
             d['sib1_mnc'] = self.sib1_mnc
@@ -650,7 +666,7 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F
 @register(LOG_LTE_RRC_OTA_MSG, domain="rrc",
     name="0xB0C0",
     description="Standard LTE RRC Over-The-Air message with ASN.1 PER-encoded content",
-    version=35,
+    version=38,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -659,9 +675,12 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F
         "0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E) on MDM9600, MDM9625, "
         "MDM9230, MDM9207, MDM9x40, MDM9x50, MDM9607, SDX20, SDX24, SDX55, SDX62 "
         "and SDX72 modules, cross-referenced with the QCSuper and SCAT parsers. "
-        "Every header byte is accounted for: version, rrc_release, "
-        "rrc_ver_major/minor (non-v20), radio_bearer_id (byte[5] on v>=25, "
-        "byte[3] on v24; 0=common/SRB0, 1=SRB1, 2=SRB2), pci, earfcn (u32 on "
+        "Every header byte is accounted for: version, rrc_release and the "
+        "packed LTE RRC version nibbles (rrc_ver_major/minor, byte[2]), "
+        "radio_bearer_id (byte[3] below v25, byte[5] from v25; 0=common/SRB0, "
+        "1=SRB1, 2=SRB2; 1/2 only on DCCH records, corpus-wide), the NR RRC "
+        "release triple from v25 (bytes [3]/[4], equal to the 0xB821 header "
+        "triple on the same capture), pci, earfcn (u32 on "
         "v>=8, so >65535 band-66 EARFCNs are not truncated), sfn/subfn (10-bit "
         "SFN mask on all versions), channel_type, the u32-LE sib_mask and "
         "msg_length; v30 (0x1E, T99W640) has a 24-byte header with a 3-byte "
@@ -688,9 +707,8 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F
         "and deep-decoded in-band (SIB1-9/16/24, NAS tunnel, measConfig, "
         "MeasurementReport). Known gaps: v20 channel values 1/3/4 (incl. "
         "BCCH-BCH) and rare v12 byte[12] values 12-15 are unobserved or "
-        "unconfirmed and render as hex; v7, v13, v14 and v30 have only idle-mode "
-        "channels pinned; on v15 byte[3] shows the radio-bearer partition but "
-        "is still reported as rrc_ver_minor."
+        "unconfirmed and render as hex; v14 and v30 have only idle-mode "
+        "channels pinned."
     ),
     source_url="https://github.com/lukejenkins",
     issues=(),
@@ -700,18 +718,18 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F
     # Header binary fields, all decoded into named to_dict fields (100% byte
     # accounting): version, rrc_release, radio_bearer_id, channel_type,
     # pci, earfcn, sfn, subfn, pdu_number, sib_mask, msg_length, msg_data (12).
-    # Non-v20 adds rrc_ver_major/minor (2); v>=25 adds bearer_word_lo (1);
-    # v20 adds aux_b3_raw (1). Deep-decoded SIB1 contributes 4 (mcc, mnc, tac,
+    # Every version adds rrc_ver_major/minor (2, byte[2]'s nibbles); v>=25
+    # adds the NR triple (3). Deep-decoded SIB1 contributes 4 (mcc, mnc, tac,
     # cell_id) from the msg_data ASN.1 PER decode. NAS tunnel detection adds 2
-    # (nas_tunneled flag, dedicated_info_nas bytes). = 22 counted quantities,
+    # (nas_tunneled flag, dedicated_info_nas bytes). = 23 counted quantities,
     # ALL parsed. channel_name (derived from channel_type)
     # and sibs_present (derived from sib_mask) are presentations, not counted.
     # The sib_mask region is the decoded u32 SIB bitmap, and msg_data is
     # surfaced as hex for downstream ASN.1 / pcap consumers (the main content of
     # an RRC-OTA log) and deep-decoded in-band (SIB1-9/16/24, NAS tunnel,
     # measConfig, MeasurementReport).
-    fields_identified=22,
-    fields_parsed=22,
+    fields_identified=23,
+    fields_parsed=23,
     field_invariants={"version": {"enum": [0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E]}},
 )
 def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
@@ -780,43 +798,37 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
         return _build_result(log_time, version, rrc_release, channel_type,
                              channel_name, pci, earfcn, sfn, subfn,
                              pdu_number, msg_length, msg_data, data,
-                             aux_b3_raw=data[3],
-                             sib_mask=sib_mask)
+                             rrc_ver_major=data[2] >> 4,
+                             rrc_ver_minor=data[2] & 0x0F,
+                             radio_bearer_id=data[3],
+                             sib_mask=sib_mask,
+                             sfn_subfn_raw=sfn_subfn)
 
     # Other versions: QCSuper-style multi-version parsing.
-    # The non-v20 wire layout carries rrc_ver_major/minor at bytes 2/3 (as a
-    # vendor decoder renders them) - name parity with lte_nas_ota.py.
-    rrc_ver_major = data[2]
-    rrc_ver_minor = data[3]
+    # byte[2] is the packed LTE RRC ASN.1 version on every version.
+    rrc_ver_major = data[2] >> 4
+    rrc_ver_minor = data[2] & 0x0F
 
-    radio_bearer_id: int | None = None
-    bearer_word_lo: int | None = None
+    nr_rrc_release: int | None = None
+    nr_rrc_ver_major: int | None = None
+    nr_rrc_ver_minor: int | None = None
     if version >= 25:
         if len(data) < 8:
             return None
-        # radio_bearer_id is the HIGH byte of the [4:6] field (byte[5]):
-        # 0=common/SRB0 (broadcast), 1=SRB1, 2=SRB2. byte[4] is a per-chipset
-        # log-encoding constant (0x60 SDX62 / 0x90 SDX55 / 0x40 SDX72) - not
-        # part of the id; kept raw as bearer_word_lo (v35).
-        bearer_word_lo = data[4]
+        # bytes [3:5] are the NR RRC release triple (release, packed nibbles),
+        # equal to 0xB821's own on the same capture; byte[5] is the bearer.
+        nr_rrc_release = data[3]
+        nr_rrc_ver_major = data[4] >> 4
+        nr_rrc_ver_minor = data[4] & 0x0F
         radio_bearer_id = data[5]
         pci = unpack_from('<H', data, 6)[0]
         ext_offset = 8
     else:
         pci = unpack_from('<H', data, 4)[0]
         ext_offset = 6
-        # On v24 byte[3] is the radio bearer, not an RRC
-        # version minor. 189/189 v0x18 records: 0 on every BCCH/PCCH/CCCH record,
-        # 1 on every SRB1-only RRC message (SecurityModeCommand/Complete,
-        # UECapabilityEnquiry/Information, MeasurementReport, Reconfiguration/
-        # Complete, SetupComplete, Release - TS 36.331 sends these on SRB1 only),
-        # 2 only on a ciphered DL/ULInformationTransfer (NAS on SRB2). v15 shows
-        # the same partition, but there rrc_ver_minor is still reported as-is.
-        # v7 (T77W595 / MDM9625) has the same byte[3] partition, 84/84 records:
-        # 0 on BCCH/PCCH/CCCH, 1 on every SRB1-only message,
-        # 2 only on a ciphered DLInformationTransfer.
-        if version in (7, 24):
-            radio_bearer_id = data[3]
+        # byte[3] is the radio bearer on every version below 25: 1/2
+        # only on DL/UL-DCCH records, 0 on BCCH / PCCH / CCCH, corpus-wide.
+        radio_bearer_id = data[3]
 
     if ext_offset + 5 > len(data):
         return None
@@ -900,8 +912,11 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
                          rrc_ver_major=rrc_ver_major,
                          rrc_ver_minor=rrc_ver_minor,
                          radio_bearer_id=radio_bearer_id,
-                         bearer_word_lo=bearer_word_lo,
-                         sib_mask=sib_mask)
+                         nr_rrc_release=nr_rrc_release,
+                         nr_rrc_ver_major=nr_rrc_ver_major,
+                         nr_rrc_ver_minor=nr_rrc_ver_minor,
+                         sib_mask=sib_mask,
+                         sfn_subfn_raw=sfn_subfn)
 
 
 def _try_decode_nas_tunneled(channel_name: str, msg_data: bytes) -> bytes | None:
@@ -1005,9 +1020,11 @@ def _build_result(
     rrc_ver_major: int | None = None,
     rrc_ver_minor: int | None = None,
     radio_bearer_id: int | None = None,
-    bearer_word_lo: int | None = None,
-    aux_b3_raw: int | None = None,
+    nr_rrc_release: int | None = None,
+    nr_rrc_ver_major: int | None = None,
+    nr_rrc_ver_minor: int | None = None,
     sib_mask: int | None = None,
+    sfn_subfn_raw: int | None = None,
 ) -> Diag0xB0C0:
     """Build Diag0xB0C0 with optional SIB1 auto-decode."""
     # Derive the SIB-number list from the sib_mask bits (bit N = SIBN;
@@ -1114,12 +1131,14 @@ def _build_result(
         msg_length=msg_length,
         msg_data=msg_data,
         radio_bearer_id=radio_bearer_id,
-        bearer_word_lo=bearer_word_lo,
-        aux_b3_raw=aux_b3_raw,
+        nr_rrc_release=nr_rrc_release,
+        nr_rrc_ver_major=nr_rrc_ver_major,
+        nr_rrc_ver_minor=nr_rrc_ver_minor,
         sib_mask=sib_mask,
         sibs_present=sibs_present,
         rrc_ver_major=rrc_ver_major,
         rrc_ver_minor=rrc_ver_minor,
+        sfn_subfn_raw=sfn_subfn_raw,
         sib1_mcc=sib1_mcc,
         sib1_mnc=sib1_mnc,
         sib1_tac=sib1_tac,

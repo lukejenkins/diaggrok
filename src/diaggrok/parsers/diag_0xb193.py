@@ -333,7 +333,7 @@ _V48_CARRIER_HEADER_SIZE = 12
 # Measured: v48 on the 1- / 2- / 3-cell fixtures (152 / 292 / 432 = 12 + n x
 # 140), v50 / v56 164 (the 344 B two-cell RM520N-GL record), v59 148 (serving +
 # 3 neighbours at 148 B on a correlate capture), v60 148 (v59's cell).
-_COUNT_DRIVEN_CELL_STRIDE = {48: 140, 50: 164, 56: 164, 59: 148, 60: 148}
+_COUNT_DRIVEN_CELL_STRIDE = {48: 140, 50: 164, 56: 164, 59: 148, 60: 148, 66: 144}
 
 # v59 (SDX62 RM520N-GL / RG520N) per-cell BITFIELD layout, RE'd from a
 # 28,879-record capture by bit-slice correlation against time-aligned AT
@@ -927,8 +927,26 @@ _V56_SUBPACKET = 56
 # stride would be 148 // 9 = 16 and fabricate garbage cells, so v60 masks it.
 _V60_SUBPACKET = 60
 _V60_NUM_CELLS_MASK = 0x7
+# v66 (SDX72 Inseego FX4200 HLA-2.27.1_App-1.079.6) is v60 on a 144 B cell:
+# 33,702 records / 13 captures, 160 / 304 / 448 B = 16 + n x 144. Cell 0
+# carries bit15 of the PCI word on every record, the second / third cells never;
+# cell+0 is the rx mask (0x1 / 0x2 / 0x3 / 0xF) and cell+4 the antenna map
+# (00 01 02 03 on 4 Rx). The u16 count is v60's: 557 single-cell 160 B records
+# read 9, so it is masked to bits0..2 the same way.
+#   Signal: the family's surfaced fields hold bit-for-bit. Against 0xB17F v5
+#     paired by STREAM ADJACENCY (ts64 is 0 on this build): cell+44
+#     b12..23 == rsrp_avg, cell+56 b20..31 == rsrq_avg, cell+44 b0..11 == the
+#     instantaneous rsrp, cell+68 b0..11 == rssi (raw/16-110), each within 1/16
+#     dB. 290/290 on 7 static captures; on a Kismet wardrive 209/217
+#     match all four at once over -136.9..-91.8 dBm (45 dB), and the 8 misses
+#     fail every field together (the pair is another measurement cycle, not a
+#     wrong field). An unbiased 10/12-bit window scan of the whole cell puts the
+#     same windows on top for each field.
+_V66_SUBPACKET = 66
 _V59_FAMILY = frozenset({_V50_SUBPACKET, _V56_SUBPACKET, _V59_SUBPACKET,
-                         _V60_SUBPACKET})
+                         _V60_SUBPACKET, _V66_SUBPACKET})
+# The u16 at sp+4 carries v60's flag bit on both SDX72 versions.
+_MASKED_COUNT_VERSIONS = frozenset({_V60_SUBPACKET, _V66_SUBPACKET})
 
 # v48 per-cell RSRP: an x16 fixed-point per-Rx RSRP at payload+44 == in-cell +24,
 # scale -180 + raw/16, pinned against the modem's own F3 on a 218-record
@@ -980,6 +998,7 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
     _V3_SUBPACKET, _V6_SUBPACKET, _V18_SUBPACKET, _V22_SUBPACKET, _V35_SUBPACKET,
     _V36_SUBPACKET, _V40_SUBPACKET, _V48_SUBPACKET, _V50_SUBPACKET,
     _V56_SUBPACKET, _V59_SUBPACKET, _V60_SUBPACKET, _V41_SUBPACKET,
+    _V66_SUBPACKET,
 })
 
 
@@ -991,8 +1010,8 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
 
 @register(LOG_LTE_ML1_SERVING_CELL_MEAS_RSP, domain="lte-signal",
     name="0xB193",
-    description="Serving cell PCI, EARFCN, RSRP, RSRQ, RSSI from the 0xB193 subpacket — outer v=1 corpus-wide; per-cell layout keyed on subpacket_version {3,6,18,22,35,36,40,41,48,50,56,59,60}. pci/earfcn grounded on every version; RSRP/RSRQ decoded only where an x16 fixed-point scale is grounded (v3, v6, v18, v22, v35, v36, v40, v41, v48 RSRP, v50/v56/v59/v60 — filtered on the v59 family), single-cell or serving-cell only.",
-    version=41,
+    description="Serving cell PCI, EARFCN, RSRP, RSRQ, RSSI from the 0xB193 subpacket — outer v=1 corpus-wide; per-cell layout keyed on subpacket_version {3,6,18,22,35,36,40,41,48,50,56,59,60,66}. pci/earfcn grounded on every version; RSRP/RSRQ decoded only where an x16 fixed-point scale is grounded (v3, v6, v18, v22, v35, v36, v40, v41, v48 RSRP, v50/v56/v59/v60 — filtered on the v59 family), single-cell or serving-cell only.",
+    version=42,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -1065,7 +1084,7 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         # not a size class; adding it would whitelist the damage.
         "payload_size": {
             "enum": [84, 100, 160, 164, 180, 300, 312, 344, 440, 460, 496, 512,
-                     528, 544, 576, 580, 608],
+                     528, 544, 576, 580, 608, 304, 448],
         },
         # subpacket_version — THE structural discriminator (it tracks the
         # chipset). Corpus-attested set (full walk of 807 captures / 482 with
@@ -1082,7 +1101,8 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         # + v60: SDX72 T99W640, 1,634 records, 164 B; v59 family.
         # + v6: MDM9625 T77W595, 2,687 records, 84 B; v3 small-header family.
         # + v41: SDX50M+SM8150 Inseego M1000, 555 records, 576 B; v35 +4 B.
-        "subpacket_version": {"enum": [3, 6, 18, 22, 35, 36, 40, 41, 48, 50, 56, 59, 60]},
+        # + v66: SDX72 Inseego FX4200, 33,702 records, 160/304/448 B; v59 family, 144 B cell.
+        "subpacket_version": {"enum": [3, 6, 18, 22, 35, 36, 40, 41, 48, 50, 56, 59, 60, 66]},
     },
     # F3-sweep layout axis: byte 0 is 0x01 on every record, so the
     # unit of F3 work is (0xB193, v0x01, sp.vN) per subpacket_version.
@@ -1246,8 +1266,8 @@ def parse_0xb193(
         )
 
     num_cells = unpack_from('<H', sp, 4)[0]
-    if subpacket_version == _V60_SUBPACKET:
-        # bit3 is a flag, not part of the count (see the _V60_* block).
+    if subpacket_version in _MASKED_COUNT_VERSIONS:
+        # bit3 is a flag, not part of the count (see the _V60_* / _V66_* blocks).
         num_cells &= _V60_NUM_CELLS_MASK
 
     entries: list[LteMl1ServingCellMeasEntry] = []
@@ -1370,7 +1390,9 @@ def parse_0xb193(
                     rsrq = None
             else:
                 # v60 rides this arm too: every corpus v60 record is single-cell
-                # (and sets bit15), grounded against same-tick 0xB17F.
+                # (and sets bit15), grounded against same-tick 0xB17F. So does
+                # v66: single-cell grounded over 45 dB; its multi-cell
+                # records keep the identity-only gate below.
                 # v50/v56: bit15 is NOT a serving flag here (v50's AT-matched
                 # serving cell has bit15=0 on all 1,408 grounded records), so the
                 # v59 neighbour gate must not be applied. Every corpus v50/v56

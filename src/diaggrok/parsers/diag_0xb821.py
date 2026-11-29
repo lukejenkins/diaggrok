@@ -59,6 +59,18 @@ Version 17 layout (SDX62 RM520N, Rel-16):
     [29:31] u16  msg_length
     [31:]   bytes msg_data
 
+Version 19 layout (0x13, SDX62 Orbic R562L5 v1.0.85, Rel-16):
+    Same as v17 through msg_length, plus ONE byte at [31] before msg_data —
+    header 31->32. [31] is zero on all 602 corpus records and nothing labels
+    it, so it is kept raw as a 1-byte ``reserved_raw``. Every other header
+    byte reads as v17's field at v17's offset (rrc_release 16, bearer_id 0xff
+    on exactly the BCCH-BCH records, NCGI zero only on some BCCH records,
+    sib_mask 2 at byte 25 on SIB1 and at byte 26 on SI). sfn_subfn packs
+    like the other 3-byte versions (SFN bits 9..18, subframe bits 3..6),
+    proven on the diag timestamp. Channel map: the pre-MCCH group shared
+    with v17; standalone SIB2/4/5 on v17's pdu_ids 15/17/18. The corpus is
+    rayhunter recordings, so no F3 and no 0x60 events ride alongside.
+
 Version 26 layout (SDX72 RG650V, Rel-17):
     Same as v17 through msg_length, plus 4 reserved bytes inserted between
     msg_length and msg_data — header grows 31→35. Observed at zero across
@@ -125,25 +137,32 @@ from diaggrok.parsers.nr5g_rrc_reconfig import (
 # v23 (0x17, SDX72 T99W640) shares the v26 layout exactly (NCGI-inserted, 35B
 # header) — confirmed 86/86 corpus records by header_size + msg_length == len.
 # It differs from v26 only in the channel map (no RRC-RECONF shift).
-_HEADER_SIZE = {9: 24, 12: 23, 14: 23, 17: 31, 23: 35, 26: 35}
+# v19 (0x13, SDX62 Orbic R562L5) is v17's header plus ONE byte before
+# msg_data (header 31->32), 602/602 corpus records by the same invariant.
+_HEADER_SIZE = {9: 24, 12: 23, 14: 23, 17: 31, 19: 32, 23: 35, 26: 35}
 # Per-version offset of msg_length u16 LE.
-_MSG_LEN_OFFSET = {9: 22, 12: 21, 14: 21, 17: 29, 23: 29, 26: 29}
+_MSG_LEN_OFFSET = {9: 22, 12: 21, 14: 21, 17: 29, 19: 29, 23: 29, 26: 29}
 # Per-version offset of pdu_id u8 (the channel discriminator). v9-shape
 # layouts put pdu_id directly after the 4-byte sfn_subfn; v12/v14 trim
 # sfn_subfn to 3 bytes; v17+ insert NCGI before nr_arfcn and use a 3-byte
 # sfn_subfn.
-_PDU_ID_OFFSET = {9: 17, 12: 16, 14: 16, 17: 24, 23: 24, 26: 24}
+_PDU_ID_OFFSET = {9: 17, 12: 16, 14: 16, 17: 24, 19: 24, 23: 24, 26: 24}
 # Per-version offset of sfn_subfn (bit packing: _SFN_SHIFT / _SUBFRAME_*).
-_SFN_SUBFN_OFFSET = {9: 13, 12: 13, 14: 13, 17: 21, 23: 21, 26: 21}
+_SFN_SUBFN_OFFSET = {9: 13, 12: 13, 14: 13, 17: 21, 19: 21, 23: 21, 26: 21}
 # Per-version offset of sib_mask u32 LE.
-_SIB_MASK_OFFSET = {9: 18, 12: 17, 14: 17, 17: 25, 23: 25, 26: 25}
+_SIB_MASK_OFFSET = {9: 18, 12: 17, 14: 17, 17: 25, 19: 25, 23: 25, 26: 25}
+# Versions that insert the 8-byte NCGI (cell_global_id) at [9:17].
+_NCGI_VERSIONS = frozenset({17, 19, 23, 26})
 # sfn_subfn bit packing (module docstring): the 10-bit SFN starts at bit 16
 # on the 4-byte v9 field and at bit 9 on every 3-byte version; the 4-bit
 # subframe (1 ms) sits at bit 3 everywhere it is proven. v26 is left out of
 # _SUBFRAME_VERSIONS: 5 timing pairs fit its SFN window but not bits 3..6.
-_SFN_SHIFT = {9: 16, 12: 9, 14: 9, 17: 9, 23: 9, 26: 9}
+# v19 is in: on all 18 same-cell, same-channel pairs whose subframe bits
+# differ (SIB1 at 2 vs SI at 5), bits 3..6 bring the timestamp error to
+# <= 0.47 ms, against ~2.75 ms with them ignored; SFN fits 233/233 pairs.
+_SFN_SHIFT = {9: 16, 12: 9, 14: 9, 17: 9, 19: 9, 23: 9, 26: 9}
 _SUBFRAME_SHIFT = 3
-_SUBFRAME_VERSIONS = frozenset({9, 12, 14, 17, 23})
+_SUBFRAME_VERSIONS = frozenset({9, 12, 14, 17, 19, 23})
 
 # SCAT's pdu_id → channel name maps, keyed by parser version. Five distinct
 # tables in SCAT (rrc_type_map for pkt_ver in 0x09/0x0c, 0x0e, 0x11/0x13,
@@ -191,6 +210,12 @@ _RRC_TYPE_MAPS = {
     12: _RRC_TYPE_MAP_V12,
     14: _RRC_TYPE_MAP_PRE_MCCH,
     17: _RRC_TYPE_MAP_PRE_MCCH,
+    # v19 (0x13) shares the 0x11/0x13 group with v17. Observed on R562L5
+    # (idle only, no SIM): pdu_id 1 / 2 / 5 = BCCH-BCH / BCCH-DL-SCH / PCCH,
+    # each PDU dissecting clean in stock tshark nr-rrc.<channel>.
+    # pdu_id 3/4/6-10 (CCCH/DCCH, RRC-RECONF) are INFERRED from v17: no
+    # connected-mode v19 record exists yet.
+    19: _RRC_TYPE_MAP_PRE_MCCH,
     23: _RRC_TYPE_MAP_MCCH_NOSHIFT,
     26: _RRC_TYPE_MAP_V26,
 }
@@ -216,6 +241,11 @@ _RRC_TYPE_MAPS = {
 _STANDALONE_SIB_PDU_IDS: dict[int, dict[int, str]] = {
     12: {14: 'SIB2', 16: 'SIB4', 17: 'SIB5'},
     17: {15: 'SIB2', 17: 'SIB4', 18: 'SIB5'},
+    # v19 keeps v17's numbering: 4 records each on R562L5, each dissecting
+    # clean as stock tshark nr-rrc.sib2/4/5 (pdu_id 15 forced as SIB4 is 4/4
+    # malformed), and each payload sits behind its sib-TypeAndInfo tag in a
+    # same-capture systemInformation message.
+    19: {15: 'SIB2', 17: 'SIB4', 18: 'SIB5'},
     23: {19: 'SIB2', 21: 'SIB4', 22: 'SIB5'},
 }
 
@@ -398,7 +428,9 @@ class Diag0xB821:
     msg_length: int
     msg_data: bytes                 # raw ASN.1 PER-encoded NR RRC message
     # RAW since v30, from the Kaitai audit: the 4 bytes v23/v26 insert between
-    # msg_length and msg_data ([31:35]); None on versions without them. Zero
+    # msg_length and msg_data ([31:35]), and since v31 the 1 byte v19 inserts
+    # there ([31], zero on 602/602 corpus records, unnamed: no oracle labels
+    # it); None on versions without them. Zero
     # on every committed fixture and across the v26 corpus, but a third-party
     # decoder names a segment id here, so they are kept rather than skipped.
     reserved_raw: Optional[bytes] = None
@@ -621,6 +653,14 @@ class Diag0xB821:
             'version': self.version,
             'rrc_release': self.rrc_release,
             'rrc_rel_min': self.rrc_rel_min,
+            # byte[5] is the NR RRC ASN.1 version packed as major / minor
+            # nibbles (0x90 -> 15.9.0, 0x60 -> 16.6.0, 0x40 -> 17.4.0); it is
+            # the same triple 0xB0C0 carries at bytes [3]/[4] from v25 on, on
+            # the same capture. The raw byte stays in rrc_rel_min.
+            'rrc_ver_major': self.rrc_rel_min >> 4,
+            'rrc_ver_minor': self.rrc_rel_min & 0x0F,
+            'rrc_version': (f"{self.rrc_release}.{self.rrc_rel_min >> 4}"
+                            f".{self.rrc_rel_min & 0x0F}"),
             # Deprecated alias for one release. Same value as
             # rrc_rel_min; will be removed once downstream consumers migrate.
             'channel_type': self.rrc_rel_min,
@@ -833,7 +873,7 @@ def _decode_outer_choice(
 @register(LOG_NR5G_RRC_OTA_MSG, domain="rrc",
     name="0xB821",
     description="NR5G RRC Over-The-Air message with ASN.1 PER-encoded content",
-    version=30,
+    version=31,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -893,7 +933,12 @@ def _decode_outer_choice(
         "822/825 byte-joined v12 records (the 3 misses are ambiguous MIB "
         "joins). v12 pdu_id 25 is a bare RadioBearerConfig, byte-equal to the "
         "carrying LTE nr-RadioBearerConfig2-r15 on 3/3 records. Still "
-        "unmapped: v9 pdu_id 24/25 and v17 29. Committed fixtures use "
+        "unmapped: v9 pdu_id 24/25 and v17 29. v19 (Orbic R562L5 SDX62, "
+        "rayhunter QMDL, idle only): v17 plus one zero byte before msg_data, "
+        "32 + msg_length == len on 602/602 records; its MIB / BCCH-DL-SCH / "
+        "PCCH / standalone SIB2/4/5 PDUs dissect clean in stock tshark, SFN "
+        "fits 233/233 same-cell timing pairs and subframe 18/18 of the pairs "
+        "whose subframe differs. Committed fixtures use "
         "synthetic identities. v30 keeps the v23/v26 4-byte run before "
         "msg_data (reserved_raw) and any bytes past the declared PDU "
         "(trailing_raw), so every byte of an accepted record is surfaced."
@@ -912,7 +957,7 @@ def _decode_outer_choice(
         # an enum — no invariant. pdu_id is not an enum either (the map
         # itself is the validation surface; an unmapped pdu_id surfaces as
         # an empty channel_name).
-        "version": {"enum": [9, 12, 14, 17, 23, 26]},
+        "version": {"enum": [9, 12, 14, 17, 19, 23, 26]},
         "rrc_release": {"enum": [15, 16, 17]},
     },
     wigle_direct=True,
@@ -935,7 +980,7 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
     / message classes without a body decoder still resolve their
     channel_name + msg_class_name and hand msg_data back raw.
 
-    Supports versions 9, 12, 14, 17, 23, 26. Other versions (v7 included)
+    Supports versions 9, 12, 14, 17, 19, 23, 26. Other versions (v7 included)
     return None.
     Header dispatch is keyed on SCAT's pkt_ver-aware rrc_type_map and the
     pdu_id at a version-keyed offset. byte[5] is ``rrc_rel_min`` (release
@@ -957,7 +1002,7 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
 
     # v17+ insert an 8-byte cell_global_id (NCGI) between bearer_id and arfcn:
     # PLMN-Identity in the high 24 bits, the 36-bit NCI below (decode_ncgi).
-    if version in (17, 23, 26):
+    if version in _NCGI_VERSIONS:
         cell_global_id = unpack_from('<Q', data, 9)[0]
         arfcn_offset = 17
     else:
@@ -992,8 +1037,9 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
     if len(data) < header_size + msg_length:
         return None
     msg_data = data[header_size:header_size + msg_length]
-    # v23/v26 put 4 bytes between msg_length and msg_data (header 35, not 31);
-    # every other version starts msg_data right after msg_length. Kept raw
+    # v23/v26 put 4 bytes between msg_length and msg_data (header 35, not 31),
+    # v19 one byte (header 32); every other version starts msg_data right
+    # after msg_length. Kept raw
     # (v30), as are any bytes past the declared PDU, so no byte of an
     # accepted record is dropped.
     reserved_off = _MSG_LEN_OFFSET[version] + 2

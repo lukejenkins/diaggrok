@@ -40,43 +40,53 @@ co-fires with sleep/resume housekeeping (``fws_sleep.c`` "FWS resume",
 
 All sizes share the same 16-byte header followed by ``total_slots``
 per-slot sub-records.  Each slot's size is fixed by its 2-byte signature
-(offset 2).  On three of the four observed types the low byte is
+(offset 2), and on all four observed types the low byte is
 **(body_len - 1)**:
 
     sig     slot  body   seen on
     0xA163  104   100    GPS            (all chipsets)
     0xA10B   16    12    GLONASS        (SDX65, SDX7x)
     0xA113   24    20    unknown, slot_id 30   (SDX7x only)
-    0xA127   48    44    unknown, slot_id 31   (SDX7x only, always last)
+    0xA127   44    40    unknown, slot_id 31/32 (SDX7x only, last)
 
-0xA127 is the exception: the rule predicts a 40 B body (44 B slot), but
-the slot runs to the end of the 1208 B record, 4 bytes further.  Those 4
-bytes are either part of the slot or a 4-byte record trailer (compare
-the SDX7x 7-byte 0x1D2A trailer); they are all-zero on every sampled
-record, so the bytes cannot decide.  Held inside the 0xA127 ``body_raw``
-(44 B) until a non-zero sample separates the hypotheses.
+The record is zero-padded to a multiple of 8 bytes.  Only the 0xA127 slot
+is not a multiple of 8, so the pad shows only on a record with an odd
+number of them: the T99W640 1208 B record has one, so its slot walk ends at
+1204 and 4 zero bytes follow.  The Inseego FX4200 728 B record settles
+the slot size.  It carries two 0xA127 slots (slot_id 31 and 32), and the
+second slot header sits exactly 44 B after the first, with the record
+ending 44 B after that and no pad.  So the slot is 44 B and the low-byte
+rule holds for it too.
 
+  - **120 B** = 16 + 1×104                 — SDX7x (Inseego FX4200): one GPS
+    slot (total_slots = 1)
   - **536 B** = 16 + 5×104                 — SDX55 baseline (5 GPS slots)
+  - **728 B** = 16 + 3×104 + 18×16 + 24 + 2×44 — SDX7x (Inseego FX4200):
+    3 GPS + 18 GLONASS + 0xA113 + two 0xA127 (total_slots = 24)
   - **848 B** = 16 + 8×104                 — SDX65 GPS-only (8 GPS slots)
   - **1136 B** = 16 + 8×104 + 18×16        — SDX65 GPS + GLONASS
-  - **1208 B** = 16 + 8×104 + 18×16 + 24 + 48 — SDX7x (Foxconn T99W640):
-    the 1136 B layout plus two new slot types (total_slots = 28).
+  - **1208 B** = 16 + 8×104 + 18×16 + 24 + 44 + 4 pad — SDX7x (Foxconn
+    T99W640): the 1136 B layout plus two new slot types (total_slots = 28).
     2,154 records / 20+ captures, 100% T99W640.  The two extra slot bodies
     are all-zero on the sampled 491-record survey; their constellation is
     NOT identified — exposed as ``unknown_0xa113`` / ``unknown_0xa127``.
 
+The FX4200 forms are ~36,000 × 120 B and ~8,500 × 728 B across its captures;
+it emits no other 0x19DE size.
+
 The parser walks ``total_slots`` slots, sizing each from its signature,
-and requires the walk to end **exactly** at ``len(data)``.  An unknown
-signature, a ``total_slots`` that disagrees with the wire, or trailing /
-missing bytes returns None — which the registry turns into a WARN and an
-unhandled-record tally (a LOUD drop) rather than a silent one.
+and requires the walk plus its zero pad to end **exactly** at
+``len(data)``.  An unknown signature, a ``total_slots`` that disagrees with
+the wire, a non-zero pad, or trailing / missing bytes returns None, which
+the registry turns into a WARN and an unhandled-record tally (a LOUD drop)
+rather than a silent one.
 
 ## Header layout (16 B, bytes 0..15)
 
     off  type  name           notes
     0    u8    version        always 1 on all observed records
     1    u8    total_slots    total per-slot sub-records following the header
-                              (5 / 8 / 26 on the three observed sizes)
+                              (1 / 5 / 8 / 24 / 26 / 28 on the six observed sizes)
     2    u16   reserved1      always 0
     4    u32   reserved2      always 0
     8    u32   tick           19.2 MHz QTimer, low 32 bits (F3-grounded,
@@ -203,6 +213,7 @@ payload.  Multi-constellation tracking surfaces in different DIAG codes
 - 1136 B variant: header + 8 GPS slots + 18 GLONASS slots — **decoded**.
 - 1208 B variant: the 1136 B layout + 0xA113 / 0xA127 slots — **decoded**
   structurally (extra slot bodies raw).
+- 120 B / 728 B variants (Inseego FX4200): **decoded** by the same walk.
 - Per-slot body bytes (100 B GPS / 12 B GLONASS): **held as body_raw**
   pending a denser capture.  The body field layout is open.
 """
@@ -227,18 +238,23 @@ SIG_GPS = 0xA163
 SIG_GLONASS = 0xA10B
 
 SIG_A113 = 0xA113   # SDX7x slot_id 30 — constellation unidentified
-SIG_A127 = 0xA127   # SDX7x slot_id 31 — constellation unidentified
+SIG_A127 = 0xA127   # SDX7x slot_id 31 (and 32) — constellation unidentified
 
-# Slot signature -> total slot size (4 B slot header + body).  Explicit
-# rather than derived from the (body_len - 1) low-byte rule — the rule does
-# not hold for 0xA127 (see module docstring), and an unseen slot type must
-# be rejected loudly instead of walked on a guess.
+# Slot signature -> total slot size (4 B slot header + body).  The sizes
+# follow the (body_len - 1) low-byte rule on all four types, but the table
+# stays explicit: an unseen slot type must be rejected loudly instead of
+# walked on a guess.  0xA127 is 44 B: on the FX4200 728 B record a second
+# 0xA127 slot header begins exactly 44 B after the first (module docstring).
 SLOT_SIZE_BY_SIG: dict[int, int] = {
     SIG_GPS: GPS_SLOT_SIZE,
     SIG_GLONASS: GLO_SLOT_SIZE,
     SIG_A113: 24,
-    SIG_A127: 48,
+    SIG_A127: 44,
 }
+
+# The record is zero-padded to a multiple of this many bytes after the last
+# slot (only a record with an odd number of 44 B 0xA127 slots needs any).
+RECORD_ALIGN = 8
 
 
 # ---------------------------------------------------------------------------
@@ -482,15 +498,15 @@ def _parse_slot(data: bytes, off: int, slot_size: int) -> GnssFixReportSlot:
     description=(
         "ME per-channel tracking state array (16B header + N×GPS[104B] + "
         "M×GLONASS[16B]).  Supports the 536B (5 GPS), 848B (8 GPS), and "
-        "1136B (8 GPS + 18 GLO), and SDX7x 1208B (+0xA113/0xA127 slots) "
-        "variants via a self-describing signature-sized slot walk.  Exposes slot_state (GPS body "
+        "1136B (8 GPS + 18 GLO), and SDX7x 1208B (+0xA113/0xA127 slots), "
+        "120B and 728B variants via a self-describing signature-sized slot walk.  Exposes slot_state (GPS body "
         "last byte) + body_nonzero_count + is_active to drive the "
         "active-slot / inactive-slot classification; the rest "
         "of the body is held as body_raw pending denser, cross-capture "
         "corpus.  Older name-table label: GNSS_ME_GNSS_FIX_REPORT "
         "(misleading: no position fix is carried)."
     ),
-    version=8,
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -500,8 +516,11 @@ def _parse_slot(data: bytes, off: int, slot_size: int) -> GnssFixReportSlot:
         "against splitter-paired LG290P MSM7 truth (5,381 records / 9,476 "
         "active GPS slots). 16B header + a self-describing slot walk (slot "
         "size from signature; the walk must consume the payload exactly), "
-        "covering 536/848/1136 B and the SDX7x T99W640 1208B form; misframes "
-        "are rejected loudly. tick u32@8 is F3-grounded as the 19.2 MHz "
+        "covering 536/848/1136 B, the SDX7x T99W640 1208B form and the SDX7x "
+        "Inseego FX4200 120 B (1 GPS slot) and 728 B (3 GPS + 18 GLONASS + "
+        "0xA113 + two 0xA127) forms; the record is zero-padded to 8 bytes, and "
+        "the 0xA127 slot is 44 B (two consecutive 0xA127 headers 44 B apart on "
+        "the 728 B form). Misframes are rejected loudly. tick u32@8 is F3-grounded as the 19.2 MHz "
         "QTimer low 32 bits — constant offset to the DIAG-timestamp QTimer "
         "(median spread 0.21 ms, 118/126 capture streams) and to gts.c "
         "'CalcUstmrAtFCount ... Qtime' (570 records / 98 streams, spread <= "
@@ -530,10 +549,10 @@ def _parse_slot(data: bytes, off: int, slot_size: int) -> GnssFixReportSlot:
         # Corpus-attested payload sizes.  The executable gate is the
         # self-describing slot walk (not this enum); a new composition of
         # known slot types parses and surfaces here as invariant drift.
-        "payload_size": {"enum": [536, 848, 1136, 1208]},
+        "payload_size": {"enum": [120, 536, 728, 848, 1136, 1208]},
         # total_slots is cross-checked against the wire by the slot walk
         # (it must consume the payload exactly).
-        "total_slots": {"enum": [5, 8, 26, 28]},
+        "total_slots": {"enum": [1, 5, 8, 24, 26, 28]},
         # GPS-slot array is always populated for valid records — the size
         # table guarantees ≥5 GPS slots on every accepted size variant.
         # NOTE: the invariant name must match a to_dict() key, NOT the
@@ -572,8 +591,8 @@ def parse_0x19de(log_time: int, data: bytes) -> Diag0x19DE | None:
     header_word3 = unpack_from('<I', data, 12)[0]
 
     # Self-describing walk: each slot's size comes from its signature; the
-    # walk must consume the payload exactly.  Any mismatch returns None so
-    # the registry WARNs + tallies the drop.
+    # walk plus its zero pad to RECORD_ALIGN must consume the payload exactly.
+    # Any mismatch returns None so the registry WARNs + tallies the drop.
 
     slots: list[GnssFixReportSlot] = []
     off = HEADER_SIZE
@@ -583,9 +602,12 @@ def parse_0x19de(log_time: int, data: bytes) -> Diag0x19DE | None:
         slot_size = SLOT_SIZE_BY_SIG.get(unpack_from('<H', data, off + 2)[0])
         if slot_size is None:
             return None
+        if off + slot_size > sz:
+            return None
         slots.append(_parse_slot(data, off, slot_size))
         off += slot_size
-    if off != sz:
+    end = -(-off // RECORD_ALIGN) * RECORD_ALIGN
+    if end != sz or any(data[off:sz]):
         return None
 
     num_gps_slots = sum(1 for s in slots if s.signature == SIG_GPS)

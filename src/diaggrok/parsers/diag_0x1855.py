@@ -112,6 +112,34 @@ identical bodies carry up to 165 different values). ``dump_word`` and
 ``table_word`` are named raw: constant per burst / per (build, table), with
 their meaning still open.
 
+## v0x0f (Inseego FX4200, SDX72, HLA-2.27.1) — ``rule_count`` F3-labelled
+
+Admitted in v10. The 16-byte header and layout B are unchanged, and every
+record walks exactly: 7,586 records on 44 captures, 0 desyncs.
+The one new header bit is ``prio_bit8`` (``u`` bit 8, 116 rules, filter table
+2 only). It marks exactly the rules that route to ``rt_tbl_idx`` 20 with an
+``ihl_range16`` port match plus ``protocol``, and ``priority`` on those rules
+stays in walk order, so it is a per-rule flag, not a priority bit.
+
+This build prints the dump's own totals. Each burst is followed ~0.1 ms later
+by ``ipa_log.c:3400`` ``num_dl_fltr=%d, num_dl_rtng=%d, num_ul_fltr=%d,
+num_ul_rtng=%d``. The burst's summed ``rule_count`` equals ``num_dl_fltr``:
+
+* tables {1, 3} (the DHCP/DNS/SYN control tables, 22 + 18 + 0 + 0): 1,775 of
+  1,789 bursts, 33 captures, always 40;
+* tables {0, 2}: 65 of 101 bursts, 15 captures, at the values 11, 12, 16, 17
+  and 18 as the tables change. The 36 misses are mostly a constant offset
+  (15 vs 13, 20 vs 18, 49 vs 40), so the print likely precedes a table
+  update rather than counting a different set.
+
+``num_ul_fltr`` (59 / 61) never equals a dumped total, so the UL filter
+tables are not what this code dumps on this build. In the capture read in
+full (``fx4200_p2-move``), every {1, 3} burst is preceded by ``ipa_ipfltr.c``
+``IPA_IPFLTRI_FLTR_TBL_TYPE_UL_IPV4`` / ``_IPV6`` prints, although the count
+it matches is the DL one. The build also prints the ``_DL_IPV4`` / ``_DL_IPV6``
+/ ``_IPSEC_DL_*`` labels. Which label precedes which table set was not
+measured burst by burst, so the pairing above rests on the counts alone.
+
 ## Corpus (every capture < 50 MB with a sidecar, 464 of 643 — ~55% of indexed records)
 
 Every 0x1855 record walks to exactly ``body_len`` with zero desyncs:
@@ -198,7 +226,7 @@ class Diag0x1855:
         "IPA hardware filter-rule table dump (log-mask-change triggered) — "
         "IPv4/IPv6 packet classifiers, fully walked"
     ),
-    version=9,
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -214,7 +242,9 @@ class Diag0x1855:
         "rt_tbl_idx/action/priority/rule_id per header layout A/B, detected "
         "per record (version 0x03 carries both); cross-generation rule-for-rule "
         "alignment SDX55<->SDX65, 0 residual bits on 16,894 records; table_id "
-        "F3-labelled (FLTR_TBL_TYPE_DL -> table_id 2/0). A declared body_len "
+        "F3-labelled (FLTR_TBL_TYPE_DL -> table_id 2/0). v0x0f (FX4200 SDX72): "
+        "summed rule_count F3-labelled by ipa_log.c num_dl_fltr (1,775/1,789 "
+        "+ 65/101 bursts); prio_bit8 named by position. A declared body_len "
         "that overruns the payload returns None. dump_word / table_word "
         "semantics remain open."
     ),
@@ -222,9 +252,9 @@ class Diag0x1855:
     # 13 header fields + per-rule en_rule/equations + dump_word/table_word/
     # pad14 (named; pad14 grounded as padding, the other two semantics open)
     # + the rule-header split (rt_tbl_idx, action, priority, rule_id,
-    # w2_bit10, prio_bit9) that replaces the opaque word2/4/6.
-    fields_parsed=23,
-    fields_identified=23,
+    # w2_bit10, prio_bit8, prio_bit9) that replaces the opaque word2/4/6.
+    fields_parsed=24,
+    fields_identified=24,
     field_invariants={
         "version": {"enum": list(SUPPORTED_VERSIONS)},
         "walk_status": {"enum": ["exact"]},

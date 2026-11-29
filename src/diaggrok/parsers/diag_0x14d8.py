@@ -680,6 +680,125 @@ class Diag0x14D8:
         }
 
 
+#: v=0x00 named-sensor form: fixed 84 B (TCL MW513U SDX62 build 00_02.00_68/72).
+_V00_PAYLOAD_SIZE = 84
+#: u32 @ +0 on every v=0x00 record (bytes ``00 00 03 00``) — byte0 is the
+#: manifest version (0); byte2 = 3 is unresolved and pinned via invariants.
+_V00_HEADER_WORD = 0x00030000
+
+
+@dataclass
+class Diag0x14D8V00:
+    """Thermal-monitor sensor reading — v=0x00 NAMED-sensor form (84 B).
+
+    Observed only on the TCL MW513U (SDX62, firmware MW513U_00_02.00_68 and
+    _72): 9,683 records / 11 captures, all 84 B, byte0 = 0x00. Same SDX62
+    silicon as the RM520N-GL, which emits the 20 B v=0x01 form — the version
+    is a firmware-build trait, not a chipset trait.
+
+    Layout (per-byte histogram over all 9,683 records)::
+
+        +0   u32  header_word     0x00030000 on every record (byte0 = version 0;
+                                  byte2 = 3 unresolved — exposed raw, pinned)
+        +4   u32  record_class    1 on every record (v=0x01's ``field_1``)
+        +8   u32  sensor_group    {0, 2, 7, 8, 9} (v=0x01's +8, same numbering:
+                                  TSENS = 2 as on RM520N-GL / T99W175)
+        +12  u32  sensor_id       hi16 sensor_subgroup : lo16 sensor_index
+                                  (v=0x01's +12; byte 13/15 zero on all records)
+        +16  64B  sensor_name     NUL-terminated ASCII, NUL-padded; the
+                                  firmware's own label for the sensor
+        +80  i32  temperature_c   signed whole degC (v=0x01's +16)
+
+    i.e. the v=0x01 20-byte record with a 64-byte name inserted before the
+    temperature word.
+
+    F3-VERDICT v0x00: GROUND (MW513U airplane-cycle capture, 314 v0x00 records,
+    36,857 F3 frames):
+
+    - ``DALTsens.c:763 "TSENS: Sensor = %u, DeciDegC = %i"`` -> the next
+      ``(sensor_group=2, sensor_index=Sensor)`` record (``modem_tsens`` /
+      ``modem_tsen``, sensors 4 / 6) has ``temperature_c == trunc(DeciDegC/10)``
+      on **82/82** prints (median lag 657 ticks). Negative control (swap
+      sensor 4<->6): 7/76.
+    - ``VAdcLog.c:234 "VADC conv result for <CH>: ... nPhysical <mdegC>"`` ->
+      the next group-0 record matches ``trunc(nPhysical/1000)`` by channel:
+      ``PA_THERM_MC`` -> ``'p'`` (0,0:0) 5/5, ``PA_THERM1_MC`` -> ``'pa_'``
+      (0,0:1) 5/5, ``QTM_THERM1_MC`` -> ``'mmw_pa'`` (0,0:2, -40 rail) 5/5.
+      ``XO_THERM`` lands on no group-0 row (0/18): read but not logged here.
+    - Group 7 rows (``epm``, ``modem_bcl_war``, ``lte_c``, ``nsa_fr1_1c``,
+      ``sa_fr1_2c``, ``mcg_fr2_c`` …) read 0 on every record and carry
+      thermal-mitigation-device names, matching v=0x01's ``f2=7`` "reports
+      zero" group; group 8 is ``mmw`` / ``mmw_ific`` (0), group 9 ``sdr``
+      (0..24). ``-273`` = sensor absent (``sdr1_p``), as in v=0x01.
+    - The firmware's names are short/truncated as written (``'p'``,
+      ``'pa_'``, ``'modem_tsen'``); they are surfaced verbatim, not repaired.
+    """
+    log_time: int
+    header_word: int
+    record_class: int
+    sensor_group: int
+    sensor_id: int
+    sensor_name: str
+    temperature_c: int
+    payload_size: int = _V00_PAYLOAD_SIZE
+
+    @property
+    def version(self) -> int:
+        return self.header_word & 0xFF
+
+    @property
+    def sensor_subgroup(self) -> int:
+        return (self.sensor_id >> 16) & 0xFFFF
+
+    @property
+    def sensor_index(self) -> int:
+        return self.sensor_id & 0xFFFF
+
+    @property
+    def is_sensor_absent(self) -> bool:
+        return self.temperature_c == -273
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'type': 'Diag0x14D8V00',
+            'log_time': self.log_time,
+            'version': self.version,
+            'header_word': self.header_word,
+            'record_class': self.record_class,
+            'sensor_group': self.sensor_group,
+            'sensor_id': self.sensor_id,
+            'sensor_subgroup': self.sensor_subgroup,
+            'sensor_index': self.sensor_index,
+            'sensor_name': self.sensor_name,
+            'temperature_c': self.temperature_c,
+            'is_sensor_absent': self.is_sensor_absent,
+            'payload_size': self.payload_size,
+            # Never a position (gnss_gate.gps_latlonalt reads these keys).
+            'lat': 0.0,
+            'lon': 0.0,
+            'alt': 0.0,
+        }
+
+
+def _parse_v00(log_time: int, data: bytes) -> Diag0x14D8V00 | None:
+    if len(data) != _V00_PAYLOAD_SIZE:
+        return None
+    hdr, rclass, group, sid = unpack_from('<IIII', data, 0)
+    if hdr != _V00_HEADER_WORD:
+        # Unseen v=0x00 header — a new layout in the same size, not this one.
+        return None
+    name = data[16:80].split(b'\x00', 1)[0].decode('ascii', 'backslashreplace')
+    return Diag0x14D8V00(
+        log_time=log_time,
+        header_word=hdr,
+        record_class=rclass,
+        sensor_group=group,
+        sensor_id=sid,
+        sensor_name=name,
+        temperature_c=unpack_from('<i', data, 80)[0],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Parser
 # ---------------------------------------------------------------------------
@@ -689,7 +808,7 @@ class Diag0x14D8:
     description=("Thermal monitor sensor reading (LOG_TEMPERATURE_MONITOR_LOG): "
                  "sensor group/sub-group/index + temperature degC — NOT a GNSS "
                  "fix (legacy 'ME Position Fix' field names kept for back-compat)"),
-    version=12,
+    version=13,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -713,12 +832,18 @@ class Diag0x14D8:
         "sensor_subgroup / sensor_index / is_sensor_absent) alongside the "
         "byte-identical legacy GNSS-era keys and the engine_generation / "
         "sentinel classifiers. A byte0 other than 1, a payload under 20 B, or "
-        "a length strictly between the 20/44/104 B forms returns None. Open: "
+        "a length strictly between the 20/44/104 B forms returns None. "
+        "v=0x00 (TCL MW513U SDX62, 84 B, 9,683 records): the v=0x01 header "
+        "with a 64-byte NUL-terminated sensor_name inserted before the i32 "
+        "temperature @+80; DALTsens TSENS 82/82 value-exact (control 7/76) "
+        "and VAdc PA_THERM_MC/PA_THERM1_MC/QTM_THERM1_MC -> 'p'/'pa_'/'mmw_pa' "
+        "15/15. Open: "
         "field_1 (record class) is unresolved, and sensor_group numbering is "
         "per-build rather than a universal enum."
     ),
     source_url="",
     issues=(),
+    ascii_kinds=("label",),  # thermal-sensor / mitigation names (modem_tsens, mmw_pa, modem_bcl_war) in a minority of records
     primary_issue=None,
     # Identified fields (corpus-validated):
     #   5 × u32 header (fix_type, engine_state, num_engines,
@@ -739,16 +864,23 @@ class Diag0x14D8:
     # (temperature_c / sensor_group / sensor_subgroup / sensor_index) are
     # renamed views of already-counted bytes, so they are not
     # double-counted. field_1 remains T1 (record class, unresolved).
-    fields_identified=12,
-    fields_parsed=12,
+    # v13: +2 for the v=0x00 form (sensor_name string, header_word) — the
+    # other v=0x00 keys are the v=0x01 fields at shifted offsets.
+    fields_identified=14,
+    fields_parsed=14,
     field_invariants={
         # ``version`` is the canonical field-invariant key. byte0 is the
         # layout-version byte — fix_type u32 @ +0, v=0x01 across 899,438
         # corpus records. The parser body enforces a matching gate
         # (`if data[0] != 1: return None`) so a future v=0x02 layout is
         # rejected as a new version, not read as "a different fix-type".
-        "version": {"enum": [1]},
-        "payload_size": {"enum": [20, 104]},
+        # v=0x00 (84 B named-sensor form, TCL MW513U SDX62) added v13.
+        "version": {"enum": [0, 1]},
+        "payload_size": {"enum": [20, 84, 104]},
+        # v=0x00's u32 @0 (0x00030000 on 9,683/9,683 records) is gated in
+        # _parse_v00 rather than pinned here: the registry's schema check
+        # reads only the first result dataclass (Diag0x14D8), which has no
+        # header_word key. record_class (1 on 9,683/9,683) is exposed raw.
         # ``field_3_u32`` upper bound — byte+15 (bits 24-31) is 0x00 on
         # 473,834/473,834 records, so field_3_u32 never uses its top byte:
         # max observed value is 0x00FFFFFF. field_3_u32 is emitted in
@@ -773,7 +905,7 @@ class Diag0x14D8:
     wigle_direct=False,
     wigle_roles=(),
 )
-def parse_0x14d8(log_time: int, data: bytes) -> Diag0x14D8 | None:
+def parse_0x14d8(log_time: int, data: bytes) -> Diag0x14D8 | Diag0x14D8V00 | None:
     """Parse a LOG_TEMPERATURE_MONITOR_LOG (0x14D8) thermal-sensor reading.
 
     Not a GNSS position fix, despite the legacy LOG_GNSS_ME_POSITION_FIX
@@ -797,6 +929,9 @@ def parse_0x14d8(log_time: int, data: bytes) -> Diag0x14D8 | None:
     # forms is a truncated longer form and is rejected rather than parsed
     # as if it were complete. Payloads at or beyond 104 B are accepted.
     n = len(data)
+    # v=0x00 named-sensor form (84 B, TCL MW513U SDX62) — see Diag0x14D8V00.
+    if n >= 1 and data[0] == 0x00:
+        return _parse_v00(log_time, data)
     if n < 20 or 20 < n < 44 or 44 < n < 104:
         return None
     # Version gate. byte0 is the layout-version byte (fix_type u32 @ +0;

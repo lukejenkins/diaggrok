@@ -132,6 +132,29 @@ Per-version status
   so the v26 tail past the DOP triple is not claimed (the SV-count bytes
   @565 fall in [0,32] but are not asserted).
 
+- **v0x1e (30).** Inseego FX4200 (SDX72), 3,514 records over nine captures,
+  1245 B + N x 30 B (1245..1725, all on the 30 B grid). It routes through the
+  ``version >= 24`` branch with v26. F3 is present here (0x99 resolves against
+  the build-matched database), so the layout is grounded on v30's own records:
+
+  * ``(gps_week, gps_tow_ms)`` equal ``tm_core.c:13436`` ``TM: Fetched Leap
+    Second: 18 for Position Report Wk:.. TowMs:..`` exactly on 67 of the 84
+    records with that print within 100 ms; pos_source 2 is 12/12. Shifting
+    the window by +-2.5 s or +7 s scores 0. The 17 misses are not mis-reads:
+    the whole-second pos_source 1/8 reports sit exactly 571 ms after the
+    print's measurement epoch, and pos_source 4 carries an older seed time.
+  * ``lat_deg`` / ``lon_deg`` / ``alt_m`` equal ``mgp_pe_common.c:1586``
+    ``TPC: Wk, msec, LLA:lat, lon, alt, PUNC`` on all 17 epochs it labels
+    (<= 0.06 m, the 1e-6 deg print rounding; altitude exact). The altitude is
+    ellipsoidal: the device's own apps-side GPS poll reports the same fix
+    about 17 m higher, which is the local geoid separation.
+  * The DOP triple @461 satisfies ``pdop^2 = hdop^2 + vdop^2`` on 40/40
+    DOP-bearing real-fix records (pos_source 1/2/8). Four more carry the
+    500.0 no-DOP sentinel; prediction and no-fix epochs carry zero.
+
+  As with v26, the SV tail past @611 is not claimed: the @565 bytes do not
+  equal the number of 30 B entries.
+
 Log name: LOG_GNSS_POSITION_REPORT_C
 Also known as: LOG_GAN_CALL_DISCONNECT
 """
@@ -1062,7 +1085,8 @@ def _parse_0x1476_v13(log_time: int, data: bytes) -> Diag0x1476:
     # offsets first, with DOP-triplet search as fallback.
     if version >= 24 and len(data) >= 480:
         # v24: 104-float block, DOP at float[99-101] = offsets 461-469.
-        # v26 (0x1a, Foxconn T99W640, 1245-1365 B) also routes here (26 >= 24)
+        # v26 (0x1a, Foxconn T99W640, 1245-1365 B) and v30 (0x1e, Inseego
+        # FX4200 SDX72, 1245-1725 B) also route here (>= 24)
         # and the @461 DOP offset is measured-correct for it:
         # the pythagorean identity holds on all genuine v26 triples, and the
         # 500.0 no-DOP sentinel / prediction epochs render absent as expected.
@@ -1351,15 +1375,16 @@ def _parse_0x1476_mdm9600(log_time: int, data: bytes) -> Diag0x1476:
 
 # Layer-1 gate on the DECLARED version enum: an undeclared version returns
 # None so the registry WARN fires instead of a silent mis-decode.
-_VERSIONS_1476_4918: tuple[int, ...] = (0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x15, 0x18, 0x1A)
+_VERSIONS_1476_4918: tuple[int, ...] = (0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x15, 0x18, 0x1A, 0x1E)
 
 
 # Layout-implied minimum sizes / SV-array geometry.
 #
 # * v13 (0x0d, SDX55): fixed layout header(65) + 65 floats + tail(82) + a
 #   fixed-capacity 90 x 23 B SV array = 2477 B (corpus len_min 2477).
-# * v24 (0x18) / v26 (0x1a): the SV array starts at 1215 and is N x 30 B
-#   (see the module docstring); corpus 1245..2985 / 1245..1365, all on-grid.
+# * v24 (0x18) / v26 (0x1a) / v30 (0x1e): the SV array starts at 1215 and is
+#   N x 30 B (see the module docstring); corpus 1245..2985 / 1245..1365 /
+#   1245..1725, all on-grid.
 # * v21 (0x15): the same 30 B SV-entry stride over a 647 B base (647 B =
 #   prediction epochs with no SV entries; 1547 B real-fix = 647 + 30 x 30;
 #   corpus 647..2267, all on-grid).
@@ -1374,7 +1399,7 @@ _VERSIONS_1476_4918: tuple[int, ...] = (0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B
 # the shared .ksy / C++ synthetic contract fixtures.
 _POS_V13_FIXED_SZ = 2477
 _SV30_STRIDE = 30
-_SV30_BASE = {0x15: 647, 0x18: 1215, 0x1A: 1215}
+_SV30_BASE = {0x15: 647, 0x18: 1215, 0x1A: 1215, 0x1E: 1215}
 # Attested lengths of the versions with no length field and no grid (corpus
 # census: v7 10,323 x 2115 B; v8 4,924 x 2229 B; v10 103,340 x 2237 /
 # 475,916 x 2325 / 726,367 x 2332 B). Below the largest, only an attested
@@ -1461,13 +1486,13 @@ def _length_fits_layout(version: int, n: int) -> bool:
 
 @register(LOG_GNSS_POSITION_REPORT, domain="gnss",
     name="0x1476",
-    description="Fix position, velocity, DOP, SV counts; v10 (SDX20 V2) trailer decoded with per-SV Kalman residuals, intermediate block and multi-constellation secondary SV block (all 7 observed const_ids named — GPS/GLONASS/BeiDou/Galileo/SBAS; odd const_ids are measurement-engine tracks); v2/v4/v6/v7/v8/v11/v12/v13/v21/v24/v26 layouts; MDM9600/SWI9200X 797B legacy gpsOne variant — header, velocity block (heading/vel/vel_sigma), DOP triple (pdop²=hdop²+vdop² pinned) and per-SV GPS PRN array (offset-198 stride-20) — supported",
-    version=28,
+    description="Fix position, velocity, DOP, SV counts; v10 (SDX20 V2) trailer decoded with per-SV Kalman residuals, intermediate block and multi-constellation secondary SV block (all 7 observed const_ids named — GPS/GLONASS/BeiDou/Galileo/SBAS; odd const_ids are measurement-engine tracks); v2/v4/v6/v7/v8/v11/v12/v13/v21/v24/v26/v30 layouts; MDM9600/SWI9200X 797B legacy gpsOne variant — header, velocity block (heading/vel/vel_sigma), DOP triple (pdop²=hdop²+vdop² pinned) and per-SV GPS PRN array (offset-198 stride-20) — supported",
+    version=29,
 
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Position-report layout established from our own GNSS DIAG capture corpus, not from third-party decoder source. Decoded variants: v2 291 B _POS_FMT struct (MDM9607); MDM9600/SWI9200X 797 B v2 (Sierra MC7700, three firmware builds: header, velocity block, DOP triple @144 pinned by pdop²=hdop²+vdop² on 1799/1799 records, offset-198 stride-20 GPS PRN array); v7 (MC7455/EM7455, 2115 B), v8 (EP06A, 2229 B) and v10 (SDX20 V2, 2237/2325/2332 B) on the shared struct with the DOP triple at @228 (identity holds on 100% of real-fix records); v10 trailer: per-SV GPS Kalman residual/variance floats (variance and residual domains grounded against independent 0x14DE C/No), intermediate block, multi-constellation secondary SV block (const_ids named via an EM7511 capture with LG290P reference and LM960 GLONASS FCN cross-reference); v13 (SDX55, 2477 B), v21 (SDX65/SDX62, 647 B + N x 30 B), v24 (SDX62, 1215 B + N x 30 B) and v26 (T99W640, 1215 B + N x 30 B) on the v13/v24 path. Position is validated against same-antenna survey-grade LG290P fixes (EG25-G 2.84 m median, RM520N-GL 2.59 m, FN980 5.04 m, EG12-GT ~9 m) and field meanings against the firmware's own F3 prints (dsatm2mgpsif.c QMI_LOC DOP prints with the 500.0 no-DOP sentinel, tle_base.cpp 'PTM:ALE pos', LM960 gm_core.c/tle_log.c lat/lon). v6 (AirCard 791L MDM9x35, 1175 B) and v12 (EM160R/EM120R SDX24, 1895 B) use a compact header (the v13 header order at base 19 / 24; v13 = 32), F3-grounded: v12 (gps_week@24, gps_tow_ms@26) == ale_proc.c 'Nav solution GPS time (wk, tow)' 45/47 (shifts -6/-10/0 score 0/47); lat/lon @41/@49 round(deg*2^25/180) == loc_pd.c:2452/2454 coarse-position hex exactly; glo_four_year 255 == tm_core.c 'GLO4Year=255'; v6 lat/lon @36/@44 == tle_log.c 'TPC: Lat:38.000000, Lon:-117.000000' to 1e-9 deg 12/12, alt@52 == 'Alt:0.000000' 12/12 on the same DIAG tick; week 65535 == 'TimeValid:0'. v4 (Foxconn T77W595, 1151 B, base 19 = the v6 packing) and v11 (Franklin T9 MDM9207, 2244 B, base 23) join the same compact path: lat/lon f64 @b+17/@b+25 == tle_log.c 'TPC: SendPosReport: PosValid=1, Lat=, Lon=' to 1e-6 deg on the same DIAG epoch (F3 0.1-1 ms before the record), v4 43/43 over two positions (the 38/-117 default and a round-radian coarse seed, Punc 1172 km; value withheld), v11 65/65 over two captures; alt 0 == 'Alt:0.000000'; week 65535 == 'TimeValid:0'. v11 gps_tow_ms holds non-zero junk (mostly 255) while F3 prints GPSTow=0, so its TOW is meaningful only under a valid week. All v4/v6/v11/v12 corpus epochs are pos_source=4 with no fix, so their float block (heading -999.0 invalid sentinel; on v4/v11 heading_unc pi/sqrt(3) and vel_sigma 25/sqrt(3), un-initialised filter priors) is structural and DOP/SV counts are not located. 0x60 is silent for this code (no position/time event) and neither black-box oracle decodes it. Truncated payloads return None (registry WARN): v4/v6/v11/v12 off their exact size, v13 below 2477 B, v21/v24/v26 with a partial 30 B SV entry, v2 between 291 and 797 B, sub-291 B struct payloads, and v7/v8/v10 lengths below the largest attested size that are not themselves attested (v7/v8 also accept the bare 291 B struct used by the contract fixtures). Known gaps: v7/v8 trailer past the DOP triple, v26 SV tail, v13/v24 extended trailers, MDM9600 per-SV float sub-fields, Galileo/QZSS SV counts.",
+    source_detail="Position-report layout established from our own GNSS DIAG capture corpus, not from third-party decoder source. Decoded variants: v2 291 B _POS_FMT struct (MDM9607); MDM9600/SWI9200X 797 B v2 (Sierra MC7700, three firmware builds: header, velocity block, DOP triple @144 pinned by pdop²=hdop²+vdop² on 1799/1799 records, offset-198 stride-20 GPS PRN array); v7 (MC7455/EM7455, 2115 B), v8 (EP06A, 2229 B) and v10 (SDX20 V2, 2237/2325/2332 B) on the shared struct with the DOP triple at @228 (identity holds on 100% of real-fix records); v10 trailer: per-SV GPS Kalman residual/variance floats (variance and residual domains grounded against independent 0x14DE C/No), intermediate block, multi-constellation secondary SV block (const_ids named via an EM7511 capture with LG290P reference and LM960 GLONASS FCN cross-reference); v13 (SDX55, 2477 B), v21 (SDX65/SDX62, 647 B + N x 30 B), v24 (SDX62, 1215 B + N x 30 B) v26 (T99W640, 1215 B + N x 30 B) and v30 (FX4200 SDX72, 1215 B + N x 30 B) on the v13/v24 path. v30 is F3-grounded on its own records: (gps_week, gps_tow_ms) equal tm_core.c 'Fetched Leap Second for Position Report Wk, TowMs' exactly on 67 of 84 records with that print within 100 ms (pos_source 2: 12/12; shifted +-2.5 s / +7 s baselines 0 hits), lat/lon/alt equal mgp_pe_common.c 'TPC: Wk, msec, LLA' on 17/17 labelled epochs (<= 0.06 m, the 1e-6 deg print rounding; alt exact), and pdop^2 = hdop^2 + vdop^2 @461 on 40/40 DOP-bearing real-fix records. Position is validated against same-antenna survey-grade LG290P fixes (EG25-G 2.84 m median, RM520N-GL 2.59 m, FN980 5.04 m, EG12-GT ~9 m) and field meanings against the firmware's own F3 prints (dsatm2mgpsif.c QMI_LOC DOP prints with the 500.0 no-DOP sentinel, tle_base.cpp 'PTM:ALE pos', LM960 gm_core.c/tle_log.c lat/lon). v6 (AirCard 791L MDM9x35, 1175 B) and v12 (EM160R/EM120R SDX24, 1895 B) use a compact header (the v13 header order at base 19 / 24; v13 = 32), F3-grounded: v12 (gps_week@24, gps_tow_ms@26) == ale_proc.c 'Nav solution GPS time (wk, tow)' 45/47 (shifts -6/-10/0 score 0/47); lat/lon @41/@49 round(deg*2^25/180) == loc_pd.c:2452/2454 coarse-position hex exactly; glo_four_year 255 == tm_core.c 'GLO4Year=255'; v6 lat/lon @36/@44 == tle_log.c 'TPC: Lat:38.000000, Lon:-117.000000' to 1e-9 deg 12/12, alt@52 == 'Alt:0.000000' 12/12 on the same DIAG tick; week 65535 == 'TimeValid:0'. v4 (Foxconn T77W595, 1151 B, base 19 = the v6 packing) and v11 (Franklin T9 MDM9207, 2244 B, base 23) join the same compact path: lat/lon f64 @b+17/@b+25 == tle_log.c 'TPC: SendPosReport: PosValid=1, Lat=, Lon=' to 1e-6 deg on the same DIAG epoch (F3 0.1-1 ms before the record), v4 43/43 over two positions (the 38/-117 default and a round-radian coarse seed, Punc 1172 km; value withheld), v11 65/65 over two captures; alt 0 == 'Alt:0.000000'; week 65535 == 'TimeValid:0'. v11 gps_tow_ms holds non-zero junk (mostly 255) while F3 prints GPSTow=0, so its TOW is meaningful only under a valid week. All v4/v6/v11/v12 corpus epochs are pos_source=4 with no fix, so their float block (heading -999.0 invalid sentinel; on v4/v11 heading_unc pi/sqrt(3) and vel_sigma 25/sqrt(3), un-initialised filter priors) is structural and DOP/SV counts are not located. 0x60 is silent for this code (no position/time event) and neither black-box oracle decodes it. Truncated payloads return None (registry WARN): v4/v6/v11/v12 off their exact size, v13 below 2477 B, v21/v24/v26/v30 with a partial 30 B SV entry, v2 between 291 and 797 B, sub-291 B struct payloads, and v7/v8/v10 lengths below the largest attested size that are not themselves attested (v7/v8 also accept the bare 291 B struct used by the contract fixtures). Known gaps: v7/v8 trailer past the DOP triple, v26/v30 SV tail, v13/v24 extended trailers, MDM9600 per-SV float sub-fields, Galileo/QZSS SV counts.",
     # 29 named top-level fields cover v2 header + v10 per-SV GPS
     # residuals + secondary-SV block + intermediate block. Known
     # limitations: v10 intermediate-block 32B not fully field-named
@@ -1505,7 +1530,7 @@ def _length_fits_layout(version: int, n: int) -> bool:
     field_invariants={
         # 2 includes the MDM9600/SWI9200X legacy gpsOne variant (797 B record,
         # fake_align-removed layout) — Sierra MC7700, three SWI9200X firmwares.
-        "version": {"enum": [2, 4, 6, 7, 8, 10, 11, 12, 13, 21, 24, 26]},
+        "version": {"enum": [2, 4, 6, 7, 8, 10, 11, 12, 13, 21, 24, 26, 30]},
         "pos_source": {"enum": [0, 1, 2, 4, 8]},
     },
     issues=(),

@@ -47,7 +47,8 @@ matches, 0 mismatches:
 
 Header (47 B)::
 
-    [0]      u8   version            = 0x01 (only on-wire version)
+    [0]      u8   version            = 0x01 (0x02 on 0x1CCC from SDX72 FX4200,
+                                       same layout)
     [1]      u8   code_discriminator == F3 "Seq" on 0x1CE1 (6 == 6, 736/736),
                                        but 0x1CCC carries 0 where L1Gps prints
                                        "Seq 1", so it is NOT Seq in general. Raw.
@@ -286,9 +287,12 @@ class GnssMeas118Header:
 
 
 def _parse_trio_header(
-    data: bytes, slot_counts: frozenset[int]
+    data: bytes, slot_counts: frozenset[int], versions: tuple[int, ...] = (1,)
 ) -> GnssMeas118Header | None:
     """Parse the header and enforce the coupled slot_count -> size gate.
+
+    ``versions`` is the calling code's accepted byte-0 set: (1,) for every
+    caller except 0x1CCC, which also takes the SDX72 0x02 form.
 
     ``slot_counts`` is the calling code's corpus-attested k set. A k outside
     it, or a length other than ``47 + 118 * k``, returns ``None`` so the
@@ -296,7 +300,7 @@ def _parse_trio_header(
     """
     if len(data) < _TRIO_HEADER_LEN:
         return None
-    if data[0] != 1:
+    if data[0] not in versions:
         return None
     k = data[_TRIO_SLOT_COUNT_OFFSET]
     if k not in slot_counts:

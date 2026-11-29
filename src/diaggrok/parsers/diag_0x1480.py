@@ -34,6 +34,36 @@ F3 value-level ground truth:
     - obs_state  correlates with F3 sv_state (tracked 5<->4, idle 1<->1) but the
                   enum values differ; left as a raw code, not remapped.
 
+v0x02: SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``
+---------------------------------------------------------------
+The SDX72 build emits byte 0 = 0x02 with the v0x00 layout unchanged: the same
+29-byte header and the same 70-byte per-SV slot. Every v0x02 record in the
+corpus (3,383 records, 13 FX4200 sessions, sizes 29 + 70 * {0,1,5..10}) frames
+as ``29 + 70 * sv_count`` with 0 exceptions. This build has no GLONASS
+measurement-block print and no ``locPd_dumpSvIn``, so the grounding is:
+
+* ``sv_count`` == F3 ``sm_api.c:756 Allocated MeasBlk ... System[1] ...
+  NumSvs[N] FC[fc]`` on 1,563 / 1,563 FC-joined records (three captures).
+  System[0] is the co-emitted 0x1477 (GPS), so System[1] is GLONASS.
+* GLONASS time: ``milliseconds``, ``glonass_days`` and
+  ``glonass_cycle_number`` equal the co-emitted 0x1477 GPS week/ms converted
+  to GLONASS time (-18 s leap, +3 h, 4-year cycles from 1996) on 3,383 / 3,383.
+* ``time_bias`` minus the 0x1477 ``time_bias`` is the receiver's GPS-GLONASS
+  time bias: it equals the immediately preceding F3 ``mc_clock.c`` ``GGTB
+  taken from PE, N ns`` / ``GGTB: N ns taken from storage`` within 1 ns on
+  every record that has a preceding print (9 / 9 on one FX4200 capture; 4876 ns
+  vs a stored 4875 ns throughout an XTRA-assisted capture). ``clock_freq_bias`` /
+  ``clock_freq_unc`` equal the GPS header's (one receiver clock).
+* ``sv_id`` / ``frequency_index``: NMEA numbering 65..88 (as on SDX62), and
+  each slot's channel equals the published GLONASS antipodal-pair FCN plan
+  (slots 1/5 +1, 2/6 -4, 3/7 +5, 4/8 +6, 9/13 -2, 10/14 -7, 11/15 0, 12/16 -1,
+  17/21 +4, 18/22 -3, 19/23 +3, 20/24 +2) for all 19 slots seen, 0
+  contradictions. ``sv_id`` 255 (FCN known, slot not yet identified) also
+  occurs on v0x00 (14.8 % of first slots).
+* Physics: every tracked slot with ``measurement_status & 7 == 7`` has header
+  ms - ``unfiltered_meas_integral`` in 60..95 ms (median 75), the transit time
+  in GLONASS time of day (615 / 615).
+
 Log name: LOG_GNSS_GLONASS_MEASUREMENT_REPORT_C
 Also seen applied to this code, but belonging to a different log: LOG_GAN_HANDOUT_COMMAND
 """
@@ -60,6 +90,10 @@ _GLO_MEAS_HDR_FIELDS = [
     'time_bias', 'clock_time_unc', 'clock_freq_bias', 'clock_freq_unc',
     'sv_count',
 ]
+
+# v0x00 (MDM9207 .. SDX62) and v0x02 (SDX72) share one layout; see the module
+# docstring for the v0x02 grounding.
+_SUPPORTED_VERSIONS = (0x00, 0x02)
 
 _GLO_SV_FMT = '<BbBBBBBHhBHIffffIBIffiHffBI'
 _GLO_SV_SZ = calcsize(_GLO_SV_FMT)
@@ -219,12 +253,13 @@ class Diag0x1480:
 
 @register(LOG_GNSS_GLONASS_MEASUREMENT_REPORT, domain="gnss",
     name="0x1480",
-    description="Per-SV carrier noise, azimuth, elevation with GLONASS frequency slot index; validated on MDM9207, SDX20 V2, SDX55, SDX20 (LM960)",
-    version=8,
+    description="Per-SV carrier noise, azimuth, elevation with GLONASS frequency slot index; validated on MDM9207, SDX20 V2, SDX55, SDX20 (LM960), SDX72 (FX4200, v0x02)",
+    version=9,
+    # v8: a short header or an sv_count x 70 B array overrunning the record returns None (registry WARN), never a raise or a silently truncated SV list
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Clean-room: GLONASS measurement struct confirmed from a GNSS DIAG capture corpus — cross-chipset validation against LG290P-referenced EG18-NA SDX20 V2 and FN980m SDX55 captures, not from third-party decoder source. Per-SV sv_id, freq_index, az/el and sv_count F3-confirmed on RM520N-GL SDX62 (loc_pd.c:1094 locPd_dumpSvIn, 840 pairs); cno_db 0.01 dB-Hz scale F3-corroborated (slope 1.00). SDX62 emits sv_id already in NMEA numbering 65-96 (no +64). Header glonass_days/milliseconds/time_bias verified against F3 Glo_MeasBlk on LM960A18 SDX20. Truncated payloads (header < 29 B, or sv_count x 70 B overrunning the record) return None.",
+    source_detail="Clean-room: GLONASS measurement struct confirmed from a GNSS DIAG capture corpus — cross-chipset validation against LG290P-referenced EG18-NA SDX20 V2 and FN980m SDX55 captures, not from third-party decoder source. Per-SV sv_id, freq_index, az/el and sv_count F3-confirmed on RM520N-GL SDX62 (loc_pd.c:1094 locPd_dumpSvIn, 840 pairs); cno_db 0.01 dB-Hz scale F3-corroborated (slope 1.00). SDX62 emits sv_id already in NMEA numbering 65-96 (no +64). Header glonass_days/milliseconds/time_bias verified against F3 Glo_MeasBlk on LM960A18 SDX20. v0x02 (SDX72 FX4200) keeps the v0x00 layout: sv_count == F3 sm_api.c:756 System[1] NumSvs 1,563/1,563, GLONASS time == co-emitted GPS time 3,383/3,383, time_bias minus the GPS header == F3 GGTB, sv_id/freq_index == the GLONASS FCN plan. Truncated payloads (header < 29 B, or sv_count x 70 B overrunning the record) return None.",
     # Header: version, f_count, glonass_cycle_number, glonass_days,
     # milliseconds, time_bias, clock_time_unc, clock_freq_bias,
     # clock_freq_unc, sv_count (raw on-wire slot count; all 10 header
@@ -234,11 +269,11 @@ class Diag0x1480:
     fields_parsed=11,
     issues=(),
     primary_issue=None,
-    supported_versions=[0x00],
-    # Corpus-wide byte+0 invariant (73,453 records, all version=0x00).
-    # Same defensive gate as
-    # the sibling 0x1477 GPS L1 measurement parser.
-    field_invariants={'version': {'enum': [0x00]}},
+    supported_versions=[0x00, 0x02],
+    # Corpus-wide byte+0 invariant: 0x00 on MDM9207 .. SDX62 (264,129
+    # records), 0x02 on SDX72 FX4200 (3,383 records). Same defensive
+    # gate as the sibling 0x1477 GPS L1 measurement parser.
+    field_invariants={'version': {'enum': [0x00, 0x02]}},
     # WiGLE tagging: GloSv.to_dict() exposes per-SV
     # cno_db + az_deg + el_deg + tracking state — same evidence shape as
     # 0x1477 (GPS L1) and 0x1544 (SV Aggregate), applied here to the
@@ -314,7 +349,7 @@ def parse_0x1480(log_time: int, data: bytes) -> Diag0x1480 | None:
     # a record that silently drops the tail SVs.
     if len(data) < _GLO_MEAS_HDR_SZ:
         return None
-    if data[0] != 0x00:
+    if data[0] not in _SUPPORTED_VERSIONS:
         return None
     hdr = unpack_dict(_GLO_MEAS_HDR_FMT, _GLO_MEAS_HDR_FIELDS, data)
     sv_count = hdr['sv_count']

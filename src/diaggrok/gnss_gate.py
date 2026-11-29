@@ -9,7 +9,7 @@ modem lies" (``no_time_solution``). Collapsing those into one number hides
 a chipset defect behind a benign-sounding count.
 
 Gate order is load-bearing: plausible degrees, then placeholder, then time
-solution, then altitude, then staleness, then jump. A seed position passes the
+solution, then altitude, then staleness, then frozen clock, then jump. A seed position passes the
 first two, so reordering relabels every ``no_time_solution`` as something else.
 
 This is DIAG decode semantics, not transport, so every consumer that geo-tags
@@ -124,6 +124,17 @@ GPS_DECLINE_ALTITUDE = "implausible_altitude"
 #: compared), so geometry is the gate. ⛔ DISARMED BY DEFAULT -- see
 #: ``DEFAULT_MAX_SPEED_MPS``: only a caller passing a finite bound can see it.
 GPS_DECLINE_JUMP = "implausible_jump"
+#: The record's own GNSS clock has not advanced across ``frozen_run`` consecutive
+#: clock-bearing records: a position being re-served, not computed.
+#: Measured on an FX3100 (SDX62, App 2.613.1.10) with GPS time and no sky view:
+#: it re-serves its LAST KNOWN position as ``pos_source`` 4 with a valid week, at
+#: real degrees, all 34 records on ONE frozen clock. Mixed with live fixes the
+#: staleness arm catches them (the live clocks run ahead); a stream of ONLY such
+#: records has no newer clock to be stale against, so before this arm all 34 were
+#: accepted and every cell would be tagged where the unit last had a fix. Keyed on
+#: the clock, never on ``pos_source`` (4 is the correct-fix value on v13 / v10).
+#: Also measured on an FX4200 (v30), a T99W175 (v13) and a T99W640 (v26).
+GPS_DECLINE_FROZEN = "frozen_clock"
 
 
 #: Milliseconds in a GPS week -- the (week, tow) pair's radix.
@@ -181,6 +192,44 @@ MAX_PLAUSIBLE_ALT_M = 9000.0
 #: tests pass it explicitly.
 DEFAULT_MAX_SPEED_MPS = math.inf
 
+#: Frozen-clock arm: a record is declined when it is at least the
+#: ``DEFAULT_FROZEN_RUN``-th consecutive clock-bearing record carrying the SAME
+#: own GNSS clock. Chosen so the reason stays TRUTHFUL, measured over a
+#: stratified sample (349 captures, 218 chipset/firmware/version cells, 336,417
+#: accepted fixes) with the arm inert:
+#:
+#: * runs of 2 are routine (129,927 records: live epochs emitted twice) and runs
+#:   of 3 are structural on some chipsets (8,486, mostly a Wistron 81UMV91B1);
+#: * runs of 4-7 are sub-second bursts of one epoch (DIAG-time span <= 0.7 s)
+#:   or two engines' live pairs sharing a clock (real coordinate spread) -- not
+#:   re-serves, so ``frozen_clock`` would be a false label there;
+#: * EVERY run of 8+ (157 records, 8 captures: FX3100, FX4200, T99W175,
+#:   T99W640) is ``pos_source`` 4 at one point, frozen over 46-338 s of the
+#:   modem's own DIAG time: the re-serve this arm exists for.
+#:
+#: Cost: the first 7 copies of a frozen run are accepted, and frozen runs shorter
+#: than 8 are missed. The span arm below catches both; this count stays as a
+#: backstop for streams whose records carry no DIAG timestamp (``log_time`` 0).
+DEFAULT_FROZEN_RUN = 8
+
+#: Frozen-clock span arm: a record is also declined ``frozen_clock`` when
+#: its run of same-clock records has lasted MORE than this many raw DIAG
+#: ``log_time`` ticks, counted from the run's first record. 3 s at the outer
+#: ``ts64`` rate (Q16 fixed-point 1.25 ms, 19.07 ns/tick): ``2400 << 16``.
+#:
+#: Measured over a stratified sample (349 captures), runs of 4 or more
+#: fall into populations an order of magnitude apart on the modem's own clock:
+#: frozen re-serves span **>= 7.1 s**; one-epoch bursts and two engines' live
+#: pairs span **<= 0.7 s**. 3 s sits between them with room for the
+#: chipset-dependent inner ``log_time`` rate (17.24 ns/tick on SDX62, see
+#: ``frame.py``): there 3 s of ticks is 2.7 s of real time, still far from both.
+#:
+#: Host-clock-free like the rest of the gate: ``log_time`` is the modem's own
+#: since-boot counter. It is NOT assumed monotone across a run: a timestamp that
+#: goes backwards (a reset, a re-ordered tee) restarts the span from that
+#: record, so a reset can never read as "frozen for hours".
+DEFAULT_FROZEN_SPAN_TICKS = 2400 << 16
+
 #: Floor on the jump gate's time step, seconds. Two GNSS engines can emit at
 #: once, so consecutive accepted fixes can be ~0.3 s apart or even run
 #: BACKWARDS in GNSS time; |dt| is taken and floored so sub-metre jitter
@@ -236,7 +285,9 @@ def gnss_time_ms(log_code, d):
 
 def gps_gate_verdict(log_code, result, reference_gnss_ms=None,
                      max_fix_age_ms=DEFAULT_MAX_FIX_AGE_MS, anchor=None,
-                     max_speed_mps=DEFAULT_MAX_SPEED_MPS):
+                     max_speed_mps=DEFAULT_MAX_SPEED_MPS, clock_run=None,
+                     frozen_run=DEFAULT_FROZEN_RUN, run_span_ticks=None,
+                     frozen_span_ticks=DEFAULT_FROZEN_SPAN_TICKS):
     """``(accepted, reason)`` for a decoded GNSS result: the accepted
     ``(lat, lon, alt)`` and ``None``, or ``None`` and the ``GPS_DECLINE_*``
     constant naming the gate that refused it.
@@ -249,13 +300,22 @@ def gps_gate_verdict(log_code, result, reference_gnss_ms=None,
     its justification attached.
 
     Order is load-bearing: coordinate plausibility, then placeholder, then
-    time solution, then altitude, then staleness, then jump. A seed position
+    time solution, then altitude, then staleness, then frozen clock, then jump. A seed position
     passes the first two, so reordering would relabel every
     ``no_time_solution`` as something else. Staleness follows the time gate,
     because a record with no time solution has no meaningful age and must be
     reported as ``no_time_solution``, not as stale. Jump comes after staleness:
     a re-served old fix is the stale finding, and judging its position against
     a live anchor would relabel it a jump.
+
+    ``clock_run`` is how many consecutive clock-bearing records, this one
+    included, carried this record's own clock; ``None`` (the default) leaves the
+    frozen-clock arm inert. Only :class:`GnssFreshnessTracker` supplies it.
+    ``run_span_ticks`` is how far the modem's DIAG ``log_time`` has advanced
+    since that run's first record; ``None`` leaves the span arm inert.
+    The record is frozen when EITHER arm fires. The frozen check
+    follows staleness (a re-served OLD fix is the stale finding) and precedes
+    jump (a frozen record is not a movement).
 
     ``anchor`` is ``(lat, lon, gnss_ms)`` of the stream's last ACCEPTED fix,
     or ``None`` (the default), which leaves the jump arm inert. Like the
@@ -290,6 +350,11 @@ def gps_gate_verdict(log_code, result, reference_gnss_ms=None,
     if reference_gnss_ms is not None:
         if own is not None and (reference_gnss_ms - own) > max_fix_age_ms:
             return None, GPS_DECLINE_STALE
+    if own is not None and (
+            (clock_run is not None and clock_run >= frozen_run)
+            or (run_span_ticks is not None
+                and run_span_ticks > frozen_span_ticks)):
+        return None, GPS_DECLINE_FROZEN
     if anchor is not None and own is not None:
         a_lat, a_lon, a_ms = anchor
         dt_s = max(abs(own - a_ms) / 1000.0, _JUMP_MIN_DT_S)
@@ -338,9 +403,13 @@ class GnssFreshnessTracker:
     """
 
     def __init__(self, max_fix_age_ms=DEFAULT_MAX_FIX_AGE_MS,
-                 max_speed_mps=DEFAULT_MAX_SPEED_MPS):
+                 max_speed_mps=DEFAULT_MAX_SPEED_MPS,
+                 frozen_run=DEFAULT_FROZEN_RUN,
+                 frozen_span_ticks=DEFAULT_FROZEN_SPAN_TICKS):
         self.max_fix_age_ms = max_fix_age_ms
         self.max_speed_mps = max_speed_mps
+        self.frozen_run = frozen_run
+        self.frozen_span_ticks = frozen_span_ticks
         self.reset()
 
     def reset(self):
@@ -357,6 +426,14 @@ class GnssFreshnessTracker:
         #: `fixes` against `stale_fix` is entitled to know the gate was blind
         #: for part of the run.
         self.unjudged = 0
+        #: The last clock-bearing record's own clock, and how many consecutive
+        #: clock-bearing records carried it. A record with no clock
+        #: neither extends nor breaks the run.
+        self.last_clock_ms = None
+        self.clock_run = 0
+        #: DIAG ``log_time`` of the current run's first timestamped record, or
+        #: None. 0 is "no timestamp" and never starts a span.
+        self.run_start_ticks = None
 
     def judge(self, log_code, result):
         """``(accepted, reason)`` for one record, then fold it into the
@@ -367,15 +444,25 @@ class GnssFreshnessTracker:
         a perfectly good time solution, and dropping it would let a run with
         poor sky view slowly fall behind its own stream.
         """
-        own = gnss_time_ms(log_code, result.to_dict())
+        d = result.to_dict()
+        own = gnss_time_ms(log_code, d)
         if self.newest_gnss_ms is None and own is not None:
             self.unjudged += 1
+        span = None
+        if own is not None:
+            self.clock_run = self.clock_run + 1 if own == self.last_clock_ms else 1
+            self.last_clock_ms = own
+            span = self._fold_span(d.get("log_time") or 0)
         verdict = gps_gate_verdict(
             log_code, result,
             reference_gnss_ms=self.newest_gnss_ms,
             max_fix_age_ms=self.max_fix_age_ms,
             anchor=self.anchor,
             max_speed_mps=self.max_speed_mps,
+            clock_run=self.clock_run if own is not None else None,
+            frozen_run=self.frozen_run,
+            run_span_ticks=span,
+            frozen_span_ticks=self.frozen_span_ticks,
         )
         if own is not None:
             if self.newest_gnss_ms is None or own > self.newest_gnss_ms:
@@ -384,6 +471,26 @@ class GnssFreshnessTracker:
             if accepted is not None:
                 self.anchor = (accepted[0], accepted[1], own)
         return verdict
+
+
+    def _fold_span(self, ts):
+        """Fold one clock-bearing record's DIAG ``log_time`` into the run and
+        return the run's span in ticks so far, or ``None`` when there is none to
+        judge. Call after ``clock_run`` has been updated.
+
+        A new run (``clock_run == 1``) starts at this record. A ``ts`` of 0 is
+        "no timestamp": it neither starts nor extends a span, so a stream fed
+        ``parse_0x1476(0, …)`` keeps the count arm only. A ``ts`` BEHIND the
+        run's start (a counter reset, a re-ordered tee) restarts the span here
+        rather than reading as a huge one."""
+        if self.clock_run == 1:
+            self.run_start_ticks = None
+        if ts <= 0:
+            return None
+        if self.run_start_ticks is None or ts < self.run_start_ticks:
+            self.run_start_ticks = ts
+            return 0
+        return ts - self.run_start_ticks
 
 
 def gps_fix_for(log_code, result):

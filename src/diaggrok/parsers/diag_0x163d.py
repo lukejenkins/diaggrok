@@ -17,7 +17,7 @@ offset:
 ======  =====  ==================  ===========================  ================
 offset  type   field               F3 mirror                    semantic label
 ======  =====  ==================  ===========================  ================
-+0      u8     version             —                            enum {3, 4}
++0      u8     version             —                            enum {2, 3, 4}
 +1      u8     sub_version         —                            0x00
 +2      i32    counter_a           PQME1 f00                    FEE ``Offset`` *
 +6      i32    counter_b           PQME1 f01                    —
@@ -38,8 +38,8 @@ offset  type   field               F3 mirror                    semantic label
 +50     u32    amp2_i              PQME1 f25 / PQWM1 f11        —
 +54     u32    amp2_q              PQME1 f26 / PQWM1 f12        —
 +58     char   status_b            PQME1 f27  (``'U'``)         ASCII letter
-+59     u8     metric_59           PQME1 f29 / PQWM1 f07        —
-+60     i8     band1_pga_gain_db   PQME1 f17 / PQWM1 f08        ``band1PgaGainDb``
++59     u8     metric_59           PQME1 f29 / PQWM1 f07        — (v=0x03/0x04)
++60     i8     band1_pga_gain_db   PQME1 f17 / PQWM1 f08        ``band1PgaGainDb`` (v=0x04)
 ======  =====  ==================  ===========================  ================
 
 (*) ``counter_a`` equals the ``Offset`` argument of ``mc_fee.c``
@@ -61,6 +61,27 @@ but the 60 B record has nowhere to put it. All other v=0x03 offsets are
 identical, ``$PQWM1``-mirrored 90/90 and 30/30 on two EG25-G builds, so the
 v=0x03 body is decoded too (``band1_pga_gain_db`` is ``None`` there).
 
+**The 59 B v=0x02 form is the 60 B v=0x03 form without byte +59.** It is
+emitted by the MDM9x35 NETGEAR AC791L (NTG9X35C_02.08.59.00, 2016), the oldest
+build in the corpus (1,024 records over 3 captures of one survey). Its
+``$PQME1`` (``tm_nmea.c:653`` on that build) is the record field for field:
+**900/900 joined over three captures, every mirrored offset +2..+58 matching,
+up to 339 distinct values per field**. The sentence stops at f28, one field
+short of the f29 that ``metric_59`` mirrors on newer builds, and it still prints
+``band1PgaGainDb`` (f17, -2..-4) with no slot for it, as v=0x03 does. ``+46``
+holds the 100000 sentinel on every v=0x02 record and ``$PQME1`` prints it as
+an empty f24. ``metric_59`` and ``band1_pga_gain_db`` are ``None`` there.
+
+On v=0x02, ``status_b`` (+58) is the WWAN system mode, measured against the
+``0x60`` ``EVENT_CM_SYSTEM_MODE`` (id 418) oracle in the same captures. It is
+``L`` while CM reports sys_mode 9 (LTE) and ``U`` after CM reports sys_mode 0
+(NO_SRV): 943/943 records, 0 off-diagonal, over three NO_SRV/LTE transitions
+(LTE-only band locks to bands with no cell, and a UMTS-only select with no
+WCDMA cell). The flip lands within one tick of the event. Because one of those
+transitions happened under an LTE-only RAT preference, ``U`` is not UMTS. This
+is one build, so it is CANDIDATE elsewhere; ``status_a`` (+19) stayed ``L``
+through every NO_SRV period, so the two letters are not the same quantity.
+
 **+19 and +58 are ASCII status letters.** They print as characters in
 ``$PQME1`` (f05 / f27). Across 151,803 corpus records +19 takes only ``L``,
 ``N``, ``U`` and ``G``, and +58 only ``L``, ``N``, ``U``, ``G`` and ``W`` (the
@@ -68,13 +89,14 @@ non-letter residue is <= 0.03%, misframe noise). The byte is not a chipset
 marker, an RX-chain marker or an RF-state index. What the letters mean is not
 labelled anywhere in F3.
 
-Two coexisting (size, version) forms observed across the corpus
+Three coexisting (size, version) forms. The counts below are the original sample
 (24,021 records / 60 captures):
 
 | Form        | Count          | Where seen                                 |
 |-------------|----------------|--------------------------------------------|
 | 61 B v=0x04 | 21,934 (91.3%) | every modem family in the corpus           |
 | 60 B v=0x03 |  2,087 ( 8.7%) | MDM9x07-class: EG25-G (three builds), EG95, SIM7600, MC7455/EM7455; EP06 (MDM9240) |
+| 59 B v=0x02 |  1,024 (whole corpus)  | MDM9x35: NETGEAR AC791L NTG9X35C_02.08.59.00 |
 
 Body-field notes:
 
@@ -208,6 +230,7 @@ _AGC_PAIR_B_OFF = 31   # u16-LE = GPS_L1CA bpAmpQ
 _RF_METRIC_A_OFF = 38  # LE-f32 ($PQME1 f08; unit not labelled)
 _RF_METRIC_B_OFF = 42  # LE-f32 ($PQME1 f09)
 _PGA_GAIN_OFF = 60     # i8, v=0x04 only = band1PgaGainDb (loc_pd.c F3 label)
+_V2_LEN = 59           # 59B v=0x02 (MDM9x35): everything through +58
 _V3_LEN = 60           # 60B v=0x03: everything through +59
 _V4_LEN = 61           # 61B v=0x04: + band1_pga_gain_db at +60
 
@@ -221,11 +244,13 @@ def _chr(b: int) -> str:
 class Diag0x163D:
     """GNSS RF Bandpass ME metrics (0x163D) — full layout, F3-mirrored.
 
-    Two coexisting record formats observed in the corpus:
+    Three coexisting record formats observed in the corpus:
 
     - **61 B, version=0x04** — every SDX / MDM96xx / MDM9150 (incl. via RIS-9260) build
     - **60 B, version=0x03** — MDM9x07 / MDM9x30 / MDM9240 class (EG25-G, EG95, EP06,
       SIM7600, MC7455 / EM7455); the v=0x04 layout without byte +60
+    - **59 B, version=0x02** — MDM9x35 (NETGEAR AC791L); the v=0x03 layout
+      without byte +59
 
     Every field is mirrored by a ``$PQME1`` / ``$PQWM1`` sentence the firmware
     prints in the same tick (see the module docstring). Only ``bp_amp_i`` /
@@ -233,7 +258,7 @@ class Diag0x163D:
     are named by offset because no F3 site labels them.
     """
     log_time: int
-    version: int                # +0   — 0x04 (61B form) or 0x03 (60B form)
+    version: int                # +0   — 0x04 (61B), 0x03 (60B) or 0x02 (59B form)
     sub_version: int            # +1   — 0x00 cross-corpus (likely subtype)
     counter_a: int              # +2..5  i32 ($PQME1 f00; ~ mc_fee ProcCgpsFreqEstimate Offset)
     counter_b: int              # +6..9  i32 ($PQME1 f01)
@@ -259,7 +284,8 @@ class Diag0x163D:
     amp2_i: int | None = None           # +50..53 u32  ($PQME1 f25 / $PQWM1 f11)
     amp2_q: int | None = None           # +54..57 u32  ($PQME1 f26 / $PQWM1 f12)
     status_b: str | None = None         # +58 char     ($PQME1 f27) — L / N / U / G / W
-    metric_59: int | None = None        # +59 u8       ($PQME1 f29 / $PQWM1 f07)
+    #   (v=0x02 MDM9x35: L = CM sys_mode LTE, U = NO_SRV, 943/943 vs 0x60 id 418)
+    metric_59: int | None = None        # +59 u8       ($PQME1 f29 / $PQWM1 f07); v=0x03/0x04
     band1_pga_gain_db: int | None = None  # +60 i8, v=0x04 only = band1PgaGainDb
 
     def to_dict(self) -> dict[str, Any]:
@@ -323,16 +349,17 @@ class Diag0x163D:
     description=(
         "GNSS_ME_RF_BP_AGC (0x163D) — once-per-tick GNSS ME RF metrics; full "
         "layout mirrored by the firmware's own $PQME1/$PQWM1 F3 rendering; "
-        "61B v=0x04 (+ band1PgaGainDb at +60) and 60B v=0x03 (MDM9x07-class); "
-        "+19/+58 are ASCII status letters"
+        "61B v=0x04 (+ band1PgaGainDb at +60), 60B v=0x03 (MDM9x07-class) and "
+        "59B v=0x02 (MDM9x35, no +59); +19/+58 are ASCII status letters"
     ),
-    version=10,
+    version=11,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Full layout, both forms (61 B v=0x04; 60 B v=0x03 = the v=0x04 form "
-        "minus byte +60), every field mirrored by the firmware's own F3: "
+        "Full layout, three forms (61 B v=0x04; 60 B v=0x03 = the v=0x04 form "
+        "minus byte +60; 59 B v=0x02 = the v=0x03 form minus byte +59), every "
+        "field mirrored by the firmware's own F3: "
         "mc_tick.c renders the record every tick as $PQME1 (mc_tick.c:2412, "
         "RIS-9260 / MDM9150) field for field, and as $PQWM1 (mc_tick.c:2136 "
         "EG25-G / :1586 RIS-9260) for a subset. Every $PQME1 mapping holds "
@@ -356,30 +383,40 @@ class Diag0x163D:
         "per-signal bpAmp. +33 (99999999) and +46 (100000) are "
         "sentinel-valued live fields. Not grounded: physical units of "
         "rf_metric_a/b, amp2_* and the metric_* fields; +20 has no F3 mirror "
-        "(0 in 99.98%). A payload shorter than its form returns None."
+        "(0 in 99.98%). v=0x02 (MDM9x35 NETGEAR AC791L NTG9X35C_02.08.59.00): "
+        "$PQME1 (tm_nmea.c:653) joins 900/900 over 3 captures, every offset "
+        "+2..+58, up to 339 distinct values; its +58 letter is L while 0x60 "
+        "EVENT_CM_SYSTEM_MODE reports LTE and U after NO_SRV (943/943, 3 "
+        "transitions, one build: CANDIDATE elsewhere). A payload shorter than "
+        "its form returns None; v=0x02 must be exactly 59 B."
     ),
     fields_parsed=23,
     fields_identified=23,
     issues=(),
     ascii_kinds=("label",),
-    field_invariants={"version": {"enum": [0x03, 0x04]}},
+    field_invariants={"version": {"enum": [0x02, 0x03, 0x04]}},
 )
 def parse_0x163d(log_time: int, data: bytes) -> Diag0x163D | None:
     """Parse a LOG_GNSS_ME_RF_BP_AGC (0x163D) payload — full layout."""
     if len(data) < 20:
         return None
-    if data[0] not in (0x03, 0x04):
+    if data[0] not in (0x02, 0x03, 0x04):
         return None
-    # Each form is fixed-size (v=0x03 60 B, v=0x04 61 B). A shorter payload is truncated and returns None (registry
-    # WARN) instead of silently dropping the body / the v=0x04 PGA gain.
-    if len(data) < (_V4_LEN if data[0] == 0x04 else _V3_LEN):
+    # Each form is fixed-size (v=0x02 59 B, v=0x03 60 B, v=0x04 61 B). A shorter payload is truncated and returns
+    # None (registry WARN) instead of silently dropping the body / the v=0x04 PGA gain. v=0x02 is one MDM9x35 build
+    # at one size (1,024/1,024 records), so any other size claiming v=0x02 is outside the evidence and is rejected.
+    if data[0] == 0x02:
+        if len(data) != _V2_LEN:
+            return None
+    elif len(data) < (_V4_LEN if data[0] == 0x04 else _V3_LEN):
         return None
 
     body: dict[str, Any] = {}
     agc_a = agc_b = None
     rf_a = rf_b = None
-    # The two forms share every offset through +59; v=0x04 appends +60.
-    if len(data) >= _V3_LEN:
+    # The three forms share every offset through +58; v=0x03 appends +59 and
+    # v=0x04 appends +60.
+    if len(data) >= _V2_LEN:
         agc_a = unpack_from('<H', data, _AGC_PAIR_A_OFF)[0]
         agc_b = unpack_from('<H', data, _AGC_PAIR_B_OFF)[0]
         rf_a = unpack_from('<f', data, _RF_METRIC_A_OFF)[0]
@@ -398,8 +435,9 @@ def parse_0x163d(log_time: int, data: bytes) -> Diag0x163D | None:
             amp2_i=unpack_from('<I', data, 50)[0],
             amp2_q=unpack_from('<I', data, 54)[0],
             status_b=_chr(data[58]),
-            metric_59=data[59],
         )
+        if data[0] != 0x02:
+            body['metric_59'] = data[59]
     if data[0] == 0x04 and len(data) >= _V4_LEN:
         body['band1_pga_gain_db'] = unpack_from('<b', data, _PGA_GAIN_OFF)[0]
 

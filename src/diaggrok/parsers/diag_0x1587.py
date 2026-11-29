@@ -1,7 +1,9 @@
 """0x1587 — GNSS per-fix MGP report (variable: 49..416 bytes; 52/85/115 on SDX55).
 
-20-byte header + size-keyed body; 5 known versions {0x0C..0x10} with a
-per-version sentinel byte at offset 19. The 115-byte fix-detail body carries
+20-byte header + size-keyed body; 6 known versions {0x09, 0x0C..0x10} with a
+per-version sentinel byte at offset 19. The header carries the GNSS
+measurement-block frame count (u32 @+1) and GPS msec (u32 @+7), F3-grounded
+on 5 versions. The 115-byte fix-detail body carries
 HEPE, vertical uncertainty and ellipsoidal altitude, F3-grounded on every
 version. The other size-classes' bodies are still exposed raw.
 
@@ -25,7 +27,8 @@ LOG_GNSS_TRACKING_1587 = 0x1587
 # version sentinel slot at offset +19 (which will be a stale value).
 # When a v0x11 capture is decoded, ADD 0x11 here AND to the matching
 # field_invariants enum on @register below.
-_KNOWN_VERSIONS = frozenset({0x0C, 0x0D, 0x0E, 0x0F, 0x10})
+# 0x09 (MDM9x35 Netgear AC791L survey; 2,048 records) added in v8.
+_KNOWN_VERSIONS = frozenset({0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10})
 
 # Record offset where the length-declared remainder begins;
 # u16 LE @+23 == len(record) - 25 (see parse_0x1587).
@@ -87,6 +90,60 @@ class Diag0x1587:
 
     The +3≡+13 / +4≡+14 mirror suggests the header carries a repeated
     field pair at a +10 stride. Every header byte is named.
+
+    ## The header is three u32 words, not bytes (v8, F3-GROUNDED)
+
+    The byte fields above are kept for compatibility, but the header is:
+
+        +1..+4    u32 LE  meas_fcount  GNSS measurement-block frame count (ms)
+        +5        u8      state_5
+        +6        u8      marker_6
+        +7..+10   u32 LE  gps_msec     GPS msec of the same measurement block
+        +11..+14  u32 LE  fcount_2     a second, earlier frame count (CANDIDATE)
+        +15..+18  zero padding;  +19 per-version sentinel
+
+    So counter_hi/counter_lo/byte_3/flag_4 are the four bytes of meas_fcount,
+    and byte_13/flag_14 are the top bytes of fcount_2. The "+3≡+13 / +4≡+14
+    mirror" is two frame counts a few hundred ms apart sharing upper bytes.
+
+    Oracle: the F3 measurement-block print of the same epoch, which carries
+    both values on ONE line (``Gps_MeasBlk(0) - N SVs, FC <fc>, Wk <wk>, Ms
+    <ms>``, ``L1Gps_MBlk(1Hz) - N SVs,FC ..,Wk ..,Ms ..`` on SDX). The pair
+    (u32@1, u32@7) equals a printed (FC, Ms) pair on:
+
+        version  capture                                  joins
+        v0x09    AC791L (MDM9x35) diag_capture            1509/1511 (the 2
+                                                          misses are the first
+                                                          epoch, before F3 starts)
+        v0x09    AC791L seg2b                              374/374
+        v0x0D    EP06-A restore-verify capture               40/40
+        v0x0E    EG18-NA edge-case captures (2)              30/30
+        v0x0F    Inseego FX2000 diag capture                135/135
+        v0x10    Sierra EM9291 pdp_cycle edge case          309/309
+
+    The mc_tick FC (a different FC domain, ``mc_tick.c`` "FC .. Wk .. Ms ..")
+    matches 0/1511, so this is the measurement-block count specifically.
+    v0x0C has no timestamped F3 extract and is carried structurally. On the
+    EM9291 the week is real (Wk 2446) and gps_msec is GPS time of week; on the
+    AC791L (no fix, Wk 65535) it is the receiver's free-running GPS msec.
+    On v0x09 meas_fcount steps by exactly 1000 per record pair (1 Hz), and
+    fcount_2 sits 549–550 (diag_capture) or 10–11 (seg2b) below it; F3 never
+    prints fcount_2, so it stays CANDIDATE.
+
+    ## v0x09 (MDM9x35, Netgear AirCard 791L) — grounded in v8
+
+    2,048 records over 3 captures of one bench survey (2 sessions plus a
+    superseded segment), 41 B and 85 B only: one 41 B + one 85 B record per
+    1 Hz measurement epoch, with identical header bytes +1..+14 (755/755).
+    The session never had a fix (SBAS-only sky, BLIND_SEARCH): state_5 and
+    marker_6 are 0xFF on every record (the no-valid-fix values the other
+    versions also use), +19 sentinel is 0x0C, and both bodies are all zero
+    after the length word. u16@+23 == len − 25 on 2,048/2,048. Byte +21 is
+    0x0A (41 B) / 0x0B (85 B), in the slot where the 115 B class carries 0x03
+    (tag ``00 03 00 5a``), so +21 looks like a body-class id: CANDIDATE, raw.
+    No 115 B fix-detail record exists for v0x09 yet, so HEPE/altitude are
+    not grounded on this version. A lone 414 B v0x09 record in the
+    superseded segment (all-zero header) parses through the generic path.
 
     ## The small body classes are NOT per-SV measurements (F3)
 
@@ -255,6 +312,10 @@ class Diag0x1587:
     hepe_m: float | None       # rec +86 LE-f32 — HEPE (m); == lm_mgp.c "hepe:" (F3-GROUND)
     alt_unc_m: float | None    # rec +91 LE-f32 — vertical uncertainty (m); == TLE "AltUnc:" (F3-GROUND)
     altitude_hae_m: float | None  # rec +95 LE-f32 — altitude above WGS-84 ellipsoid (m); == TLE "Alt:" (F3-GROUND)
+    # --- header u32 words (v8), F3-grounded on v0x09/0D/0E/0F/10 ---
+    meas_fcount: int = 0  # rec +1 u32 LE — measurement-block FC; == F3 MeasBlk "FC"
+    gps_msec: int = 0     # rec +7 u32 LE — GPS msec; == the same F3 line's "Ms"
+    fcount_2: int = 0     # rec +11 u32 LE — second, earlier frame count (CANDIDATE)
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -272,6 +333,9 @@ class Diag0x1587:
             'flag_14': self.flag_14,
             'pad_15_18_hex': self.pad_15_18.hex(),
             'sentinel': self.sentinel,
+            'meas_fcount': self.meas_fcount,
+            'gps_msec': self.gps_msec,
+            'fcount_2': self.fcount_2,
             'body_size': self.body_size,
             'payload_size': 20 + self.body_size,
         }
@@ -298,8 +362,8 @@ class Diag0x1587:
 @register(
     LOG_GNSS_TRACKING_1587, domain="gnss",
     name="0x1587",
-    description="GNSS per-fix MGP report (0x1587); 20-byte header + size-keyed body; 5 versions {0x0C..0x10}; size-115 fix-detail carries HEPE @+86, vertical uncertainty @+91 and ellipsoidal altitude @+95 (F3-grounded on all 5 versions)",
-    version=7,
+    description="GNSS per-fix MGP report (0x1587); 20-byte header (u32 measurement FCount @+1 + u32 GPS msec @+7, F3-grounded) + size-keyed body; 6 versions {0x09, 0x0C..0x10}; size-115 fix-detail carries HEPE @+86, vertical uncertainty @+91 and ellipsoidal altitude @+95 (F3-grounded on all 5 versions)",
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -307,7 +371,11 @@ class Diag0x1587:
     issues=(),
     source_detail=(
         "Clean-room RE across a 634,238-record corpus (5 versions "
-        "{0x0C..0x10}, 0 rejects / 0 invariant violations), F3-grounded on "
+        "{0x0C..0x10}, 0 rejects / 0 invariant violations) plus v0x09 "
+        "(MDM9x35 Netgear AC791L, 2,048 records, v8). Header u32 @+1 "
+        "(measurement-block FC) and u32 @+7 (GPS msec) equal the (FC, Ms) "
+        "pair of the same epoch's F3 MeasBlk line on v0x09 (1883/1885), "
+        "v0x0D, v0x0E, v0x0F and v0x10 (514/514). F3-grounded on "
         "every version: v0x0C EM7455 (MDM9x30), v0x0D EG25-G (MDM9x07), v0x0E "
         "EG18-NA, v0x0F RM500Q-AE + SIM8202G-M2 (SDX55), v0x10 RM520N-GL "
         "(SDX62). The record is the per-fix MGP report — 100% co-emitted with "
@@ -333,8 +401,8 @@ class Diag0x1587:
     # IDENTIFIED. accuracy2_m (+82) and the +80/+81 flag bytes are CANDIDATE —
     # parsed but not yet named → 17 parsed. mid_raw (+7..+12) and the rest of
     # body_raw (+20..) remain opaque — the record is NOT 100% decoded.
-    fields_parsed=17,
-    fields_identified=14,
+    fields_parsed=20,
+    fields_identified=16,
     # version is genuinely polymorphic — 5 sequential format revisions
     # observed across the corpus. Size invariance is not format invariance:
     # this enum is the protection against silent mis-parse on a future
@@ -346,7 +414,7 @@ class Diag0x1587:
     # uninitialized-sentinel value. A 4th value would signal a firmware
     # format change — surfaced as an enum violation.
     field_invariants={
-        "version":  {"enum": [0x0C, 0x0D, 0x0E, 0x0F, 0x10]},
+        "version":  {"enum": [0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10]},
         "marker_6": {"enum": [0x05, 0x09, 0xFF]},
     },
 )
@@ -415,4 +483,7 @@ def parse_0x1587(log_time: int, data: bytes) -> Diag0x1587 | None:
         hepe_m=hepe_m,
         alt_unc_m=alt_unc_m,
         altitude_hae_m=altitude_hae_m,
+        meas_fcount=struct.unpack_from('<I', data, 1)[0],
+        gps_msec=struct.unpack_from('<I', data, 7)[0],
+        fcount_2=struct.unpack_from('<I', data, 11)[0],
     )

@@ -7,27 +7,31 @@ Layout
 band-combination table, dumped as a **paginated array of C structs**, up to
 100 combos per record:
 
-    [0]     u8   version            0x07 SDX55 · 0x09 Inseego M3100 · 0x0d SDX6x · 0x11 T99W640
+    [0]     u8   version            0x07 SDX55 · 0x09 Inseego M3100 · 0x0a TCL MW513U · 0x0d SDX6x · 0x0e Orbic R562L5 · 0x11 T99W640
     [1:4]   u24  reserved           0x000000 on every record
     [4:6]   u16  total_combos       size of the whole table
     [6:8]   u16  start_index        index of this page's first combo (0,100,200…)
     [8:10]  u16  num_combos         combos in this page (100, or the remainder)
     [10]    u8   table_kind         raw (see below)
-    [11:]        num_combos × combo, then (v0x0d/v0x11) a num_combos-byte trailer
+    [11:]        num_combos × combo, then (v0x0d/v0x0e/v0x11) a num_combos-byte trailer
 
 Per-version combo struct (each found by exact-closure brute force, then checked
 for content):
 
     version  combo head  band count            entry  band field
     v0x11    29 B        (head[3] >> 3) & 0xF  9 B    u8  entry[0]
+    v0x0e    29 B        (head[3] >> 3) & 0xF  8 B    9-bit entry[0] | (entry[1]&1)<<8  (trailer)
     v0x0d    13 B        (head[3] >> 3) & 0xF  8 B    u8  entry[0]
-    v0x09    13 B        (head[3] >> 3) & 0xF  8 B    u8  entry[0]   (no trailer)
+    v0x09    13 B        (head[3] >> 3) & 0xF  8 B    9-bit entry[0] | (entry[1]&1)<<8  (no trailer)
+    v0x0a    13 B        (head[3] >> 3) & 0xF  8 B    as v0x09 (no trailer)
     v0x07     4 B        (head[0] >> 1) & 0xF  10 B   u16 entry[0:2] (n257–n261 > 255)
 
-v0x0d / v0x11 band entry flags (entry[1], entry[2]):
+v0x09 / v0x0a / v0x0d / v0x11 band entry flags (entry[1], entry[2]):
 
+    entry[1] bit 0      band bit 8 -- v0x09 and v0x0a, FR2 n257/n260/n261
     entry[1] bit 1      RAT (1 = NR, 0 = LTE)
-    entry[1] bits 2-6   DL bandwidth class (1 = A, 2 = B, 3 = C, 4 = D, 5 = E)
+    entry[1] bits 2-6   DL bandwidth class (1 = A, 2 = B, 3 = C, 4 = D, 5 = E;
+                        FR2 multi-CC G/H/I/M = 7/8/9/13 on v0x09/v0x0a)
     entry[2] bit 6      UL configured on this carrier
     everything else     exposed raw (``entry_raw``), not named
 
@@ -43,9 +47,51 @@ on all 337, which is what lets the degenerate (>>2, 4 B entry) twin also close;
 it starts entries on non-band bytes (0x88), so the 8 B reading stands. Reading
 entry[1]/entry[2] with the v0x0d flags gives one LTE UL + one NR UL on 273/273
 EN-DC combos, but also "NR n4" / "NR n1" and DL-class codes 7/8/9/13, and
-218/1201 entries have entry[1] bit 0 set (0x07/0x1f/0x23/0x27/0x37) with
-high-entropy bytes after it. The v0x0d flag reading is therefore not adopted:
-like v0x07, v0x09 exposes band = entry[0] and keeps the entry raw.
+207/1201 entries have entry[1] bit 0 set (0x07/0x1f/0x23/0x27/0x37) with
+high-entropy bytes after it. Those bytes are explained: entry[1] bit 0 is
+**band bit 8**. The bit-0 entries are FR2: 0x04|0x100 = n260, 0x05|0x100 = n261,
+0x01|0x100 = n257, which are exactly the M3100's three mmWave bands. Their
+"classes" 7/8/9/13 are the FR2 multi-CC classes G/H/I/M. With that one bit, the
+v0x0d flags hold, checked against the M3100's own band list
+(outputs/radio_state.md, modem2_cli): 0/1201 entries fall outside the band set
+for their RAT. The EN-DC table gets one LTE UL + one NR UL on 273/273 combos.
+The NR-only table is 64/64 SA bands (no FR2, matching the SA band list) with one
+UL each. FR2 appears only in the EN-DC table, as the band list's NSA-only mmWave
+predicts.
+
+v0x0a (TCL MW513U, SDX62, MPSS.DE.2.0 OLYMPIC, firmware _68 and _72; parser v9):
+v0x09's struct and flags exactly. Brute force over head
+length / entry length / band-count byte+shift+mask / trailer closes all 5 pages
+(235-combo EN-DC table in 3 pages + 50- and 10-combo NR-only tables, all
+table_kind 0) only as 13 B head + (head[3] >> 3) & 0xF + 8 B entries, no
+trailer, plus the same >>2 / >>1 degenerate twins as v0x09. The pages are
+byte-identical across the 5 captures and both firmware builds. Content:
+
+* EN-DC table: one LTE UL + one NR UL on 235/235 combos. NR-only tables: no LTE
+  entry, 1-2 NR ULs. FR2 classes G / I sit only on n257/n260/n261, which exist
+  only through entry[1] bit 0, so band bit 8 carries over from v0x09.
+* The modem's own UE-capability report (uecapabilityparser, same unit,
+  outputs/uecap_2026-10-31): all 66 reported EN-DC combos are in the 235-combo
+  table, matching band, DL class and UL placement on every carrier (66/66).
+  The table is wider than the report: it also lists LTE 1/3/7 and NR n48/n78/
+  n257, which the carrier-filtered report omits, and it lacks LTE 4/12, which
+  appear only in LTE-only CA.
+
+v0x0e (Orbic R562L5, SDX62, R562L5_v1.0.90_BVZ; parser v10): a hybrid of
+known parts -- v0x11's 29 B combo head, v0x0d's 8 B entry and trailer, and
+v0x09's band bit 8. The four distinct pages (a 269-combo EN-DC table in 3
+pages + a 5-combo NR-only table, each dump emitted twice) close only as a
+29 B head with a trailer. Of the closing entry readings, 8 B at >> 3 is the
+content-coherent one (the 4 B >> 2 and 2 B >> 1 twins are the degenerate kind
+v0x09 also has):
+
+* The NR-flagged band set is exactly the unit's own NR band list, n2 / n5 /
+  n66 / n77 / n260 / n261 (6/6, nothing else). n260 / n261 exist only through
+  entry[1] bit 0, so band bit 8 carries over; all 130 bit-0 entries are FR2.
+* EN-DC table_kind 3: one LTE UL + one NR UL on 269/269 combos. table_kind 4:
+  5/5 combos NR-only with one NR UL.
+* Class limits hold: LTE C/D/E only on B48, NR C only on n77, FR2 classes G / I
+  only on n260 / n261. The trailer is all zero.
 
 Grounding (no F3 / 0x60 in the v0x11 capture; see F3-VERDICT below):
 
@@ -85,6 +131,30 @@ F3-VERDICT 0xB826 v0x11: F3 N/A. The only v0x11 capture (a T99W640 bring-up)
 carries 0 F3 frames (0x79/0x99 top-level or 0x98-wrapped) and 0 ``0x60``
 events. QCSuper and SCAT are silent (SCAT 0 mentions; QCSuper NAS-only). The decode is grounded by closure,
 3GPP structure and the modem's QMI band list, as above.
+
+F3-VERDICT 0xB826 v0x0a: GROUND (trigger) -- F3 and 0x60 co-emit 2/2. In the
+MW513U uecap-bounce capture (0x79 plaintext + 100%-resolved 0x99) the 10 v0x0a
+records are the 5-page table twice. Each set starts ~0.03 ms after an
+``lte_rrc_irat_utils.c:3831`` "IRAT->TO NR5G deadlock timer stopped for
+procedure->LTE_RRC_IRAT_CAP_NR" print, and the capture holds exactly two such
+procedures. 0x60 brackets both: ``1609 EVENT_LTE_RRC_DL_MSG`` 04 87
+(DCCH ueCapabilityEnquiry) at -2.8 / +0.9 ms, then ``1610 EVENT_LTE_RRC_UL_MSG``
+06 87 (ueCapabilityInformation) at +0.9 / +2.2 ms. The capture's first enquiry
+(-38 ms, after ``lte_rrc_cap_debug.c:817`` "CAP: LTE Band 1/1:[ 5 13 2 4 48 66
+42 49 ]", the same LTE filter the uecap report records) carries no NR RAT and
+dumps no table. So v0x0a is emitted when NR5G RRC answers LTE RRC's NR
+capability request. No print labels individual combos; the combo content is
+grounded by the 66/66 match above. QCSuper and SCAT carry no 0xB826 output.
+
+F3-VERDICT 0xB826 v0x0e: GROUND (trigger) -- F3 and 0x60 co-emit 2/2, as on
+v0x0a. In the R562L5 SIM-power-cycle capture (0x79 + 100%-resolved 0x99) each
+of the two dumps starts 0.03-0.05 ms after an ``lte_rrc_irat_utils.c:3912``
+"deadlock timer stopped for procedure->LTE_RRC_IRAT_CAP_NR" print, ~30 ms after
+``LTE_RRC_CAPABILITIES_SM`` takes ``LTE_RRC_UE_CAPABILITY_ENQUIRY_DLM``. 0x60
+brackets both: ``1609 EVENT_LTE_RRC_DL_MSG`` 04 87 (DCCH ueCapabilityEnquiry)
+at -2.2 / +0.3 ms, then ``1610 EVENT_LTE_RRC_UL_MSG`` 06 87
+(ueCapabilityInformation) at +0.3 / +2.8 ms. No print labels individual
+combos; the content is grounded by the band list and the EN-DC rule above.
 
 F3-VERDICT 0xB826 v0x09: F3 SILENT. The only v0x09 capture (an M3100, 8
 records = 4 pages emitted twice, 4.98 s apart, each burst 0.45 ms) carries
@@ -168,19 +238,27 @@ from diaggrok.registry import register
 _LAYOUTS: dict[int, tuple[int, int, int, int, int]] = {
     0x07: (0, 1, 4, 10, 2),
     0x09: (3, 3, 13, 8, 1),
+    0x0a: (3, 3, 13, 8, 1),
     0x0d: (3, 3, 13, 8, 1),
+    0x0e: (3, 3, 29, 8, 1),
     0x11: (3, 3, 29, 9, 1),
 }
 #: Versions that carry a num_combos-byte trailer after the combos.
-_TRAILER = frozenset({0x0d, 0x11})
+_TRAILER = frozenset({0x0d, 0x0e, 0x11})
 #: Versions whose entry[1]/entry[2] flags (RAT, DL class, UL) are grounded.
-_FLAGS = frozenset({0x0d, 0x11})
+_FLAGS = frozenset({0x09, 0x0a, 0x0d, 0x0e, 0x11})
+#: Versions where entry[1] bit 0 is band bit 8 (9-bit band: FR2 n257/n260/n261).
+#: Grounded on v0x09, v0x0a (MW513U n257/n260/n261 + FR2 classes G/I)
+#: and v0x0e (R562L5 n260/n261); SDX62 v0x0d parts carry no FR2 band.
+_BAND_HI = frozenset({0x09, 0x0a, 0x0e})
 _HDR = 11
 _BW_CLASS = "?ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 def _band_entry(version: int, e: bytes, band_width: int) -> dict[str, Any]:
     band = unpack_from('<H', e, 0)[0] if band_width == 2 else e[0]
+    if version in _BAND_HI:
+        band |= (e[1] & 0x01) << 8
     if version in _FLAGS:
         cls = (e[1] >> 2) & 0x1F
         return {
@@ -264,8 +342,8 @@ class Diag0xB826:
 @register(
     0xB826,
     name="0xB826",
-    description="0xB826 — NR5G RRC Supported CA Combos: paginated band-combination table (v0x07 SDX55, v0x09 Inseego M3100, v0x0d SDX6x, v0x11 T99W640)",
-    version=7,
+    description="0xB826 — NR5G RRC Supported CA Combos: paginated band-combination table (v0x07 SDX55, v0x09 Inseego M3100, v0x0a TCL MW513U, v0x0d SDX6x, v0x0e Orbic R562L5, v0x11 T99W640)",
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -273,14 +351,20 @@ class Diag0xB826:
     "Every accepted record over 57 captures segments exactly (0 invariant violations); pages sum to total_combos. "
     "v0x0d/v0x11 entry flags (RAT, DL bandwidth class, UL) grounded by the EN-DC one-LTE-UL + one-NR-UL rule and per-band class limits. "
     "v0x09 (Inseego M3100): v0x0d's 13 B head + 8 B entries, no trailer; exact closure 337/337 combos (273-combo EN-DC table in 3 pages + 64-combo NR table); "
-    "entry flags are not the v0x0d encoding (218/1201 entries with entry[1] bit0 set; 'n4'/'n1' under the v0x0d reading), so band only, rest raw. "
+    "entry flags are v0x0d's plus entry[1] bit0 = band bit 8 (FR2 n257/n260/n261), grounded against the M3100's own band list: 0/1201 entries outside it, EN-DC UL rule 273/273, NR-SA table 64/64 one UL. "
+    "v0x0a (TCL MW513U SDX62, parser v9): v0x09's struct and flags incl. band bit 8; unique brute-force closure on 5/5 pages; EN-DC UL rule 235/235; "
+    "all 66 EN-DC combos of the unit's own UE-capability report found in the table (band, DL class, UL placement); "
+    "emitted 2/2 right after F3 LTE_RRC_IRAT_CAP_NR completes, bracketed by 0x60 1609/1610 ueCapabilityEnquiry/Information. "
+    "v0x0e (Orbic R562L5 SDX62, parser v10): v0x11's 29 B head + v0x0d's 8 B entries and trailer + v0x09's band bit 8; "
+    "4/4 pages close; NR band set = the unit's own list n2/n5/n66/n77/n260/n261 (6/6); EN-DC UL rule 269/269; "
+    "emitted 2/2 right after F3 LTE_RRC_IRAT_CAP_NR completes, bracketed by 0x60 1609/1610. "
     "v0x07 band entries are u16 with flags left raw. "
-    "F3 co-emits on the RF-scouting plane (v0x0d) and the RRC-capability plane (v0x07); it is absent on v0x11 and silent on v0x09. "
+    "F3 co-emits on the RF-scouting plane (v0x0d) and the RRC-capability plane (v0x07, v0x0a, v0x0e); it is absent on v0x11 and silent on v0x09. "
     "Truncated payloads (header < 11 B, or num_combos combos + trailer overrunning the record) return None (registry WARN); extra trailing bytes yield layout_ok=False.",
     issues=(),
     fields_identified=12,
     fields_parsed=12,
-    field_invariants={"version": {"enum": [0x07, 0x09, 0x0d, 0x11]}},
+    field_invariants={"version": {"enum": [0x07, 0x09, 0x0a, 0x0d, 0x0e, 0x11]}},
 )
 def parse_0xb826(log_time: int, data: bytes) -> Diag0xB826 | None:
     if len(data) < 1 or data[0] not in _LAYOUTS:

@@ -8,14 +8,14 @@ captures' NAS Attach-Accept (EMM 0x42) / TAU-Accept (EMM 0x49)
 equivalent-PLMN IE, paired with the serving PLMN 310-260 (T-Mobile).
 
 Layout (19 B fixed):
-  [0]      u8    length_marker  0x13 (=19) on every initialized record across all
-                                12 chipset families; 0xFF only on uninitialized
-                                post-reboot records (whole frame 0xFF-filled).
-                                Self-length prefix — NOT the low byte of a u16.
-  [1]      u8    field_1        role TBD (RF/NAS-state dependent) — open set
-                                {0x00,0x01,0x02,0x03,0x05}; 0xFF uninit. Left raw.
-  [2]      u8    field_2        role TBD (RF/NAS-state dependent) — open set
-                                {0x01,0x10,0x14,0x38,0x62,0x84,0x91}; 0xFF uninit. Left raw.
+  [0:3]    3B    rplmn          TS 24.008 TBCD PLMN the equivalent-PLMN list belongs
+                                to (the registered PLMN; 310-260 on the NAS-grounded
+                                RM520N-GL surveys, the PLMN those Attach/TAU Accepts
+                                came from). 0xFFFFFF only on uninitialized post-reboot
+                                records (whole frame 0xFF-filled). Kept on the
+                                dataclass as the raw octets ``length_marker`` /
+                                ``field_1`` / ``field_2`` (names predate the decode)
+                                plus the decoded ``rplmn`` string.
   [3]      u8    num_eplmn      count of equivalent PLMNs in the list (0 or 1 across
                                 the whole corpus; ==1 ⇔ slot 1 populated). Grounded:
                                 perfectly gates the [4:19] array population.
@@ -25,29 +25,47 @@ Layout (19 B fixed):
                                 chipset emits num_eplmn=0 → all 5 slots 0xFFFFFF.
 
 ### Structure notes
-- Bytes [0:4] are not two u16 fields: byte[0] is a const length marker, so u16
-  groupings would straddle (const|var) and (var|flag).
+- Byte [0] is not a self-length marker. It is PLMN octet 1 (MCC digits 1-2):
+  0x13 is MCC "31x", which every corpus PLMN shares, and 19 being the record size
+  is a coincidence. Across 378 records byte [1] takes only 0x00/0x01/0x02/0x03/
+  0x05 (high nibble = MNC digit 3 = 0, low nibble = MCC digit 3), i.e. MCCs
+  310/311/312/313/315, the US set. Byte [2] is MNC digits 1-2. The former
+  "field_1/field_2 role TBD" bytes are therefore the rest of that PLMN.
+- A record from a non-US network will show a different byte [0]. Byte 0 is not
+  a version, so ``length_marker``'s drift enum will flag such a record. That is
+  expected and not a format change.
 - [4:19] is a single 5-entry PLMN array, not a 3-byte payload plus 12 reserved
   bytes: entry 1 is populated, entries 2-5 are empty. Byte[3] is the entry
   **count**, not a presence flag.
 
 Ground truth (RM520N-GL survey, num_eplmn=1):
 
-    13 00 62 01 | 13 02 52 | ff ff ff ff ff ff ff ff ff ff ff ff
-    │  │  │  │    └slot1 = BCD PLMN 312-250 (equivalent PLMN)
-    │  │  │  └num_eplmn=1
-    │  │  └field_2=0x62 (TBD)
-    │  └field_1=0x00 (TBD)
-    └length_marker=0x13
-    └────────────── eplmn_raw [4:19]: slot1 + 4 empty (0xFFFFFF) slots ──────────────┘
+    13 00 62 | 01 | 13 02 52 | ff ff ff ff ff ff ff ff ff ff ff ff
+    │           │    └slot1 = BCD PLMN 312-250 (equivalent PLMN)
+    │           └num_eplmn=1
+    └rplmn = BCD PLMN 310-260 (the serving PLMN in the same NAS Accepts)
 
 No hard byte-0 gate: 0xFF uninitialized records are legitimate observations
-(gating would drop them). Drift is caught at Layer-2
-via the ``length_marker``/``num_eplmn`` enums.
+(gating would drop them). Drift is caught at Layer-2 via the
+``length_marker``/``num_eplmn`` enums.
 
-field_1/field_2 remain ungrounded (role TBD) — the NAS oracle labels the PLMN
-list, not these two leading bytes. They are RF/NAS-state dependent and left raw
-pending a capture whose F3/NAS layer disambiguates them.
+The same ``13 xx xx`` PLMN encoding opens sibling 0x7151 (FPLMN List Update),
+where an F3 UIM FPLMN write grounds it.
+
+## F3 grounds the emission trigger
+
+The firmware's own F3 confirms what this record is, independent of the NAS
+oracle above. On a Quectel RM500Q-AE (SDX55) wardrive capture with
+0x99 F3 100 % resolved, the site ``reg_mode.c:5368``, inside
+``reg_mode_save_equivalent_plmn_list``, fires **4 times** in the capture, and
+the capture holds **4** 0x7150 records. Each print lands 138–235 ticks
+(≈2–5 ms) after its record, a strict 1:1 pairing. Each pair sits in an LTE-RRC
+``SIM_UPDATE_REQ`` / ``SYSTEM_UPDATE_REQ`` sweep, and each is followed by
+``reg_mode_update_available_plmn_list``. All 4 records read ``num_eplmn = 0``,
+which fits: the ``reg_mode.c:1852`` table printed next is the *available*-PLMN
+list, not an EPLMN list. Across the 4 records bytes [0:3] read
+``13 00 62``, ``13 03 01``, ``13 01 84`` and ``13 00 14``: the PLMNs 310-260,
+313-100, 311-480 and 310-410, which is the RPLMN reading above.
 
 Log name: LOG_UMTS_NAS_EPLMN_LIST
 Also known as: LOG_UMTS_NAS_EPLMN_LIST_LOG_PACKET
@@ -85,11 +103,16 @@ def decode_plmn_bcd(three: bytes) -> str | None:
 class Diag0x7150:
     """0x7150 — NAS equivalent-PLMN list snapshot: count + 5-slot BCD PLMN array."""
     log_time: int
-    length_marker: int    # [0] u8: 0x13 (=19) initialized; 0xFF uninitialized
-    field_1: int          # [1] u8: role TBD (RF/NAS-state dependent), left raw
-    field_2: int          # [2] u8: role TBD (RF/NAS-state dependent), left raw
+    length_marker: int    # [0] u8: RPLMN octet 1 (MCC d1|d2); 0xFF uninitialized
+    field_1: int          # [1] u8: RPLMN octet 2 (MNC d3|MCC d3)
+    field_2: int          # [2] u8: RPLMN octet 3 (MNC d2|MNC d1)
     num_eplmn: int        # [3] u8: count of equivalent PLMNs (0/1 in corpus)
     eplmn_raw: bytes      # [4:19] 5-slot × 3-byte BCD PLMN array (0xFFFFFF = empty)
+
+    @property
+    def rplmn(self) -> str | None:
+        """Decoded [0:3] PLMN the list belongs to, ``"MCC-MNC"`` (None if 0xFFFFFF)."""
+        return decode_plmn_bcd(bytes([self.length_marker, self.field_1, self.field_2]))
 
     def equivalent_plmns(self) -> list[str]:
         """Decoded non-empty equivalent PLMNs as ``"MCC-MNC"`` strings."""
@@ -107,6 +130,7 @@ class Diag0x7150:
             'length_marker': self.length_marker,
             'field_1': self.field_1,
             'field_2': self.field_2,
+            'rplmn': self.rplmn,
             'num_eplmn': self.num_eplmn,
             'eplmn_raw_hex': self.eplmn_raw.hex(),
             'equivalent_plmns': self.equivalent_plmns(),
@@ -116,8 +140,8 @@ class Diag0x7150:
 @register(
     0x7150,
     name="LOG_UMTS_NAS_EPLMN_LIST",
-    description="0x7150 — NAS equivalent-PLMN list: count + 5-slot BCD PLMN array",
-    version=4,
+    description="0x7150 — NAS equivalent-PLMN list: registered PLMN + count + 5-slot BCD PLMN array",
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -128,14 +152,19 @@ class Diag0x7150:
         "the [4:19] region is a 5-slot BCD equivalent-PLMN array, slot 1 = 312-250 "
         "(T-Mobile US supplemental) — the same equivalent PLMN carried in those "
         "captures' NAS Attach/TAU-Accept EMM messages. byte[3]=num_eplmn count; "
-        "byte0=0x13 const length marker. field_1/field_2 ungrounded, left raw."
+        "v5: bytes [0:3] are a TBCD PLMN, the registered PLMN the list belongs to "
+        "(310-260 in the NAS-grounded captures; byte [1] spans only MCC digit 3 "
+        "in {0,1,2,3,5} over 378 records). The old 'byte0=0x13 length marker + "
+        "two TBD state bytes' reading split that PLMN."
     ),
     issues=(),
     primary_issue=None,
-    fields_identified=6,
-    fields_parsed=6,
-    # Layer-2 drift net. length_marker is 0x13 on initialized records, 0xFF when
-    # the whole frame is uninitialized (post-reboot). num_eplmn is the equivalent-
+    # rplmn [0:3], num_eplmn [3], eplmn array [4:19]: every byte assigned.
+    fields_identified=3,
+    fields_parsed=3,
+    # Layer-2 drift net. length_marker is RPLMN octet 1: 0x13 (MCC 31x) on every
+    # corpus PLMN, 0xFF when the whole frame is uninitialized (post-reboot). A
+    # non-US network will trip it; that is a new PLMN, not a new format. num_eplmn is the equivalent-
     # PLMN count (0/1 observed). Neither is hard-gated in the body — 0xFF uninit
     # records are real observations that are kept; the enums
     # only flag drift.

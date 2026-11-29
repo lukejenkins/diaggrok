@@ -1,4 +1,4 @@
-"""0x18F5 - GNSS QZSS/SBAS measurement report, 30B header + N x 71B per-SV blocks, all v=0x00.
+"""0x18F5 - GNSS QZSS/SBAS measurement report, 30B header + N x 71B per-SV blocks, v=0x00 / v=0x02.
 
 GNSS (domain="gnss"), NOT LTE, despite older "LTE measurement" labels. The
 canonical name is LOG_GNSS_QZSS_SBAS_MEASUREMENT_REPORT_C: the SDX-generation
@@ -16,7 +16,9 @@ highest-density co-temporal files are the firmware's own
 -pi/2 f32 sentinel at block-rel 48 (the GNSS engine's not-computed-angle
 value) is consistent with this GNSS-measurement-engine grounding.
 
-Single-version code (v=0x00) across 18,322 records / 100 captures, with
+v=0x00 on every chipset except the SDX72 Inseego FX4200 (v=0x02, same layout;
+see the v0x02 section below). The v=0x00 profile (18,322 records / 100
+captures at first survey) has
 several sizes — but unlike the strict chipset-generation split of
 0x1894/0x18E1, here the **same chipset can emit different sizes**: Telit
 LM960 + FN980m records appear at both 101B and 172B in the same captures,
@@ -58,7 +60,7 @@ here, where the -pi/2 sentinel is found.
 
 Header (30 B)::
 
-    [0]      u8   version            0x00 (only on-wire version)
+    [0]      u8   version            0x00; 0x02 on SDX72 (FX4200), see below
     [1]      u8   hdr_byte1          raw. 6 on every chipset except MDM9207
                                        (EG25-G, SIM7600NA: 4). 0x1CE1's
                                        header[1] is 6 too (== its F3 "Seq")
@@ -141,6 +143,46 @@ header[29] == N on 87,578 / 87,578 on-ladder records. Accepted: N in
 _SV_COUNTS (0..13) with the matching length. Any other N or length returns
 None (fail loudly). One 493 B record in the corpus (off-stride) is rejected.
 
+v0x02: SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``
+----------------------------------------------------------------------
+The FX4200 writes byte 0 = 0x02 across its whole GNSS measurement family
+(0x1477, 0x1886, 0x1756, 0x1CCB, 0x1CC6, 0x19EB all bump together). The
+layout is unchanged: the same 30 B header and 71 B block. Before parser v5
+every one of these records was rejected by the version gate. Corpus: 3,457
+records, every one ``30 + 71 * N`` (N 1 / 2 / 3: 101 / 172 / 243 B), header
+``(hdr_byte1, hdr_byte2) == (6, 0x0a)`` (the same pair as 0x1886 v0x02).
+Grounded on three FX4200 captures (633 records, 224 with N > 1):
+
+* N == F3 ``sm_api.c:756 'SM_API: Allocated MeasBlk … System[6] … NumSvs[N]
+  FC[fc]'`` (qsr4, build-matched qdb), joined by FC: **627 / 627**, tracking
+  N record-by-record through 1 -> 2 -> 1 transitions and N = 3. No other
+  System index matches. (System[0] is the 0x1477 GPS L1 block.)
+* Header vs F3 ``mc_msg.c:1391 'GPSClockEst: FCount, Wk, Ms, ClkBiasMs,
+  TuncMs, FreqB, FreqU'`` (plaintext 0x79), joined on (Wk, Ms): FreqB /
+  FreqU exact on 627 / 628 and 626 / 628 (clock-state transition rows); CB and
+  Tunc equal to <= 1e-5 ms on 527 / 628, and every residual is <= 3.2e-4 ms
+  (the ClockEst print samples the clock model slightly later, as with
+  GALClockEst on 0x1886). ClockEst's FCount runs in an offset counter domain:
+  record FC - FCount == the ``Coff`` of ``mc_gnssmeasreport.c:8238`` on
+  628 / 628, so join on (Wk, Ms), never on FC.
+* Header == the co-emitted 0x1477 v0x02 header field-for-field (FC, Wk, Ms,
+  CB, Tunc, FreqB, FreqU): **633 / 633**. 0x1477 v0x02 is itself exact against
+  ``L1Gps_MBlk`` (mc_gnssmeasreport.c:7113). Tunc is in **ms** on this build.
+* Blocks == 0x1CCB v0x02 slots by (FC, sv_id): 16 fields on **1,041 / 1,041**
+  rows. Parity differs only on observation_state 1 rows (the documented
+  not-tracking QZSS noise).
+* Signal fields by transfer: the FX4200 never tracks QZSS / SBAS in the corpus.
+  Block 0 is observation_state 1 with C/N0 0 on 3,457 / 3,457 records (QZSS
+  194 / 195 / 196).
+* ``0x60`` events (no arming, no qdb), one per epoch, joined to the adjacent
+  record (two captures, 499 events each): ``EVENT_GNSS_TLE_TIME_UPDATE_C``
+  (1951, 15 B) u16@9 == ``gps_week`` and u32@11 == ``gps_ms`` **499 / 499**;
+  ``EVENT_GNSS_ME_MULTIPATH_ENV_IND`` (3204, 9 B) u32@4 == ``fcount`` - Coff
+  **499 / 499** (Coff 0 after a fresh reboot, 113,574 / 151,432 later). Both
+  events are per-epoch, not per-system. They confirm the header epoch but
+  are silent on N and the blocks.
+* Black-box (QCSuper / SCAT): no 0x18F5 decoder.
+
 Log name: LOG_GNSS_QZSS_SBAS_MEASUREMENT_REPORT_C
 """
 from __future__ import annotations
@@ -164,6 +206,10 @@ _18F5_BLOCK_LEN = 71
 _18F5_SV_COUNT_OFFSET = 29
 # Block-relative offset of elevation_rad (the old angle_rad_48).
 _18F5_BLOCK_ANGLE_OFF = 48
+
+# v0x00 (MDM9207 .. SDX72 T99W640) and v0x02 (SDX72 Inseego FX4200) share one
+# layout; see the module docstring for the v0x02 grounding.
+_SUPPORTED_VERSIONS = (0x00, 0x02)
 
 # Corpus-attested SV counts. Widen only against a real record.
 _SV_COUNTS = frozenset(range(0, 14))
@@ -222,7 +268,7 @@ class Gnss18F5Block:
 
 @dataclass
 class Diag0x18F5:
-    """GNSS QZSS/SBAS measurement report (0x18F5): 30B header + N*71B per-SV blocks, all v=0x00.
+    """GNSS QZSS/SBAS measurement report (0x18F5): 30B header + N*71B per-SV blocks, v=0x00 / v=0x02.
 
     GNSS (domain="gnss") - NOT LTE. Canonical name LOG_GNSS_QZSS_SBAS_MEASUREMENT_REPORT_C.
     """
@@ -273,11 +319,12 @@ class Diag0x18F5:
     description=(
         "GNSS QZSS/SBAS measurement report (0x18F5): 30 B header (0x1477 "
         "header + 2 B; byte[29] = N SVs) + N x 71 B per-SV blocks (0x1477 SV "
-        "struct, u16 sv_id), N 0..13, all v=0x00. Header F3-labelled "
-        "(mc_gnssmeasreport.c QzssSbas_MeasBlk); blocks value-joined to "
-        "0x1CCB"
+        "struct, u16 sv_id), N 0..13, v=0x00, and v=0x02 on the SDX72 "
+        "FX4200 (same layout). Header F3-labelled "
+        "(mc_gnssmeasreport.c QzssSbas_MeasBlk; SDX72 sm_api System[6] "
+        "NumSvs + GPSClockEst); blocks value-joined to 0x1CCB"
     ),
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -289,7 +336,15 @@ class Diag0x18F5:
         "on 558/558 FC-joined records and F3 mc_gnssmeasreport.c:3355 "
         "QzssSbas_MeasBlk labels N/FC/Wk/Ms/ClkBiasMs (88/88) and TMs = "
         "clk_tunc*1e-6 (ns on MDM9150); 17 block fields == 0x1CCB slot fields "
-        "on 1,677/1,677 (FC, sv_id) rows (M3100 SDX65). Coupled N -> size gate."
+        "on 1,677/1,677 (FC, sv_id) rows (M3100 SDX65). Coupled N -> size gate. "
+        "v0x02 (Inseego FX4200 SDX72, header (6,0x0a), 3,457 records, all "
+        "on-stride): N == sm_api.c:756 MeasBlk System[6] NumSvs 627/627 "
+        "(N 1..3); header == GPSClockEst Wk/Ms/FreqB/FreqU (CB/Tunc within "
+        "3.2e-4 ms) and == 0x1477 v0x02 header 633/633; blocks == 0x1CCB "
+        "v0x02 on 16 fields 1,041/1,041; 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C "
+        "Wk/Ms and ME_MULTIPATH_ENV_IND FC-Coff 499/499. QZSS never tracked "
+        "on this build, "
+        "so signal fields are by transfer."
     ),
 
     source_url="",
@@ -297,7 +352,7 @@ class Diag0x18F5:
     fields_parsed=37,
     issues=(),
     field_invariants={
-        "version": {"enum": [0x00]},
+        "version": {"enum": list(_SUPPORTED_VERSIONS)},
         "sv_count": {"range": [min(_SV_COUNTS), max(_SV_COUNTS)]},
         "payload_size": {"enum": _PAYLOAD_SIZES},
     },
@@ -305,7 +360,7 @@ class Diag0x18F5:
 def parse_0x18f5(log_time: int, data: bytes) -> Diag0x18F5 | None:
     if len(data) < _18F5_HEADER_LEN:
         return None
-    if data[0] != 0x00:
+    if data[0] not in _SUPPORTED_VERSIONS:
         return None
     n_sv = data[_18F5_SV_COUNT_OFFSET]
     if n_sv not in _SV_COUNTS:
@@ -338,7 +393,7 @@ def parse_0x18f5(log_time: int, data: bytes) -> Diag0x18F5 | None:
     return Diag0x18F5(
         log_time=log_time,
         version=version,
-        variant=f"qzss_sbas_{n_sv}sv_v00",
+        variant=f"qzss_sbas_{n_sv}sv_v{version:02x}",
         hdr_byte1=hdr_byte1,
         hdr_byte2=hdr_byte2,
         fcount=fcount,

@@ -9,8 +9,10 @@ block comment. v7/st1 is the same kind of record for the GNSS-ME time
 (gts.c "GpsMeTime."); see its block comment. The v6 records (MDM9150 /
 MDM9250 C-V2X units) are GTS records too: st0 latch, st1 GNSS-ME time, st3
 FEST; see the v6 block comment. v5 st1 is the same GNSS-ME time record 69
-bytes into the 466 B buffer; see the v5 note after the v7 st1 block. v5 st2
-and v7 st2 are not yet re-checked against gts.c.
+bytes into the 466 B buffer; see the v5 note after the v7 st1 block. v1 (the
+Foxconn T77W676 / MDM9240, 140 B) is st3 FEST + st1 GNSS-ME time at the v6/v7
+offsets; see the v1 block. v5 st2 and v7 st2 are not yet re-checked against
+gts.c.
 
 0x18AB -- LTE ML1 Intra-Frequency Measurement
     Cell detection records for cells on the serving frequency.
@@ -323,19 +325,24 @@ _V7_ST1_SRC_GNSS_ME = 0x14
 _V5_ST1_BASE = 69
 
 
-def _parse_subtype1_v7(data: bytes, base: int = 0) -> list[dict[str, Any]]:
+def _parse_subtype1_v7(data: bytes, base: int = 0,
+                       sources: tuple[int, ...] = (_V7_ST1_SRC_GNSS_ME,),
+                       ) -> list[dict[str, Any]]:
     """Parse a GTS GNSS-ME time record (v7 st1; v5 st1 at ``base`` 69).
 
-    See the block comment above. A record with a source byte other than 0x14
-    has never been observed; it gets only ``source`` and no field decode.
+    See the block comment above. A source byte outside ``sources`` has never
+    been observed on that version; it gets only ``source_byte`` and no field
+    decode. Only 0x14 is named (``source='gnss_me'``); v1's 0x0a / 0x0b
+    records are decoded but left unnamed.
     """
     fmt = 'v5_st1_gts' if base == _V5_ST1_BASE else 'v7_st1_gts'
     source_byte = data[2 + base]
     entry: dict[str, Any] = {'format': fmt, 'source_byte': source_byte}
-    if source_byte != _V7_ST1_SRC_GNSS_ME:
+    if source_byte not in sources:
         return [entry]
+    if source_byte == _V7_ST1_SRC_GNSS_ME:
+        entry['source'] = 'gnss_me'
     entry.update({
-        'source': 'gnss_me',
         'ref_fc': unpack_from('<I', data, base + 3)[0],
         'raw_7_20_hex': data[base + 7:base + 20].hex(),
         'gps_week': unpack_from('<H', data, base + 20)[0],
@@ -538,18 +545,8 @@ def _parse_v6(data: bytes, subtype: int) -> list[dict[str, Any]]:
     is not the observed source gets only the bounded raw fallback.
     """
     if subtype == _V6_ST3_TIMING:
-        start_ts, end_ts, est = unpack_from('<QQi', data, 2)
-        return [{
-            'format': 'v6_st3_timing',
-            'context': 'cv2x',
-            'start_ts': start_ts,
-            'end_ts': end_ts,
-            'window_ms': (end_ts - start_ts) / 19_200.0,
-            'est': est,
-            'est_ppm': est / 2**20,
-            'unc': unpack_from('<f', data, 22)[0],
-            'cal': data[26],
-        }]
+        return [{'format': 'v6_st3_timing', 'context': 'cv2x',
+                 **_parse_fest_window(data)}]
 
     if subtype == 0x01 and data[2] == _V6_ST1_SRC_GNSS_ME:
         entry = _parse_subtype1_v7(data)[0]
@@ -580,15 +577,78 @@ def _parse_v6(data: bytes, subtype: int) -> list[dict[str, Any]]:
     }]
 
 
-_OBSERVED_VERSIONS = (0x05, 0x06, 0x07, 0x09)
+# ---------------------------------------------------------------------------
+# Version 1 (Foxconn T77W676 / MDM9240) — GTS records in a 140 B buffer
+# ---------------------------------------------------------------------------
+# v0x01 is the GTS record family again, at the v6 st3 / v7 st1 offsets, in a
+# fixed 140-byte buffer. Only st3 and st1 have been seen.
+#
+#   st3 FEST: the v6 st3 layout. start_ts u64@2 / end_ts u64@10 (19.2 MHz
+#       Qtimer; end > start and rec[N+1].start == rec[N].end), est i32@18,
+#       unc f32@22, cal u8@26 (0x08 on every record seen).
+#   st1 GNSS-ME time: the v7 st1 layout at base 0. Byte 2 is the GTS source.
+#       0x14 is the GNSS-ME source seen on v5/v6/v7. This build also emits 0x0a
+#       and 0x0b. Their records hold the same fields (ref_fc == fc_ustmr,
+#       ustmr advances 19,200 ticks per gps_ms), so they get the full decode.
+#       Their meaning is not known, so they carry no ``source`` name.
+#
+# F3 grounding, v0x01: two GNSS edge-case captures, cold start and
+# warm restart. gts.c is a retained (0x79) file on this build and
+# prints none of these values. They appear at legacy-QSR 0x92 hash-only sites,
+# located by the on-device QShrink INDEX of the matched build
+# (T77W676.F0.0.0.4.7): the INDEX line equals the wire line on every frame.
+#   st1 <-> 0x92:1383724b (INDEX line 6351, candidate tlm_dbm.c; args
+#       week, gps_ms, 1): 273/299 and 230/237 records, median 0.0 ms;
+#       gps_ms+500 control 0 and 0.
+#     <-> 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C (1951; u16 week @9, u32 ms @11,
+#       the v7 layout): 297/299 and 236/237, on all three source bytes;
+#       control 0 and 0. The event leads the record by 9-19 ms (median).
+#     bias_ms / tunc_ms / ustmr_bias have no print on this build; they are
+#     decoded at the v7 offsets on structure alone (ref_fc == fc_ustmr 659/660
+#     corpus-wide). A 0x0a record carries tunc_ms ~15 ms against ~0.0005 ms on
+#     0x14, so 0x0a looks like a coarse time source; not named.
+#   st3 <-> 0x92:e7259259 (INDEX line 2978, candidate mc_msg.c; args est, cal,
+#       0): est equals the nearest print's arg0 on 1,596/2,482 and 828/1,186,
+#       and an adjacent record's est on 537 and 205 more (the print stream runs
+#       one record out of step at the 100 ms cadence); est+1 control 0 and 0;
+#       arg1 == cal on every pair.
+_V1_VERSION = 0x01
+_V1_SUBTYPES = (0x01, 0x03)
+_V1_ST1_SOURCES = (0x0a, 0x0b, _V7_ST1_SRC_GNSS_ME)
+
+
+def _parse_fest_window(data: bytes) -> dict[str, Any]:
+    """Decode the v6 / v1 st3 FEST window at @2..@26 (shared layout)."""
+    start_ts, end_ts, est = unpack_from('<QQi', data, 2)
+    return {
+        'start_ts': start_ts,
+        'end_ts': end_ts,
+        'window_ms': (end_ts - start_ts) / 19_200.0,
+        'est': est,
+        'est_ppm': est / 2**20,
+        'unc': unpack_from('<f', data, 22)[0],
+        'cal': data[26],
+    }
+
+
+def _parse_v1(data: bytes, subtype: int) -> list[dict[str, Any]]:
+    """Parse version=0x01 (T77W676 / MDM9240) GTS records. See block above."""
+    if subtype == 0x03:
+        return [{'format': 'v1_st3_fest', **_parse_fest_window(data)}]
+    entry = _parse_subtype1_v7(data, sources=_V1_ST1_SOURCES)[0]
+    entry['format'] = 'v1_st1_gts'
+    return [entry]
+
+
+_OBSERVED_VERSIONS = (0x01, 0x05, 0x06, 0x07, 0x09)
 
 # Fixed record sizes. Every corpus record is one of these per-version
-# sizes (v5 466 B / 42,909 records; v7 209 B; v9 210 B / 1.2M; v6 209 B for
+# sizes (v1 140 B / 7,642 records on the T77W676; v5 466 B / 42,909 records; v7 209 B; v9 210 B / 1.2M; v6 209 B for
 # subtypes 0x00/0x01 and a 49 B subtype-0x03 timing record on an MDM9250
 # unit). The body fields carry no length field, so a payload shorter than
 # its (version, subtype) size is a truncated record and returns None (registry
 # WARN). Longer payloads are still accepted.
-_MIN_RECORD_LEN = {0x05: 466, 0x07: 209, 0x09: 210}
+_MIN_RECORD_LEN = {0x01: 140, 0x05: 466, 0x07: 209, 0x09: 210}
 _MIN_V6_RECORD_LEN = {0x00: 209, 0x01: 209, 0x03: 49}
 # v6 subtype 0x03 is mostly 209 B; the 49 B form is the short one above. A
 # length between them is a cut 209 B record.
@@ -608,8 +668,8 @@ _OBSERVED_SUBTYPES = (0x01, 0x02, 0x03)  # legacy (v5/v7/v9); v6 uses _V6_SUBTYP
 
 @register(LOG_LTE_ML1_INTRA_FREQ_MEAS,
     name="0x18AB",
-    description="Cell detection on serving frequency — EARFCN, PCI, timing fields, raw measurement words; v9/st1 GTS source records: sub=0x02 LTE EARFCN+PCI, sub=0x16 NR5G NR-ARFCN+PCI+Qtimer, sub=0x03 FEST est/unc/cal + Qtimer window, v7/st1 GTS GNSS-ME time (GPS week/ms/bias/tunc + RefFC/Qtimer), v5 (MDM9x50, 466-byte) subtype-2 cell identity at EARFCN u32@128 / PCI u16@132, and v6 (MDM9150/MDM9250 C-V2X units) GTS records: st3 FEST Qtimer window + est/unc/cal, st1 GNSS-ME time, st0 GTS latch RTC/USTMR/Qtime",
-    version=24,
+    description="Cell detection on serving frequency — EARFCN, PCI, timing fields, raw measurement words; v9/st1 GTS source records: sub=0x02 LTE EARFCN+PCI, sub=0x16 NR5G NR-ARFCN+PCI+Qtimer, sub=0x03 FEST est/unc/cal + Qtimer window, v7/st1 GTS GNSS-ME time (GPS week/ms/bias/tunc + RefFC/Qtimer), v5 (MDM9x50, 466-byte) subtype-2 cell identity at EARFCN u32@128 / PCI u16@132, v6 (MDM9150/MDM9250 C-V2X units) GTS records: st3 FEST Qtimer window + est/unc/cal, st1 GNSS-ME time, st0 GTS latch RTC/USTMR/Qtime, and v1 (T77W676/MDM9240, 140 B) GTS records: st3 FEST, st1 GNSS-ME time (sources 0x14/0x0a/0x0b)",
+    version=25,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -668,7 +728,14 @@ _OBSERVED_SUBTYPES = (0x01, 0x02, 0x03)  # legacy (v5/v7/v9); v6 uses _V6_SUBTYP
         "buffer (source @71, ref_fc @72 ... fc_ustmr @124, plus ustmr_bias "
         "f32@120): 648/648 GpsMeTime and 647/647 CalcUstmrAtFCount matches "
         "on an EM060K-GL survey; GPS date == capture date on 22 Sierra "
-        "MDM9x50 captures."
+        "MDM9x50 captures. "
+        "v1 (Foxconn T77W676 / MDM9240, 140 B) is st3 FEST at the v6 st3 "
+        "offsets and st1 GNSS-ME time at the v7 offsets (source byte 0x14, "
+        "or 0x0a / 0x0b, decoded unnamed). This build prints the values only "
+        "at legacy-QSR 0x92 hash-only sites, located by the matched build's "
+        "on-device QShrink INDEX: st1 week/ms == 0x92:1383724b and == 0x60 "
+        "EVENT_GNSS_TLE_TIME_UPDATE_C on two captures; st3 est/cal == "
+        "0x92:e7259259."
     ),
     source_url="",
     issues=(),
@@ -699,7 +766,7 @@ def parse_0x18ab(
     """Parse 0x18AB -- LTE ML1 Intra-Frequency Measurement.
 
     Header layout:
-        [0]    u8   version (corpus-observed: 0x05 / 0x06 / 0x07 / 0x09)
+        [0]    u8   version (corpus-observed: 0x01 / 0x05 / 0x06 / 0x07 / 0x09)
         [1]    u8   subtype (corpus-observed: 0x01 / 0x02 / 0x03; v6 0x00)
         [2:6]  u32  EARFCN   (v7; not part of a u64 timestamp)
         [6:10] u32  PCI      (v7; not part of a u64 timestamp)
@@ -710,13 +777,14 @@ def parse_0x18ab(
     from this log code (use 0xB193 for RSRP).
 
     Version/subtype gate (per-version): v5/v7/v9 accept subtypes
-    {0x01, 0x02, 0x03}; v6 (MDM9150, C-V2X) accepts {0x00, 0x01, 0x03}. Any
+    {0x01, 0x02, 0x03}; v6 (MDM9150, C-V2X) accepts {0x00, 0x01, 0x03}; v1
+    (T77W676 / MDM9240) accepts {0x01, 0x03}. Any
     other (version, subtype) is a future-firmware/uncharacterized variant and
     is rejected rather than mis-parsed against the wrong body layout (the
     same size does not imply the same format).
 
     Returns None if the payload is shorter than its fixed per-(version,
-    subtype) record size (v5 466 / v6 209, st3 49 / v7 209 / v9 210 B — a
+    subtype) record size (v1 140 / v5 466 / v6 209, st3 49 / v7 209 / v9 210 B — a
     truncated record) or the (version, subtype) pair is outside the
     corpus-grounded enums.
     """
@@ -727,7 +795,9 @@ def parse_0x18ab(
     subtype = data[1]
     if version not in _OBSERVED_VERSIONS:
         return None
-    allowed_subtypes = _V6_SUBTYPES if version == _V6_VERSION else _OBSERVED_SUBTYPES
+    allowed_subtypes = (_V6_SUBTYPES if version == _V6_VERSION
+                        else _V1_SUBTYPES if version == _V1_VERSION
+                        else _OBSERVED_SUBTYPES)
     if subtype not in allowed_subtypes:
         return None
     min_len = (_MIN_V6_RECORD_LEN[subtype] if version == _V6_VERSION
@@ -743,6 +813,9 @@ def parse_0x18ab(
 
         # identity. Dispatched separately so the v7 offset map never touches v6.
         entries = _parse_v6(data, subtype)
+    elif version == _V1_VERSION:
+        # T77W676 / MDM9240: GTS records at the v6 st3 / v7 st1 offsets.
+        entries = _parse_v1(data, subtype)
     elif subtype == 2 and len(data) >= _MIN_TYPE2_LEN:
         entries = _parse_subtype2(data, version)
     elif subtype == 3 and len(data) >= _MIN_TYPE3_LEN:

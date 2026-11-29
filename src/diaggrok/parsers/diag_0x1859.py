@@ -24,18 +24,25 @@ The decoder below decodes only the **DNS-query** form (its field names
 predate the DNS reading: ``record_marker`` =
 DNS ID low byte, ``flag_8``/``reserved_12`` = QDCOUNT/AN/NS/AR counts,
 ``host_parts`` = QNAME labels, ``magic_post``/``entry_count`` = QTYPE/QCLASS).
-A non-DNS payload decodes with empty ``host_parts``; a record whose byte [2]
-is 0xFF (attested) fails the u32 version gate and is dropped. The
-packet-payload form in general is not yet decoded.
+A non-DNS payload decodes with empty ``host_parts`` and ``is_dns_query``
+False; ``packet`` always carries the 100-byte snapshot at [4:104] verbatim.
 
-The u32LE at [0:4] is gated first: it must equal 1, so a different layout
-in the same 104-byte envelope is rejected rather than decoded plausibly
-with these offsets (layer-2 ``field_invariants={"version": {"enum": [1]}}``
-backs it up). Every DNS-form record in the corpus carries 1.
+The 4-byte prefix at [0:4] is gated first: byte 0 (``version``) must be 1,
+bytes 1 and 3 must be 0, and byte 2 (``flag_2``) must be 0x00 or 0xFF, so a
+different layout in the same 104-byte envelope is rejected rather than
+decoded plausibly with these offsets (layer-2 ``field_invariants`` back it
+up). All 120 corpus records (30 captures) are `01 00 00 00` or `01 00 FF 00`.
+``flag_2`` = 0xFF does not mark a different layout: it occurs on a fill-traffic
+capture (RM520N-GL) and on an RM500Q DNS query that decodes exactly like the
+0x00 ones. Its meaning is not yet grounded.
 
 DNS-query form (104 B fixed; field names in parentheses are the DNS reading):
 
-    [0:4]    u32LE  version (observed: 1)
+    [0]      u8     version (observed: 1)
+    [1]      u8     reserved (0)
+    [2]      u8     flag_2 (observed: 0x00, 0xFF; meaning not grounded)
+    [3]      u8     reserved (0)
+    [4:104]  100B   packet: leading bytes of the re-originating packet
     [4]      u8     record_marker (observed: 0x41; DNS ID low byte)
     [5:8]   3B      magic_pre `00 01 00` (DNS ID high byte + flags)
     [8:12]  u32LE   flag_8 (observed: 256 = 0x00000100; QDCOUNT=1 + ANCOUNT)
@@ -85,6 +92,9 @@ class Diag0x1859:
     trailer_zero_bytes: int    # count of zero bytes in the 56-B trailer
     xtra_host: str             # joined host_parts
     payload_size: int
+    flag_2: int = 0            # [2] u8 — 0x00 / 0xFF observed, meaning not grounded
+    packet: bytes = b''        # [4:104] the re-originating packet's leading bytes
+    is_dns_query: bool = False # packet parses as a 1-question DNS query
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -102,6 +112,9 @@ class Diag0x1859:
             'trailer_zero_bytes': self.trailer_zero_bytes,
             'xtra_host': self.xtra_host,
             'payload_size': self.payload_size,
+            'flag_2': self.flag_2,
+            'packet': self.packet.hex(),
+            'is_dns_query': self.is_dns_query,
         }
 
 
@@ -125,10 +138,10 @@ def _decode_pascal_strings(data: bytes, start: int, max_parts: int = 8) -> list[
     return parts
 
 
-# Byte 0 / u32LE version-field constant. Observed value on every DNS-form
-# record is 1, encoded as the u32LE at [0:4]; the high three bytes are zero
-# in every observed record.
+# Prefix gate constants: byte 0 (version) is 1 on every corpus record; byte 2
+# (flag_2) is 0x00 or 0xFF; bytes 1 and 3 are always zero.
 _GNSS_1859_EXPECTED_VERSION = 0x01
+_FLAG_2_OBSERVED = (0x00, 0xFF)
 # Fixed record size (docstring layout): header 16 B + host parts + 8 B trailer
 # + zero padding to 104 B. A shorter record is truncated.
 _FIXED_LEN = 104
@@ -139,7 +152,7 @@ _TRAILER_LEN = 8   # host terminator + magic_post (3) + entry_count (u32)
     0x1859, domain=None,
     name="0x1859",
     description="LOG_DS_FIRST_REORIG_IP_PACKET_HEADER (0x1859) — first re-originated IP packet; DNS-query form decoded",
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -149,8 +162,9 @@ _TRAILER_LEN = 8   # host terminator + magic_post (3) + entry_count (u32)
         "across RM520N-GL/RM500Q/EM9291/EG25-G/MC7455; F3 co-temporal prints are "
         "data-services/RRC-security, not GNSS. Decodes the DNS-query form "
         "(clean-room RE from an MC7455 capture; QNAME as length-prefixed "
-        "labels). The u32LE version field at [0:4] is the first-access gate "
-        "(enum [1]). A record shorter than the fixed 104 B layout, or whose "
+        "labels). The prefix [0:4] is the first-access gate: version byte 0 "
+        "== 1, bytes 1/3 == 0, flag_2 byte 2 in {0x00, 0xFF} (all 120 corpus "
+        "records, 30 captures). A record shorter than the fixed 104 B layout, or whose "
         "host parts leave no room for the 8 B terminator/magic/entry_count "
         "trailer, returns None. Non-DNS payload forms are not yet decoded."
     ),
@@ -159,6 +173,7 @@ _TRAILER_LEN = 8   # host terminator + magic_post (3) + entry_count (u32)
     primary_issue=None,
     field_invariants={
         "version": {"enum": [_GNSS_1859_EXPECTED_VERSION]},
+        "flag_2": {"enum": list(_FLAG_2_OBSERVED)},
     },
     # ASCII: this code carries ASCII in two distinct forms. (a) The DNS-query
     # form this parser decodes embeds the XTRA assistance server hostname (`xtrapath1.izatcloud.net`,
@@ -174,13 +189,12 @@ _TRAILER_LEN = 8   # host terminator + magic_post (3) + entry_count (u32)
 def parse_0x1859(log_time: int, data: bytes) -> Diag0x1859 | None:
     if len(data) < 4:
         return None
-    # Version gate is the FIRST data access. The full
-    # u32LE field at [0:4] must equal 1 across the entire observed corpus;
-    # any deviation (low byte or high-byte drift) is rejected outright so
-    # firmware-format drift surfaces as a no-parser miss rather than a
-    # plausible-looking but wrong decomposition.
-    version = unpack_from('<I', data, 0)[0]
-    if version != _GNSS_1859_EXPECTED_VERSION:
+    # The prefix gate is the FIRST data access: any byte outside the
+    # observed set is rejected, so format drift surfaces as a no-parser miss
+    # rather than a plausible-looking but wrong decomposition.
+    version = data[0]
+    if (version != _GNSS_1859_EXPECTED_VERSION or data[1] != 0 or data[3] != 0
+            or data[2] not in _FLAG_2_OBSERVED):
         return None
     # The layout is a fixed 104 B; a shorter record is truncated.
     if len(data) < _FIXED_LEN:
@@ -203,6 +217,9 @@ def parse_0x1859(log_time: int, data: bytes) -> Diag0x1859 | None:
     # begins 8 B after trailer_off).
     zero_region_off = trailer_off + 8
     trailer_zero_bytes = sum(1 for b in data[zero_region_off:] if b == 0)
+    # DNS query: QDCOUNT == 1 (BE at packet [4:6]) and a QNAME that ends on
+    # its NUL terminator.
+    is_dns_query = bool(parts) and data[8:10] == b'\x00\x01' and host_terminator == 0
     return Diag0x1859(
         log_time=log_time,
         version=version,
@@ -217,4 +234,7 @@ def parse_0x1859(log_time: int, data: bytes) -> Diag0x1859 | None:
         trailer_zero_bytes=trailer_zero_bytes,
         xtra_host='.'.join(parts) if parts else '',
         payload_size=len(data),
+        flag_2=data[2],
+        packet=bytes(data[4:_FIXED_LEN]),
+        is_dns_query=is_dns_query,
     )

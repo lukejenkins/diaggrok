@@ -99,6 +99,28 @@ week / ms. N = byte[46], attested {0, 4..10, 13, 14}.
   0x1CC6's on 23,492 / 23,492 SV rows and match ``AT!GPSSATINFO?`` within
   its whole-degree rounding (see ``diag_0x1cc6.py``).
 
+v0x02 layout and grounding
+-----------------------------------------
+Inseego FX4200 (SDX72, HLA-2.27.1) only: byte 0 = 2 on the same meas118
+layout as v0x01. 29 captures, 5,364 records, every one ``47 + 118 * N``,
+attested N in {0, 1, 5, 6, 8..14, 19} (accepted 0..19). byte[1] is 3 or 4
+(receiver state, as on v0x01).
+
+* **F3, header** (0x79 plaintext, HLA-2.27.1, skycheck + XTRA captures):
+  FC u32@16 == ``L1Gps_MBlk`` FC (``mc_gnssmeasreport.c:7113``) on
+  1,982 / 1,982; u16@20 / u32@22 == ``BDSClockEst: … Wk, Ms``
+  (``mc_msg.c:1859``) on 1,799 / 1,799 (BDS week 1089, BDS ms = GPS ms -
+  14,000); CB f32@26 / TMs f32@30 == ``ClkBiasMs`` / ``TuncMs`` with median
+  |d| 2.9e-7 ms (TMs is ms, as on v0x01). The ClockEst ``FCount`` is the
+  header FC minus the ``FSrc … Coff`` offset (per GNSS session).
+* **Slots.** The FX4200 holds BeiDou mostly as direction-only SVs
+  (observation_state 1, C/N0 0; 652 / 52,061 slots signalled, 16-29 dB-Hz,
+  SV time 75-84 ms below the header). No F3 print carries a per-SV BDS
+  quantity on this build, so the slot fields are named BY TRANSFER from
+  v0x01. ``BDS_SV_MSEC 41`` (``mc_peak.c:2979``) names sv_id 241 of the
+  adjacent record 4 / 4, and the co-emitted 0x1CC6 v0x02 B1C slots equal
+  these on az / el / SV ms 11 / 11.
+
 What the older parser called the ``0x0301`` (47 B) and ``0x0401`` (755 B)
 families are v0x01 at N = 0 and N = 6, with byte[1] a receiver state
 (3 / 4) rather than a version. ``0x5437904d`` at @30 is the no-time TMs
@@ -151,16 +173,26 @@ _BDS_SV_SZ = 70
 # interior. Widen only against a real record.
 _V00_SLOT_COUNTS = frozenset(range(0, 24))
 _V00_PAYLOAD_SIZES = [_BDS_HDR_SZ + _BDS_SV_SZ * n for n in sorted(_V00_SLOT_COUNTS)]
-# Corpus-attested v0x01 slot counts are 0, 4..10, 13 and 14.
-_V01_SLOT_COUNTS = frozenset(range(0, 15))
+# Corpus-attested v0x01 slot counts are 0, 4..10, 13, 14 and 26; accept the
+# interior. N = 26 (3115 B) was a size_gate_drop finding: two consecutive 1 Hz epochs
+# (FC 213320 / 214320) in the EM9291 SWIX65C_02.17.08.00 edge_cases_cell_2026-11-25
+# 05_full_reboot post-reset window, 26 direction-only SVs (observation_state 0/1,
+# C/N0 0) right after the engine restart. Exactly 47 + 118 x 26, every slot in
+# range, and header [20:30] equal to the co-emitted 0x1CC6 at the same FC.
+_V01_SLOT_COUNTS = frozenset(range(0, 27))
 _V01_PAYLOAD_SIZES = trio_payload_sizes(_V01_SLOT_COUNTS)
-# 30 + 70a is even and 47 + 118b is odd, so the two sets never overlap.
-_PAYLOAD_SIZES = sorted(_V00_PAYLOAD_SIZES + _V01_PAYLOAD_SIZES)
+# v0x02 (Inseego FX4200, SDX72): the same meas118 layout. Attested N across
+# 29 captures / 5,364 records: 0, 1, 5, 6, 8..14, 19; accept the interior.
+_V02_SLOT_COUNTS = frozenset(range(0, 20))
+_V02_PAYLOAD_SIZES = trio_payload_sizes(_V02_SLOT_COUNTS)
+# 30 + 70a is even and 47 + 118b is odd, so the v0x00 and meas118 sets never
+# overlap. v0x01 and v0x02 share sizes; byte 0 tells them apart.
+_PAYLOAD_SIZES = sorted(set(_V00_PAYLOAD_SIZES + _V01_PAYLOAD_SIZES + _V02_PAYLOAD_SIZES))
 
 # Layer-1 version gate: the closed byte-0 enum, kept in step with the
 # field_invariants["version"] enum below. An out-of-enum byte 0 returns None
 # before any dispatch, so the equality-dispatch form is a recognised gate.
-_VERSIONS = (0, 1)
+_VERSIONS = (0, 1, 2)
 
 # Back-compat aliases for code that imported the old names.
 _BDS_N_SLOTS_MAX = max(_V00_SLOT_COUNTS)
@@ -402,7 +434,11 @@ def _parse_v00(log_time: int, data: bytes) -> Diag0x1756 | None:
 
 def _parse_v01(log_time: int, data: bytes) -> Diag0x1756B1I | None:
     # Also enforces len == 47 + 118 * byte[46] with byte[46] in the k set.
-    h = _parse_trio_header(data, _V01_SLOT_COUNTS)
+    # v0x02 (FX4200 SDX72) is the same layout with its own attested N set.
+    if data[0] == 2:
+        h = _parse_trio_header(data, _V02_SLOT_COUNTS, versions=(2,))
+    else:
+        h = _parse_trio_header(data, _V01_SLOT_COUNTS)
     if h is None:
         return None
     return Diag0x1756B1I(
@@ -436,10 +472,12 @@ def _parse_v01(log_time: int, data: bytes) -> Diag0x1756B1I | None:
         "slots, the GPS 0x1477 layout (N 0..23); header and slots F3-grounded "
         "against Bds_MeasBlk and its per-SV rows (6,972/6,972), az/el against "
         "NMEA and an LG290P. v0x01 (EM9291): the shared 47 + 118 x N report "
-        "(N 0..14); header F3-grounded against L1Gps_MBlk (405/405) and "
-        "equal to 0x1CC6 (9,246/9,246)."
+        "(N 0..26); header F3-grounded against L1Gps_MBlk (405/405) and "
+        "equal to 0x1CC6 (9,246/9,246). v0x02 (Inseego FX4200 SDX72): the "
+        "same meas118 report (N 0..19); FC == L1Gps_MBlk, Wk/Ms/CB/TMs == "
+        "BDSClockEst (1,799/1,799 on Wk/Ms)."
     ),
-    version=10,
+    version=12,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -457,13 +495,18 @@ def _parse_v01(log_time: int, data: bytes) -> Diag0x1756B1I | None:
         "L1Gps_MBlk (6905) by FC 405/405 on Wk/Ms/CB/TMs; header == 0x1CC6 "
         "9,246/9,246; slot az/el == 0x1CC6 23,492/23,492. The v7/v8 0x0401 / "
         "0x0301 families are v0x01 at N=6 / N=0. v9: timebase_roles "
-        "on the v0x00 BDT epoch (bds_week/bds_milliseconds)."
+        "on the v0x00 BDT epoch (bds_week/bds_milliseconds). v11: v0x02 "
+        "(FX4200 SDX72, 29 captures, 5,364 records, all 47+118N) decoded as "
+        "meas118; header FC == L1Gps_MBlk FC (mc_gnssmeasreport.c:7113) "
+        "1,982/1,982, Wk/Ms == BDSClockEst (mc_msg.c:1859) 1,799/1,799, "
+        "ClkBias/Tunc median |d| <= 3.9e-7 ms (TMs in ms). Slots by transfer; "
+        "BDS_SV_MSEC 41 == sv_id 241 4/4; B1I/B1C az/el/SV-ms 11/11."
     ),
     source_url="",
     fields_parsed=50,
     fields_identified=52,
     field_invariants={
-        "version": {"enum": [0, 1]},
+        "version": {"enum": [0, 1, 2]},
         "payload_size": {"enum": _PAYLOAD_SIZES},
     },
     issues=(),
@@ -481,6 +524,6 @@ def parse_0x1756(log_time: int, data: bytes) -> Diag0x1756 | Diag0x1756B1I | Non
         return None
     if data[0] == 0:
         return _parse_v00(log_time, data)
-    if data[0] == 1:
+    if data[0] in (1, 2):
         return _parse_v01(log_time, data)
     return None

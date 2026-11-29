@@ -183,6 +183,69 @@ Struct map (payload offsets, all little-endian)
   session, steps at a warm GNSS restart, resets on reboot.
 * 0x8BC u32 const_2 = 2.
 
+Fields added in parser v5, decoded on both versions
+---------------------------------------------------
+* 0x001 u16 location_flags   ``motion_fix_state`` is its low byte. v0x0a's
+  high byte is the 0x07 Layer-1 byte (0x0733 / 0x0777 / 0x07FF corpus-wide,
+  sidecar census). v0x12: 0x4F73 (populated) or 0x4600 (no position).
+* 0x03B u16 tech_mask        (CANDIDATE name) 1 on every v0x0a record (a GNSS
+  fix); 2 on every populated v0x12 record (a coarse non-GNSS position, see
+  below); 0 on the no-position reports.
+* 0x03D u32 info_flags_raw   The bytes v0x0a reads as the f32
+  ``velocity_solution_marker``. They behave as a bitmask: the v0x12 value
+  0x187FE4FB is a strict bit-subset of v0x0a's 0x39FFE5FF (it clears bits
+  2/8/23/24/29). The f32 view is kept on v0x0a for compatibility.
+* 0x041 u32 u32_0x41         Raw (v0x0a 6; v0x12 0xC04, or 4 with no position).
+* 0x0C9 u32 pos_tech_mask    (CANDIDATE) Equal to tech_mask on every record
+  (v0x0a ``const_1_0xc9``).
+
+v0x12 (Inseego FX4200 SDX72, HLA-2.27.1_App-1.079.6) — 2287 B
+-------------------------------------------------------------
+1,641 records on 9 capture sessions. Offsets 0x000..0x81D are
+the v0x0a layout, unchanged. Every tail field from ``time_since_boot_ns`` on
+sits **2 bytes later** (0x825, 0x82D/0x831, 0x835, 0x859, name 0x869,
+report_class 0x889, 0xFF marker 0x88A, 0x8A6, 0x8AE, 0x8B6, const 2 0x8BE). The
+7 zero bytes 0x81E..0x824 hold n_svs_used_in_fix (u32 at 0x81E, by analogy;
+0 on every record), so the 2 inserted bytes are somewhere in that run.
+New in v6: u8 0x892, raw ``u8_0x892``. It is 1 on the 1,636 populated
+records and 2 on the 5 no-position reports (corpus census, 1,641 / 1,641).
+v5 read it as part of a zero run. Also new: u8 0x88B, raw ``u8_after_ff``
+(0x0E on every record), and a 45 B
+extension at 0x8C2..0x8EE (raw ``v12_extension``; only 0x8EA is ever non-zero,
+=0x0E on 90 records). The client name is ``location_client_api_testapp<NNNN>``
+and fills the whole char[32] (31 chars + NUL), so there is no residue window.
+
+No GNSS fix exists in this corpus. Every populated record is one **static
+coarse position**: lat/lon f64 with the 3 low mantissa bytes zero, the same
+value on all 1,636 populated records, ellipsoid altitude 0, MSL altitude 17.0 m,
+horizontal_unc ~605 km, a circular ~399 km ellipse (semi-major == semi-minor
+== N == E), vertical_unc 6000 m, reliability 3, tech_mask 2, empty
+SV tables, n_sv 0, time_unc 3.15e12 (unconverged). 5 reports carry no position
+(location_flags 0x4600, reliability 0). The v0x0a identities still hold:
+``utc_timestamp_ms == GPS-epoch + week*604800000 + tow - 18000`` on 1,636/1,636,
+and ``speed_unc == hypot(vel_unc_n, vel_unc_e)``. Reports are 1 Hz.
+
+Ground truth (v0x12):
+
+* **F3 1:1 (record boundary).** ``LocationClientApiDiag.cpp:1571`` ``onReceive
+  Rcvd msg id: 13 E_LOCAPI_LOCATION_INFO_MSG_ID, sockname: locapiservice``.
+  The count equals the record count on 9/9 sessions (1,641 = 1,641). An
+  order-preserving zip pairs every print with a record a median 0 DIAG ticks
+  away (max 16). ``payload size: 6896`` is the IPC struct size, constant, so
+  it is not a join key.
+* **APPS text dump (value join).** On 232 0x1C90 v0x07 records the stale tail
+  holds the client's text dump of a location report. Joined on
+  ``systemMsec == gps_tow_ms``, 232/232 agree exactly: ``systemWeek`` ==
+  gps_week; ``systemClkTimeUncMs`` == time_unc; ``leapSeconds`` ==
+  gps_utc_leap_s; ``elapsedRealTimeNs`` == report_monotonic_ns (0x8A6, which
+  confirms the +2 shift); ``elapsedRealTimeUncNs`` == clock_unc_ns (0x8AE); and
+  ``conformityIndex`` == the f32 at 0x835 (named ``time_week_confidence`` here
+  from v0x0a; that field is probably the conformity index, CANDIDATE). The
+  dump's ``leapSecondsUnc`` (0) is not 0x88B (0x0E).
+* ``0x60`` events: GNSS session lifecycle only, no position field. The
+  black-box oracle (qcsuper / SCAT) ran on ``04_sim_power_cycle`` and printed
+  nothing for this code.
+
 Log name: LOG_GNSS_CLIENT_API_LOCATION_REPORT
 """
 from __future__ import annotations
@@ -199,6 +262,19 @@ GNSS_LOC_REPORT_1C8F_SIZE = 2240
 QMI_ATFWD_1C8F_SIZE = 2240  # legacy alias (kept for back-compat with v1 callers)
 _VERSION_BYTE = 0x0A
 _SPEC_BYTE = 0x07
+
+# v0x12 (Inseego FX4200 SDX72): 2287 B. Offsets 0x000..0x81D are the
+# v0x0a layout unchanged; every tail field from time_since_boot_ns on sits
+# TAIL_SHIFT_V12 bytes later, and 0x8C2..0x8EE is new (45 B, raw).
+V12_VERSION_BYTE = 0x12
+V12_SIZE = 2287
+TAIL_SHIFT_V12 = 2
+_V12_EXTENSION_OFFSET = 0x8C2
+# v0x12 u8 @0x892, live inside the run v5 read as zero padding (found by the
+# diagspec per-version byte audit). Raw: no oracle names it yet.
+_V12_U8_0X892_OFFSET = 0x892
+# version byte -> (payload size, tail shift)
+_LAYOUTS = {_VERSION_BYTE: (GNSS_LOC_REPORT_1C8F_SIZE, 0), V12_VERSION_BYTE: (V12_SIZE, TAIL_SHIFT_V12)}
 
 # SV/signal used-in-fix table (0x139): 176 slots × 10 bytes, packed.
 _SV_TABLE_OFFSET = 0x139
@@ -271,7 +347,7 @@ class Diag0x1C8F:
 
     log_time: int
     version: int
-    motion_fix_state: int
+    motion_fix_state: int | None   # v0x0a only (low byte of location_flags)
     utc_timestamp_ms: int
     latitude_deg: float
     longitude_deg: float
@@ -282,7 +358,7 @@ class Diag0x1C8F:
     vertical_unc_m: float
     speed_unc_mps: float
     heading_unc_deg: float
-    velocity_solution_marker: float
+    velocity_solution_marker: float | None   # v0x0a only; see info_flags_raw
     altitude_msl_m: float
     pdop: float
     hdop: float
@@ -326,6 +402,16 @@ class Diag0x1C8F:
     clock_unc_ns: int
     engine_start_monotonic_ns: int
     payload_size: int
+    # --- added for v0x12; populated on both versions ---
+    location_flags: int = 0         # u16 @0x01 (v0x0a: 0x0733/0x0777/0x07FF)
+    tech_mask: int = 0              # u16 @0x3B: 1 on GNSS fixes, 2 on the FX4200 cell position (CANDIDATE)
+    info_flags_raw: int = 0         # u32 @0x3D, raw bitmask (v0x12 value is a bit-subset of v0x0a's)
+    u32_0x41: int = 0               # u32 @0x41, raw (v0x0a 6, v0x12 0xC04 / 4)
+    pos_tech_mask: int = 0          # u32 @0xC9: tracks tech_mask (1 vs 2) (CANDIDATE)
+    u8_after_ff: int = 0            # u8 right after the 0xFF marker (v0x0a 0, v0x12 0x0E)
+    v12_extension: bytes = b""      # v0x12 0x8C2..0x8EE (45 B, raw; only byte 0x8EA ever non-zero)
+    # --- added in v6: a live v0x12 byte v5 dropped inside a zero run ---
+    u8_0x892: int | None = None     # v0x12 u8 @0x892, raw (None on v0x0a)
 
     # --- derived helpers -------------------------------------------------
     def used_prns(self) -> dict[str, list[int]]:
@@ -402,21 +488,33 @@ class Diag0x1C8F:
             "clock_unc_ns": self.clock_unc_ns,
             "engine_start_monotonic_ns": self.engine_start_monotonic_ns,
             "payload_size": self.payload_size,
+            "location_flags": self.location_flags,
+            "tech_mask": self.tech_mask,
+            "info_flags_raw": self.info_flags_raw,
+            "u32_0x41": self.u32_0x41,
+            "pos_tech_mask": self.pos_tech_mask,
+            "u8_after_ff": self.u8_after_ff,
+            "v12_extension": self.v12_extension.hex(),
+            "u8_0x892": self.u8_0x892,
         }
 
 
-def _read_name(data: bytes) -> tuple[str, int]:
-    """Return (client name, small instance id) from the char[32] at 0x867."""
-    raw = data[_NAME_OFFSET : _NAME_OFFSET + _NAME_LEN]
+_NAME_INSTANCE = re.compile(r"(\d+)$")
+
+
+def _read_name(data: bytes, offset: int = _NAME_OFFSET,
+               length: int = _NAME_LEN) -> tuple[str, int]:
+    """Return (client name, small instance id) from the client-name buffer.
+
+    v0x0a: ``atfwd_daemon<NNN>`` in the first 16 B of a char[32] at 0x867.
+    v0x12: ``location_client_api_testapp<NNNN>`` fills the whole char[32] at
+    0x869 (31 chars + NUL). The instance id is the trailing decimal run.
+    """
+    raw = data[offset : offset + length]
     null = raw.find(b"\x00")
-    name = raw[: null if null != -1 else _NAME_LEN].decode("ascii", errors="replace")
-    instance = -1
-    if name.startswith(_NAME_PREFIX):
-        suffix = name[len(_NAME_PREFIX) :]
-        try:
-            instance = int(suffix)
-        except ValueError:
-            instance = -1
+    name = raw[: null if null != -1 else length].decode("ascii", errors="replace")
+    m = _NAME_INSTANCE.search(name)
+    instance = int(m.group(1)) if m and len(name) > len(m.group(1)) else -1
     return name, instance
 
 
@@ -436,7 +534,8 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
 # in the GNSS comparison captures. Field statuses are `partial` where a
 # corpus AT/anchor cross-check already holds, `hypothesis` otherwise; only a
 # fresh hardware run may promote these to `verified`. Keyed to the RM520N-GL
-# (the only modem in the corpus that emits 0x1C8F).
+# (the only modem that emits v0x0a; the Inseego FX4200 emits v0x12 and has no
+# GNSS fix in the corpus, so it has no recipe yet).
 
 @register(
     0x1C8F, domain="gnss",
@@ -449,10 +548,14 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
         "NEU velocity, three per-constellation used-SV u64 bitmasks (GPS/"
         "GLONASS/Galileo), a 176-slot SV/signal used-in-fix table, GPS "
         "week/TOW, boot/QTimer/session clocks, and the registered LOC-client "
-        "name `atfwd_daemon<NNN>`. Quectel RM520N-GL SDX62 only in observed "
-        "corpus (two firmware builds, byte-identical layout)."
+        "name. v0x0a (2240 B): Quectel RM520N-GL SDX62, two firmware builds, "
+        "client `atfwd_daemon<NNN>`. v0x12 (2287 B): Inseego FX4200 SDX72 — "
+        "v0x0a offsets through 0x81D, tail +2 B, 45 B raw extension; client "
+        "`location_client_api_testapp<NNNN>`."
     ),
-    version=4,
+    version=6,
+    # v5: v0x12 (FX4200 SDX72, 2287 B) — v0x0a layout + 2 B tail shift; location_flags u16, tech_mask, info_flags_raw (the v0x0a "f32 marker" is a u32 bitmask), pos_tech_mask, raw extension. F3 1:1 vs LocationClientApiDiag.cpp:1571 msg id 13.
+    # v4: FULL DECODE — every byte named; 3 u64 SV masks (was 5 u32+bool); u64 UTC-ms timestamp (was record_token+counter); motion_fix_state (was session_id); NMEA "fragments" reclassified as uninitialised name-buffer residue.
     author="Claude Code",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -474,16 +577,27 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
         "v0x0a: 671 records on 5 RM520N-GL captures join gm_core.c 'Got "
         "position update ... FixTime' on gps_tow_ms == FixTime; lat/lon agree "
         "<= 2.9e-5 deg, ellipsoid alt <= 6.1e-5 m; 3 captures lag the engine "
-        "(no same-TOW print)."
+        "(no same-TOW print). v0x12 (FX4200 SDX72, 1,641 records / 9 "
+        "sessions): every record matches one LocationClientApiDiag.cpp:1571 "
+        "'onReceive Rcvd msg id: 13 E_LOCAPI_LOCATION_INFO_MSG_ID' receive "
+        "(count exact 9/9, order-preserving zip within <=16 DIAG ticks, median "
+        "0); utc_timestamp_ms identity 1,636/1,636; speed_unc == hypot(vel_unc_n,"
+        " vel_unc_e) holds; no GNSS fix in the corpus — every populated record "
+        "is one static coarse cell-derived position (tech_mask 2, ~605 km "
+        "horizontal_unc, circular ellipse)."
     ),
     issues=(),
-    fields_identified=60,
-    fields_parsed=60,
+    fields_identified=68,
+    fields_parsed=68,
     field_invariants={
-        "version": {"enum": [_VERSION_BYTE]},
+        "version": {"enum": [_VERSION_BYTE, V12_VERSION_BYTE]},
+        "location_flags": {"enum": [0x0733, 0x0777, 0x07FF, 0x4600, 0x4F73]},
+        "tech_mask": {"enum": [0, 1, 2]},
         "motion_fix_state": {"enum": [0x33, 0x77, 0xFF]},
-        "horizontal_reliability": {"enum": [2, 3, 4]},
-        "vertical_reliability": {"enum": [2, 3, 4]},
+        # 0 = not set: only on the 5 v0x12 reports with no position
+        # (location_flags 0x4600, lat/lon bit clear, every field zero).
+        "horizontal_reliability": {"enum": [0, 2, 3, 4]},
+        "vertical_reliability": {"enum": [0, 2, 3, 4]},
         "report_class_flag": {"enum": [0, 1]},
         "loc_client_name": {"required_populated": True},
     },
@@ -494,17 +608,22 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
     ascii_kinds=("label", "nmea"),
 )
 def parse_0x1c8f(log_time: int, data: bytes) -> Diag0x1C8F | None:
-    if len(data) != GNSS_LOC_REPORT_1C8F_SIZE:
+    # Layer-1 gate: the version byte selects the (size, tail shift) layout.
+    if not data or data[0] not in _LAYOUTS:
         return None
-    # Layer-1 gate: version @0x00 and the spec byte @0x02 (both corpus-
-    # invariant, and together reject foreign 2240-byte payloads).
-    if data[0] != _VERSION_BYTE:
+    size, t = _LAYOUTS[data[0]]
+    if len(data) != size:
         return None
-    if data[2] != _SPEC_BYTE:
+    is_v0a = data[0] == _VERSION_BYTE
+    # v0x0a: the high byte of location_flags is corpus-invariant 0x07, and
+    # with the version byte it rejects foreign 2240-byte payloads. v0x12's
+    # high byte varies (0x4F / 0x46), so its gate is version + exact size.
+    if is_v0a and data[2] != _SPEC_BYTE:
         return None
 
     # --- record + time header ---
-    motion_fix_state = data[1]
+    (location_flags,) = unpack_from("<H", data, 0x01)
+    motion_fix_state = data[1] if is_v0a else None
     utc_timestamp_ms = int.from_bytes(data[3:11], "little")
 
     (latitude_deg, longitude_deg, altitude_ellipsoid_m) = unpack_from("<3d", data, 0x0B)
@@ -512,7 +631,11 @@ def parse_0x1c8f(log_time: int, data: bytes) -> Diag0x1C8F | None:
     (speed_2d_mps, heading_deg, horizontal_unc_m, vertical_unc_m,
      speed_unc_mps, heading_unc_deg) = unpack_from("<6f", data, 0x23)
 
-    velocity_solution_marker = unpack_from("<f", data, 0x3D)[0]
+    (tech_mask,) = unpack_from("<H", data, 0x3B)
+    (info_flags_raw,) = unpack_from("<I", data, 0x3D)
+    (u32_0x41,) = unpack_from("<I", data, 0x41)
+    velocity_solution_marker = unpack_from("<f", data, 0x3D)[0] if is_v0a else None
+    (pos_tech_mask,) = unpack_from("<I", data, 0xC9)
     altitude_msl_m = unpack_from("<f", data, 0x45)[0]
     (pdop, hdop, vdop, gdop, tdop) = unpack_from("<5f", data, 0x49)
     magnetic_deviation_deg = unpack_from("<f", data, 0x5D)[0]
@@ -544,19 +667,30 @@ def parse_0x1c8f(log_time: int, data: bytes) -> Diag0x1C8F | None:
     # --- time / clock status block ---
     gps_utc_leap_s = data[0x819]
     (n_svs_used_in_fix,) = unpack_from("<I", data, 0x81E)
-    (time_since_boot_ns,) = unpack_from("<Q", data, 0x823)
-    time_week_confidence = unpack_from("<f", data, 0x833)[0]
-    (qtimer_ticks_19p2mhz,) = unpack_from("<Q", data, 0x857)
+    # From here on every field sits ``t`` bytes later on v0x12.
+    (time_since_boot_ns,) = unpack_from("<Q", data, 0x823 + t)
+    time_week_confidence = unpack_from("<f", data, 0x833 + t)[0]
+    (qtimer_ticks_19p2mhz,) = unpack_from("<Q", data, 0x857 + t)
 
     # --- LOC client name + report tail ---
-    loc_client_name, loc_client_instance = _read_name(data)
-    name_buffer_residue = bytes(data[_RESIDUE_OFFSET : _RESIDUE_OFFSET + _RESIDUE_LEN])
-    nmea_fragments = _extract_nmea_fragments(name_buffer_residue)
+    if is_v0a:
+        loc_client_name, loc_client_instance = _read_name(data)
+        name_buffer_residue = bytes(data[_RESIDUE_OFFSET : _RESIDUE_OFFSET + _RESIDUE_LEN])
+        nmea_fragments = _extract_nmea_fragments(name_buffer_residue)
+    else:
+        # v0x12: the name fills the whole char[32]; there is no residue window.
+        loc_client_name, loc_client_instance = _read_name(
+            data, _NAME_OFFSET + t, _NAME_LEN + _RESIDUE_LEN)
+        name_buffer_residue = b""
+        nmea_fragments = []
 
-    report_class_flag = data[0x887]
-    (report_monotonic_ns,) = unpack_from("<Q", data, 0x8A4)
-    (clock_unc_ns,) = unpack_from("<Q", data, 0x8AC)
-    (engine_start_monotonic_ns,) = unpack_from("<Q", data, 0x8B4)
+    report_class_flag = data[0x887 + t]
+    u8_after_ff = data[0x889 + t]
+    (report_monotonic_ns,) = unpack_from("<Q", data, 0x8A4 + t)
+    (clock_unc_ns,) = unpack_from("<Q", data, 0x8AC + t)
+    (engine_start_monotonic_ns,) = unpack_from("<Q", data, 0x8B4 + t)
+    v12_extension = b"" if is_v0a else bytes(data[_V12_EXTENSION_OFFSET:])
+    u8_0x892 = None if is_v0a else data[_V12_U8_0X892_OFFSET]
 
     return Diag0x1C8F(
         log_time=log_time,
@@ -616,4 +750,12 @@ def parse_0x1c8f(log_time: int, data: bytes) -> Diag0x1C8F | None:
         clock_unc_ns=clock_unc_ns,
         engine_start_monotonic_ns=engine_start_monotonic_ns,
         payload_size=len(data),
+        location_flags=location_flags,
+        tech_mask=tech_mask,
+        info_flags_raw=info_flags_raw,
+        u32_0x41=u32_0x41,
+        pos_tech_mask=pos_tech_mask,
+        u8_after_ff=u8_after_ff,
+        v12_extension=v12_extension,
+        u8_0x892=u8_0x892,
     )

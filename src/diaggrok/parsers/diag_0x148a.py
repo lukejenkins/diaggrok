@@ -17,6 +17,7 @@ family layout:
     ────  ────  ─────────────────────────────────────────────────────────  ───────────────────
     182B  0x02  MDM9600 (Sierra MC7700) — GPS (+GLONASS, 151 recs)          AT!GPSSATINFO elev
     258B  0x07  MDM9607 (Quectel EG25-G)                                    F3 plaintext
+    288B  0x04  MDM9x35 (Netgear AirCard 791L, NTG9X35C_02.08.59.00)       F3 plaintext + legacy-QSR 0x92
     288B  0x05  MDM9230 (Sierra EM7455/MC7455)                              F3 legacy-QSR 0x92
     329B  0x68  MDM9150 (WNC 81UMV91M21 — incl. the same modem inside the    F3 plaintext, 2 devices
                 Kapsch RIS-9260), MDM9250 (Ficosa Carcom-G1),
@@ -26,6 +27,7 @@ family layout:
     388B  0x7a  SDX65 (Inseego M3100)                                       in-capture 0x1477
     397B  0x7b  SDX72 (Foxconn T99W640)                                     F3 plaintext
     379B  0x78  SDX24 (Quectel EM160R, 2 firmware builds)                   F3 plaintext, 4 captures
+    382B  0x7c  SDX72 (Inseego FX4200, MPSS.DE.7.0, HLA-2.27.1)              0x1477 + F3 t_L5/t_L1Sec
 
 === MASK WORD ORDER =======================================================
 The firmware prints each mask as ``0x%08x 0x%08x`` = (HIGH word, LOW word) —
@@ -119,6 +121,70 @@ Two odd-size v0x78 records stay rejected: the 341B one is a splice artifact
 glued onto a truncated record), and the 365B one comes from one of the same
 firmware builds.
 
+v0x7c (382B, SDX72 Inseego FX4200 / RM4210, MPSS.DE.7.0) — a second SDX72
+layout, distinct from the T99W640's v0x7b. Grounded on two FX4200
+sessions (gnss_xtra 17,720 records / 4,430 cycles, gnss_skycheck 3,272 / 818):
+    - same family mask block: +5 constellation is an exact 4-way split, and
+      +8 AssignNever / +32 KnownVisible partition the GPS PRNs.
+    - +56 t_Dedicated == the co-temporal 0x1477 tracked GPS set on 4,380/4,386
+      (xtra) + 817/817 (skycheck) GPS records, over 4 distinct sets (none, PRN 8,
+      PRN 9, PRN 8+30). The 6 misses are first-track cycles, where Dedicated
+      leads 0x1477 by one record, plus one PRN-30 drop. The FX4200 F3 prints
+      ``%u Band5 StrategyList - t_L5`` and ``GPS L1 Sec StrategyList - t_L1Sec``,
+      and both equal +56 except in ~10-cycle runs at each acquisition, where
+      +56 already holds the SV and t_L5/t_L1Sec are still 0: the L1 dedicated
+      track comes first and the L5 / L1-secondary selection follows. So +56
+      keeps the family name, not t_L5.
+    - the task sub-struct sits 16 bytes lower than v0x68's (base +116):
+      +116 Allocated, +121 task Dedicated (== popcount(+56), 20,992/20,992)
+      with its +122 twin, +215 Search (== +116 - +121, 20,992/20,992, 7
+      distinct values), and acq-run +144 AcqCount == +147 TSwCount (100%) and
+      +145 DedicatedCount (== popcount(+56), 100%). +117 (u32, Requested
+      geometry on v0x05/v0x07) and the run-list slots stay raw: here the
+      tracked SV is NOT inside +180, so the v0x68 run-list names do not
+      carry over.
+    - the F3 ``GNSS_ME Tasks:100 Alloc: 95`` total does not reproduce from the
+      per-constellation +116 values (sum 87; 92 with SBAS 2 + LUCKY 3), so it
+      is not used.
+    The bench sky held one or two tracked SVs (an L5-only multiband NV
+    setting), so the F3 mask sites printed 2 values each. The 0x1477 join and
+    the cross-byte identities carry the grounding.
+    Corpus walk (probes.diag_148a_family, all 34 FX4200 captures, 72,583
+    v0x7c records): parse 100%, 0 invariant violations; 100% on Search ==
+    Allocated - Dedicated, the Dedicated twin, DedicatedCount == popcount,
+    Dedicated ⊆ KnownVisible, AssignNever / KnownNotVisible disjoint from
+    KnownVisible, and the GPS 4-way cover. Above5 ⊆ KnownVisible holds on
+    only 92.5%: every exception is a GLONASS record whose extra Above5 slot
+    sits in AssignNever ∩ KnownNotVisible (588/588 in the two F3 sessions),
+    so on this firmware +96 is horizon geometry that does not drop an
+    excluded slot. The subset is not asserted.
+
+v0x04 (288B, MDM9x35 Netgear AirCard 791L, NTG9X35C_02.08.59.00) — F3-grounded.
+Same size as v0x05, and the same geometry, measured on v0x04's own records (not
+transferred). Two sessions with F3 (diag_capture 756 cycles, seg2b 187 cycles,
+GPS+GLO only: 2 records per cycle). Each ``Strategylist - GNSS : X`` (plaintext,
+site 5435) is followed by 11 legacy-QSR mask prints (sites 5437..5457, (hi, lo)
+words), the acq-run print 5460, the select line 7031 and the SrchStrategySelect
+prints 1082/1084; both records follow the GLO burst. Ordinal pairing (k-th X
+burst with the k-th record of constellation X; counts equal on both sessions):
+    +8 AssignNever        site 5437 order-proof: GPS 0xffffffe0_00000000 and GLO
+                          0xffffffff_ffffc000 at +8 on 943/943 each
+    +48 / +88             sites 5447 / 5451 (Unknown | ShallowUnknown coincide)
+    +208 / +216           sites 1082 / 1084 ShouldRunList / RunningList (v0x05 slots)
+    +195 / +198 / +199    site 5460 AcqCount / TSwCount / SvAssignable (37 GPS, 14 GLO)
+    +164 Allocated, +165 u32 Requested, +169 Dedicated (+170 twin), +187 Search:
+        the per-cycle task-allocation prints (3626/3649 [alloc, ded, search],
+        2733/2737 [requested, alloc, search]) hit these slots on 943/943 per
+        constellation at lag 0 and fall to 91–97% at lag ±1, because Requested
+        (8560/9584 GPS) and Search vary.
+    +182 / +183 u32       a second (Allocated, Requested) snapshot that equals the
+                          earlier site-1232 print on 943/943 (it differs from
+                          +164/+165 on ~3% of cycles); left raw.
+The session had no fix (BLIND_SEARCH, 0 tracked SVs), so the mask slots other
+than +8/+48/+88 were zero on every burst: the family offsets are consistent
+with the F3 but not proven by it. +266 (≈ Allocated, drifts independently)
+stays raw.
+
 Size-invariance ≠ format-invariance: each version's size is fixed across the
 current corpus, but a future firmware may ship a new layout in the same length
 under a new version byte — ``field_invariants`` pins the version enum.
@@ -138,6 +204,7 @@ LOG_GNSS_SEARCH_STRATEGY = 0x148A
 # version -> fixed payload size (every record of that version in the corpus).
 _PROFILES: dict[int, int] = {
     0x02: 182,   # MDM9600 (MC7700)
+    0x04: 288,   # MDM9x35 (Netgear AC791L), F3-grounded (v0x05 geometry)
     0x05: 288,   # MDM9230 (EM7455/MC7455)
     0x07: 258,   # MDM9607 (EG25-G)
     0x68: 329,   # MDM9150 / MDM9250 / MDM9650
@@ -146,6 +213,7 @@ _PROFILES: dict[int, int] = {
     0x7a: 388,   # SDX65 (M3100)
     0x7b: 397,   # SDX72 (T99W640)
     0x78: 379,   # SDX24 (EM160R), F3-grounded
+    0x7c: 382,   # SDX72 (Inseego FX4200, MPSS.DE.7.0), 0x1477 + F3-grounded
 }
 _VERSIONS = tuple(sorted(_PROFILES))
 
@@ -172,6 +240,7 @@ _VERSION_MASKS: dict[int, dict[int, str]] = {
 }
 # SrchStrategySelect (ShouldRunList, RunningList) u64 slots.
 _RUN_LISTS: dict[int, tuple[int, int]] = {
+    0x04: (208, 216),
     0x05: (208, 216),
     0x68: (172, 180),
     0x6a: (172, 180),
@@ -189,6 +258,10 @@ _COUNTERS: dict[int, dict[str, tuple[int, str]]] = {
     0x05: {"task_allocated": (164, "B"), "task_requested": (165, "<I"),
            "task_dedicated": (169, "B"), "task_search": (187, "B"),
            **{n: (195 + i, "B") for i, n in enumerate(_ACQ_RUN)}},
+    # MDM9x35 AC791L: v0x05's sub-struct, re-measured on v0x04's own F3.
+    0x04: {"task_allocated": (164, "B"), "task_requested": (165, "<I"),
+           "task_dedicated": (169, "B"), "task_search": (187, "B"),
+           **{n: (195 + i, "B") for i, n in enumerate(_ACQ_RUN)}},
     0x07: {"task_allocated": (132, "B"), "task_requested": (133, "<I"), "task_search": (234, "B")},
     0x68: {"task_allocated": (132, "B"), "task_dedicated": (137, "B"),
            "shallow_unknown_allocated": (150, "B"), "task_search": (230, "B"),
@@ -204,6 +277,10 @@ _COUNTERS: dict[int, dict[str, tuple[int, str]]] = {
            "shallow_unknown_allocated": (150, "B"), "task_search": (230, "B"),
            "acq_count": (159, "B"), "dedicated_count": (160, "B"),
            "tsw_count": (162, "B"), "sv_assignable": (163, "B")},
+    # SDX72 FX4200: v0x68's sub-struct 16 B lower (base 116); acq run at +144.
+    0x7c: {"task_allocated": (116, "B"), "task_dedicated": (121, "B"),
+           "task_search": (215, "B"), "acq_count": (144, "B"),
+           "dedicated_count": (145, "B"), "tsw_count": (147, "B")},
 }
 
 
@@ -265,17 +342,17 @@ class Diag0x148A:
     name="0x148A",
     description=(
         "GNSS search-strategy task-allocation (0x148A) — one record per "
-        "constellation (+5); 9-version family (0x02/05/07/68/6a/78/79/7a/7b) sharing a "
+        "constellation (+5); 11-version family (0x02/04/05/07/68/6a/78/79/7a/7b/7c) sharing a "
         "u64 SV-category mask block at +8..+96 (AssignNever/NoExist/KnownNotVisible/"
         "KnownVisible/Unhealthy/Dedicated/Above5Degrees named) + per-version task "
         "counters and SrchStrategySelect run lists; F3/AT/0x1477-grounded"
     ),
-    version=5,
+    version=7,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Clean-room RE. One per-constellation family layout across 9 "
+        "Clean-room RE. One per-constellation family layout across 11 "
         "versions (MDM9600 through SDX72): a u64 SV-category mask block at "
         "+8..+96 (F3 prints masks hi,lo; the record stores LE u64) plus "
         "per-version task counters and run lists. Grounded on each version's "
@@ -286,7 +363,13 @@ class Diag0x148A:
         "builds, whose F3 separates +48 Unknown / +88 ShallowUnknown and +64 "
         "Deep / +80 ShallowKnown, named per version in extra_masks). v0x02 "
         "(MC7700) is grounded by an AT!GPSSATINFO elevation witness and v0x7a "
-        "(M3100) by in-capture 0x1477 tracked-SV sets. Structural invariants "
+        "(M3100) by in-capture 0x1477 tracked-SV sets. v0x7c (SDX72 FX4200) "
+        "is grounded by the 0x1477 tracked set (+56 Dedicated, 5,197/5,203 "
+        "GPS records, 2 sessions), F3 t_L5/t_L1Sec, and 100% cross-byte "
+        "identities of a task sub-struct 16 B below v0x68's. v0x04 (MDM9x35 "
+        "AC791L) is grounded on its own plaintext + legacy-QSR F3 (2 sessions, "
+        "943 cycles): +8 AssignNever order-proof, and the v0x05 task "
+        "sub-struct (+164/+165/+169/+187, acq run +195) lag-exact. Structural invariants "
         "hold on all 1,053,850 records of a 676-capture corpus walk. Raw "
         "slots: +48/+64/+72/+80/+88 outside v0x78, and v0x7b run lists."
     ),

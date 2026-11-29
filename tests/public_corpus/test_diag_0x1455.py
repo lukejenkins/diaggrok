@@ -23,7 +23,7 @@ def _synthetic_1455() -> bytes:
 
       [0]    u8    version   = 0x00 (parser rejects any other value)
       [1:5]  u32LE sequence  = 12345 (fabricated monotonic epoch counter)
-      [5]    u8    flags     = 0x02 (corpus-wide constant)
+      [5]    u8    flags     = 0x02 (fleet constant; 0x09 MC7700, 0x0C SIM7600NA)
       [6]    u8    reserved_6 = 0x00 (corpus-wide constant)
     """
     body = (

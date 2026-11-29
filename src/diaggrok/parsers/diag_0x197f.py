@@ -92,6 +92,44 @@ assessed separately. All F3-bearing captures (``0x79`` / ``0x99`` /
   those prints carry. Where only plaintext F3 is present, 78 % sit within
   +/-10 ms of the LTE ML1 tune manager ``FW_EXEC -> INACTIVE``. 101 records
   are followed within 1 ms by a 0x1980 4 B record carrying the same word or 0.
+* **v0x2c / v0x54 / v0xb4 / v0xc8: event grounded, the same Tx de-init
+  event.** Each key is again one per-build word, and 0x1980
+  carries the identical word on the same build:
+
+  ====  ==============  =====================================  =========
+  key   word            build                                  share
+  ====  ==============  =====================================  =========
+  2c    ``0xD801862C``  Orbic R500L5 V2.0.3.9                  94/94
+  54    ``0xD8018354``  Inseego MiFiOS2 (FX2000/M2000/M2100)   341/345
+  b4    ``0xD80186B4``  FT980m                                 56/64
+  c8    ``0xC002F4C8``  Quectel EM060K-GL                      123/128
+  ====  ==============  =====================================  =========
+
+  Every record on every F3-bearing capture was joined, against the same
+  sites at record time +/-5 s. Within +/-1 ms, ``rfcommon_xpt_deinit_tx``
+  co-fires on v0x54 343/345 (control 0.014), v0xb4 60/64 (0), v0xc8
+  125/127 (0); ``rflm_vswr_capt_deinit`` on v0x54 0.994 / v0xb4 0.938
+  (control 0). R500L5 V2.0.3.9 (v0x2c) never prints the XPT / VSWR
+  de-init sites, not even in control. There the record sits between the Tx
+  ``[PA] sleep()`` (93/94 within 1 ms, control 0.016) and the Rx
+  ASM / ELNA sleeps, with the ML1 ``FW_EXEC -> INACTIVE`` at 87/94 within
+  10 ms (control 0). EM060K-GL (v0xc8) prints ``rflte_core_xpt_deinit_tx``
+  instead (120/127, control 0). The few minority words under each key
+  (e.g. RM520N-GL ``0xBFE137B4``) are other builds' words that happen to
+  share the low byte.
+* **v0xff: event grounded, the same Tx de-init event; the value is a u16
+  sentinel, not an address.** 85 records / 21 captures,
+  all F3-bearing; 83 records / 19 captures are Inseego FX4200 (SDX72,
+  HLA-2.27.1), plus 1 M2000 and 1 R562L5. The words are
+  ``0x0000FFFF`` (80) and ``0xFFFFFFFF`` (5). Every record was joined: within
+  +/-10 ms, ``rfcommon_xpt_deinit_tx`` co-fires on 85/85 (control 0.006, all
+  21 captures); within +/-1 ms, ``rfcommon_sub6_vswr_deinit_tx`` 0.906 and
+  ``rfcommon_fbrx_mc_sub6_deinit`` 0.859 (control 0). The nearest de-init is
+  NR sub-6 (``RFM Mode 19``) in 44 of 46 dumped windows and LTE (mode 8) in 2,
+  median -0.06 ms before the record. When two Tx handles go down, the record
+  follows the last one, so it marks the whole Tx chain's teardown. No
+  window print carries 65535 / -1 (the one ``0xffff`` hit is a GNSS
+  ``cc_dp_uimage.c`` ``Blnk`` field). The value is kept raw.
 
 ## What the 4 B word is (CANDIDATE)
 
@@ -101,6 +139,13 @@ both are return addresses: each is the instruction packet right after a
 ``0xD80xxxxx`` words lie outside every loaded segment, in the demand-paged
 code region, and are not resolved. So the word is most likely the return
 address of the call site that emitted the record. It is kept raw.
+
+That reading does not hold on every build. On the Inseego FX4200 (SDX72,
+HLA-2.27.1) every 4 B word is below 0x10000 (``0x0000FFFF``, ``0x00000000``,
+``0x00002EB9``, ``0x000012B0``, ``0x0000008A``, ...): a u16 in ``[0:2]`` with
+a zero upper half, where ``0xFFFF`` looks like a "none" sentinel. So the
+field is a build-dependent value (an address on SDX55-era builds, a small
+u16 on this SDX72 build), and only the emitting event is grounded.
 """
 from __future__ import annotations
 
@@ -225,7 +270,9 @@ def _parse_capture(log_time: int, data: bytes) -> Diag0x197FCapture | None:
         "connection release / RF sleep (95% vs 0% control, 17-18 captures); the "
         "v0x02 form co-fires with PA autopin prints (inconclusive); the v0x1c "
         "form (per-build constant word, SDX55) sits on the LTE Tx-chain de-init "
-        "(119/119 qdb-resolved records within 1 ms, control 0). The 9,244 B "
+        "(119/119 qdb-resolved records within 1 ms, control 0); the v0x2c / "
+        "v0x54 / v0xb4 / v0xc8 keys are four more builds' words on the same "
+        "Tx de-init (0.94-0.99 within 1 ms, control <= 0.016). The 9,244 B "
         "form (format word 0x00000102, 15+ models) decodes its header; its "
         "two blocks stay raw since v3. Every unsupported size or format "
         "word WARNs with its reason."

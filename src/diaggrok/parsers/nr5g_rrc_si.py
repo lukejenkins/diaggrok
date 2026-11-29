@@ -11,13 +11,17 @@ Walks a BCCH-DL-SCH ``systemInformation`` message (c1=0), enumerating every
   * **sib5** → extract inter-RAT EUTRA neighbour carriers
     (``decode_sib5`` → ``NrSib5``)
   * **sib9** → extract network time (``nr5g_rrc_sib9.decode_sib9_body``)
+  * **sib3** → consumed only when EMPTY (extension bit and all three
+    presence bits clear — no intra-freq neighbour list, no black-cell list,
+    no lateNonCriticalExtension). That is the only SIB3 shape in the corpus
+    (RG650V-NA, sib_mask 0x3c: ``sib3,sib2,sib5,sib4``); any populated SIB3
+    stops the walk rather than guess at an unobserved layout.
   * anything else → stop the walk (recorded in ``walk_stopped_at``); the
     tags decoded so far stay valid.
 
-Corpus shape: 416 SI records / 78 captures /
-6 chipsets carry exactly two message layouts — ``sib2,sib4,sib5`` and
-``sib2,sib4,sib5,sib9`` — so this walker fully consumes every observed
-message. The header ``sib_mask`` cross-check: mask bit k set ⟺ SIBk
+Corpus shape: three message layouts — ``sib2,sib4,sib5``,
+``sib2,sib4,sib5,sib9`` and ``sib3(empty),sib2,sib5,sib4`` — so this walker
+fully consumes every observed message. The header ``sib_mask`` cross-check: mask bit k set ⟺ SIBk
 present holds for masks 0x34/0x234; mask 0x200 marks a subset flag on
 otherwise-identical sib2,4,5,9 messages (semantics unresolved).
 
@@ -59,6 +63,9 @@ class NrSiInfo:
     sib4: Optional[NrSib4] = None
     sib5: Optional[NrSib5] = None
     sib9: Optional[NrSib9Time] = None
+    # True when a SIB3 was walked and carried no content (the only SIB3
+    # shape decoded); None when the message has no SIB3.
+    sib3_empty: Optional[bool] = None
     # Tag name where the walk stopped early (no skip/decode support), or
     # "" when the whole list was consumed. Tags before the stop are valid.
     walk_stopped_at: str = ""
@@ -93,7 +100,17 @@ def decode_nr_si(log_time: int, msg_data: bytes) -> NrSiInfo | None:
                 break
             tag = SI_SIB_ROOT_TAGS[r.read_bits(3)]
 
-            if tag == "sib2":
+            if tag == "sib3":
+                # SIB3 ::= SEQUENCE { intraFreqNeighCellList OPTIONAL,
+                #   intraFreqBlackCellList OPTIONAL,
+                #   lateNonCriticalExtension OPTIONAL, ... }
+                # -> 1 extension bit + 3 presence bits. Only the all-clear
+                # (empty) form is decoded.
+                if r.read_bits(4) != 0:
+                    info.walk_stopped_at = tag
+                    break
+                info.sib3_empty = True
+            elif tag == "sib2":
                 info.sib2 = decode_sib2(r)
             elif tag == "sib4":
                 info.sib4 = decode_sib4(r)
@@ -106,7 +123,7 @@ def decode_nr_si(log_time: int, msg_data: bytes) -> NrSiInfo | None:
                     break
                 info.sib9 = sib9
             else:
-                # sib3 / sib6 / sib7 / sib8 — no skip implemented (none
+                # sib6 / sib7 / sib8 — no skip implemented (none
                 # observed in the corpus); stop rather than misparse.
                 info.walk_stopped_at = tag
                 break
@@ -118,7 +135,9 @@ def decode_nr_si(log_time: int, msg_data: bytes) -> NrSiInfo | None:
             if r.bit_pos > len(msg_data) * 8:
                 info.walk_stopped_at = tag
                 info.sib_tags.pop()
-                if tag == "sib2":
+                if tag == "sib3":
+                    info.sib3_empty = None
+                elif tag == "sib2":
                     info.sib2 = None
                 elif tag == "sib4":
                     info.sib4 = None

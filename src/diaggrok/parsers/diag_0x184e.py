@@ -29,6 +29,16 @@ prints (ordinal / nearest-tick pairing):
 | 0x01 | same | ``0x60 EVENT_CM_SERVICE_CONFIRMED`` (payload[1:4]) | = ``plmn_268`` **12/12** incl. a 310-260 ↔ 310-410 switch |
 | 0x01 | EG25-G MDM9x07 1871 B, cold start | ``[chris]cmif_ss_event_msim_cb_func`` + ``CM_SS_EVENT_SRV_CHANGED ind %d`` | 121/121; the 2 SRV_CHANGED prints = the 2 event-0 records |
 | 0x01 | same | ``NET_NOTE: srv:SYS_SRV_STATUS_LIMITED, domain:SYS_SRV_DOMAIN_NO_SRV, sys_mode:SYS_SYS_MODE_LTE`` | srv_status 1 / srv_domain 0 / sys_mode 9 |
+| 0x07 | Inseego FX4200 SDX72 1905 B, 6 captures / 851 records (airplane, COPS-dereg, RAT-lock, SIM-power cycles + camps) | ``dsatcmif_ex.c:1833`` cmif_ss_event_msim_cb_func | **821/821** paired records: event/asubs_id/number_of_stacks equal (shifted null 0.4–0.6) |
+| 0x07 | same | ``dsatcmif_ex.c:4217`` ``stack_id, rssi, rssi2, rscp, …, ecio`` | **754/754** event-1 records byte-equal |
+| 0x07 | same | ``dsatcmif_ex.c:1744`` ``CM change fields 0x%X 0x%X 0x%X`` | arg2 = changed_fields low 32, arg3 = changed_fields2: **61/61** event-0 records (ordinal: the print precedes its record) |
+| 0x07 | same | ``dsatcmif_ex.c:1362`` ``Processing CM SS event … Sys mode %d srv %d dom %d`` | (sys_mode, srv_status, srv_domain) **28/28** within the burst (26/28 at the strict nearest-preceding join; 2 are ATCoP queue lag): 12/2/2, 12/1/4 (CAMPED), 9/1/0, 0/0/0 |
+
+On v0x07, event 2 fires the callback (~every 10 s) but never logs a record,
+and event 22 logs a record with no callback print. ``is_operational`` drops to
+0 around ``oprt mode = 6`` (LPM) and returns to 1 after ``oprt mode = 5``
+(ONLINE). ``0x60``: co-emitted but field-silent (EVENT_PS_SYSTEM_STATUS[_EX]
+trails each CM-SS change by 5–7 ms; no CM-SS field in its payload).
 
 Black-box oracle (qcsuper/SCAT): **absent** — neither decodes 0x184E.
 
@@ -39,15 +49,23 @@ event 1 ⇒ ``signal_changed_fields`` ≠ 0 and both changed-field masks = 0
 
 ## Layout
 
-    [0]      u8   version            0x01 / 0x02 / 0x05
+    [0]      u8   version            0x01 / 0x02 / 0x05 / 0x07
     [1..5)   u32  event              cm_ss_event: 0 = CM_SS_EVENT_SRV_CHANGED,
-                                     1 = RSSI report (see EVENT_NAMES); 12, 24 seen raw
+                                     1 = RSSI report (see EVENT_NAMES); 12, 22, 24 seen raw
     [5..9)   u32  asubs_id           CM subscription id
     [9]      u8   number_of_stacks
 
     v0x01: [10 .. 10+2×750)  stack[0], stack[1]    then subs_block (361 / 373 B)
     v0x02: [10 .. 10+2×754)  stack[0], stack[1]    then subs_block (416 / 428 B)
     v0x05: [10 .. 387)       subs_block (377 B)    then stack[0] (754 B) — 1141 B exact
+    v0x07: v0x05 layout (stack[0] @387, same offsets) then a 764-B ``tail`` — 1905 B
+
+The v0x07 tail is not a second stack: offsets that would be is_operational /
+sys_mode hold pointer-shaped words, and 761 of its 764 bytes change between
+records (stack residue). It is exposed opaque. The subs_block marker ``0x0b``
+at +0x12 holds on 851/851 v0x07 records. The v0x02/0x05 CANDIDATE
+``s16_2e1`` / ``s16_2e3`` read 0 on all 851 v0x07 records, so v0x07 gives that
+reading no support.
 
 The v0x01/0x02 subs_block has no length field; the parser accepts only the
 attested sizes (v1 361/373, v2 416/428) or anything longer than them, and
@@ -71,7 +89,8 @@ Per stack (offsets relative to the stack start):
     +0x018 u8   is_operational           1 on the active stack, 0 on the idle slot
     +0x019 u32  srv_status               sys_srv_status (0 NO_SRV, 1 LIMITED, 2 SRV) — F3 183/183
     +0x01d u32  u32_01d                  raw (0/2/3 observed; not true_srv_status)
-    +0x021 u32  srv_domain               sys_srv_domain — F3 NET_NOTE (CANDIDATE on 1 value)
+    +0x021 u32  srv_domain               sys_srv_domain — F3 NET_NOTE (v0x01) and
+                                         dsatcmif_ex.c:1362 ``dom`` 28/28 (v0x07: 0/2/4)
     +0x025 u32  srv_capability           sys_srv_domain — CANDIDATE (PS_ONLY on NR5G SA)
     +0x029 u32  sys_mode                 sys_sys_mode (0 NO_SRV, 9 LTE, 12 NR5G) — F3 183/183, 0x60 24/24
     +0x02d u32  u32_02d                  raw (0xff / 0x1ff mask-shaped)
@@ -113,8 +132,12 @@ _LAYOUT = {
     0x01: (750, 2, False),
     0x02: (754, 2, False),
     0x05: (754, 1, True),
+    0x07: (754, 1, True),
 }
 V5_SUBS_BLOCK_LEN = 377
+# Subs-first versions whose record carries an opaque tail after the stack slot
+# (no length field): the attested total length. Shorter = truncated → None.
+_TAIL_TOTAL_LEN = {0x07: 1905}
 # v0x01/0x02 put the subscription block LAST and it carries no length field, so
 # the payload's end is the only delimiter. Attested trailing-block sizes per
 # version: a block that is shorter than the longest attested size and is
@@ -142,6 +165,7 @@ def _classify_variant(version: int, payload_size: int) -> str:
         (0x02, 1946): 'v2_1946',
         (0x02, 1934): 'v2_1934',
         (0x05, 1141): 'v5_1141',
+        (0x07, 1905): 'v7_1905',
     }.get((version, payload_size), 'unknown')
 
 
@@ -226,6 +250,7 @@ class Diag0x184E:
     payload_size: int
     size_variant: str
     raw: bytes
+    tail: bytes = b''        # v0x07: 764-B stack residue after stack[0] (opaque)
 
     @property
     def event_name(self) -> str | None:
@@ -242,6 +267,7 @@ class Diag0x184E:
             'number_of_stacks': self.number_of_stacks,
             'stacks': [s.to_dict() for s in self.stacks],
             'subs_block_len': len(self.subs_block),
+            'tail_len': len(self.tail),
             'payload_size': self.payload_size,
             'size_variant': self.size_variant,
         }
@@ -253,9 +279,9 @@ class Diag0x184E:
     description=(
         "LOG_CALL_MANAGER_SERVING_SYSTEM_MSIM_EVENT — CM serving-system MSIM event: "
         "event / asubs_id / stack count + per-stack changed masks, srv_status, "
-        "srv_domain, sys_mode, PLMNs, RSSI block (F3-grounded v1/v2/v5)"
+        "srv_domain, sys_mode, PLMNs, RSSI block (F3-grounded v1/v2/v5/v7)"
     ),
-    version=5,
+    version=6,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -267,9 +293,12 @@ class Diag0x184E:
         "records; v0x01 LM960 183/183 event and sys_mode+srv_status 183/183 vs cmss.c, "
         "changed_fields/changed_fields2 147/183 vs cmss.c:6927, 0x60 EVENT_CM_DS_SYSTEM_MODE "
         "24/24 and EVENT_CM_SERVICE_CONFIRMED PLMN 12/12; EG25-G 121/121 + "
-        "CM_SS_EVENT_SRV_CHANGED 2/2. Layout: 10-B header, 750-B (v1) / 754-B (v2, v5) stack "
+        "CM_SS_EVENT_SRV_CHANGED 2/2; v0x07 FX4200 SDX72 821/821 callback, 754/754 RSSI, "
+        "changed masks 61/61 vs dsatcmif_ex.c:1744, sys_mode/srv_status/srv_domain 28/28 vs "
+        "dsatcmif_ex.c:1362. Layout: 10-B header, 750-B (v1) / 754-B (v2, v5, v7) stack "
         "blocks — two slots then the subscription block on v1/v2, subscription block (377 B) "
-        "then one slot on v5; 5 size variants. The v0x01/0x02 trailing subs_block has no "
+        "then one slot on v5/v7, plus a 764-B opaque residue tail on v7 (1905 B); 6 size "
+        "variants. The v0x01/0x02 trailing subs_block has no "
         "length field; a block shorter than the longest attested size (v1 361/373, v2 "
         "416/428) that is not itself attested returns None."
     ),
@@ -277,14 +306,14 @@ class Diag0x184E:
     # Named fields: header 4 (version, event, asubs_id, number_of_stacks) + 19 per-stack
     # (changed_fields, changed_fields2, signal_changed_fields, u32_014, is_operational,
     # srv_status, u32_01d, srv_domain, srv_capability, sys_mode, u32_02d, plmn_03a,
-    # plmn_268, rssi, ecio, rssi2, rscp, s16_2e1, s16_2e3) + subs_block = 24. The
-    # raw-typed u32_014 / u32_01d / u32_02d / s16_* and the opaque subs_block are all
-    # exposed; stack bytes outside these offsets are stack residue / unmodeled and
-    # are not counted as identified fields.
-    fields_parsed=24,
-    fields_identified=24,
+    # plmn_268, rssi, ecio, rssi2, rscp, s16_2e1, s16_2e3) + subs_block + tail = 25.
+    # The raw-typed u32_014 / u32_01d / u32_02d / s16_* and the opaque subs_block /
+    # v0x07 tail are all exposed; stack bytes outside these offsets are stack
+    # residue / unmodeled and are not counted as identified fields.
+    fields_parsed=25,
+    fields_identified=25,
     field_invariants={
-        "version": {"enum": [0x01, 0x02, 0x05]},
+        "version": {"enum": [0x01, 0x02, 0x05, 0x07]},
         "number_of_stacks": {"range": (0, 2)},
     },
     issues=(),
@@ -304,8 +333,13 @@ def parse_0x184e(log_time: int, data: bytes) -> Diag0x184E | None:
     stacks_end = stacks_start + slots * stride
     if n < stacks_end:
         return None
+    tail = b''
     if subs_first:
         subs_block = bytes(data[HEADER_LEN:stacks_start])
+        if version in _TAIL_TOTAL_LEN:
+            if n < _TAIL_TOTAL_LEN[version]:
+                return None  # residue tail cut short: truncated record
+            tail = bytes(data[stacks_end:])
     else:
         subs_block = bytes(data[stacks_end:])
         known = _TRAILING_SUBS_LENS[version]
@@ -322,4 +356,5 @@ def parse_0x184e(log_time: int, data: bytes) -> Diag0x184E | None:
         payload_size=n,
         size_variant=_classify_variant(version, n),
         raw=bytes(data),
+        tail=tail,
     )

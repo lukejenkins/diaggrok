@@ -25,7 +25,7 @@ from diaggrok.registry import register
     LOG_LTE_NAS_ESM_PLAIN_OTA_IN_MSG, domain="nas",
     name="0xB0E2",
     description="LTE NAS ESM plain OTA incoming message — prot_disc, bearer_id, pti, msg_type",
-    version=8,
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -51,6 +51,7 @@ from diaggrok.registry import register
         "the remainder decodes as attach_accept_tail."
     ),
     issues=(),
+    ascii_kinds=("config-token",),  # operator/APN DNS labels ('t-mobile', 'mnc260', 'mcc310') in the plain ESM OTA
     primary_issue=None,
     # ESM wrapper surfaces 9 wire fields via _parse_nas_ota → LteNasOtaMsg.to_dict():
     # version, rrc_rel, rrc_ver_major, rrc_ver_minor (DIAG outer header),

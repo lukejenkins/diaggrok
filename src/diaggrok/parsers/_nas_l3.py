@@ -57,6 +57,7 @@ References: 3GPP TS 24.007 §11.2.1-§11.2.4 (L3 IE formats), TS 24.301
 from __future__ import annotations
 
 import enum
+import ipaddress
 from dataclasses import dataclass
 from typing import Any, Iterator
 
@@ -1591,8 +1592,102 @@ def decode_apn_ambr(value: bytes) -> dict[str, Any] | None:
     return {"apn_ambr_dl_kbps": dl, "apn_ambr_ul_kbps": ul}
 
 
+# TS 24.008 §10.5.6.3 (Table 10.5.154) — PCO protocol / container identifiers.
+# Values >= 0x8000 are PPP protocol identifiers; the rest are container
+# identifiers. Only identifiers whose meaning does not depend on direction are
+# named; any other identifier still decodes, with ``name`` None.
+_PCO_ID_NAMES: dict[int, str] = {
+    0x0001: "P-CSCF IPv6 Address",
+    0x0002: "IM CN Subsystem Signaling Flag",
+    0x0003: "DNS Server IPv6 Address",
+    0x0005: "Selected Bearer Control Mode",
+    0x000C: "P-CSCF IPv4 Address",
+    0x000D: "DNS Server IPv4 Address",
+    0x000E: "MSISDN",
+    0x0010: "IPv4 Link MTU",
+    0x8021: "IPCP",
+    0xC023: "PAP",
+    0xC223: "CHAP",
+}
+# Table 10.5.154, NETWORK -> MS only: 0023H "QoS rules with the length of two
+# octets" and 0024H "QoS flow descriptions with the length of two octets" carry
+# a 2-octet length inside an otherwise 1-octet container list. MS -> network,
+# the same IDs are zero-length "... support indicator" containers with a normal
+# 1-octet length. Corpus: every R500L5 downlink ePCO stopped right after
+# a 0x0023 until the 2-octet rule was applied, and every uplink 0xB0E3 PDN
+# connectivity request PCO broke when the rule was applied regardless of direction.
+_PCO_TWO_OCTET_LEN_IDS = {0x0023, 0x0024}
+_PCO_IPV4_IDS = {0x000C, 0x000D}
+_PCO_IPV6_IDS = {0x0001, 0x0003}
+_PCO_MTU_IDS = {0x0010}
+
+
+def decode_pco(value: bytes, *, network_to_ms: bool,
+               length_octets: int = 1) -> dict[str, Any] | None:
+    """Walk a (extended) protocol configuration options IE value (TS 24.008 §10.5.6.3).
+
+    Octet 1 is ``1 0 0 0 0 <config protocol:3>``. It is followed by a list of
+    ``{id: u16 BE, length, contents}`` entries. ``length_octets`` is the width of
+    each entry's length field: 1 for PCO (IEI 0x27); ePCO (IEI 0x7B) is walked
+    the same way (see :func:`_decode_pco_ie`). ``network_to_ms`` selects the
+    direction-dependent containers 0023H / 0024H (2-octet length downlink only).
+
+    Returns ``{config_protocol, ext, entries: [{id, name, len, hex, value?}],
+    complete}``. ``complete`` is False when an entry's declared length overruns
+    the value; the entries read up to that point are kept and nothing is
+    guessed past it. Each entry keeps its full ``hex``; nothing is withheld.
+    IPv4 / IPv6 addresses and the link MTU are also rendered as ``value``.
+    """
+    if not value:
+        return None
+    out: dict[str, Any] = {"ext": value[0] >> 7, "config_protocol": value[0] & 0x07,
+                           "entries": [], "complete": True}
+    pos = 1
+    while pos < len(value):
+        if pos + 2 > len(value):
+            out["complete"] = False
+            break
+        ident = int.from_bytes(value[pos:pos + 2], "big")
+        width = (2 if network_to_ms and ident in _PCO_TWO_OCTET_LEN_IDS
+                 else length_octets)
+        step = 2 + width
+        if pos + step > len(value):
+            out["complete"] = False
+            break
+        n = int.from_bytes(value[pos + 2:pos + step], "big")
+        start = pos + step
+        if start + n > len(value):
+            out["complete"] = False
+            break
+        contents = value[start:start + n]
+        entry: dict[str, Any] = {"id": ident, "name": _PCO_ID_NAMES.get(ident),
+                                 "len": n, "hex": contents.hex()}
+        if ident in _PCO_IPV4_IDS and n == 4:
+            entry["value"] = ".".join(str(b) for b in contents)
+        elif ident in _PCO_IPV6_IDS and n == 16:
+            entry["value"] = str(ipaddress.IPv6Address(contents))
+        elif ident in _PCO_MTU_IDS and n == 2:
+            entry["value"] = int.from_bytes(contents, "big")
+        out["entries"].append(entry)
+        pos = start + n
+    return out
+
+
+def _decode_pco_ie(iei: int, value: bytes, *, network_to_ms: bool
+                   ) -> dict[str, Any] | None:
+    """Walk a PCO (0x27) or ePCO (0x7B) value.
+
+    TS 24.301 §9.9.4.26 codes the ePCO value "as specified in subclause
+    10.5.6.3 of 3GPP TS 24.008 starting with octet 3". The ePCO IE only widens
+    the IE's own length to TLV-E; each container keeps its 1-octet length. So
+    both IEs are walked identically. No width is guessed: a 2-octet walk can also
+    consume a 1-octet coding exactly by coincidence.
+    """
+    return decode_pco(value, network_to_ms=network_to_ms, length_octets=1)
+
+
 def _walk_esm_optional(
-    body: bytes, table: dict[int, IeSpec]
+    body: bytes, table: dict[int, IeSpec], *, network_to_ms: bool
 ) -> tuple[dict[str, Any], list[int]]:
     """Walk the optional-IE tail of an ESM message body.
 
@@ -1629,6 +1724,10 @@ def _walk_esm_optional(
             out[f"{key}_present"] = True
             out[f"{key}_len"] = len(value)
             out[f"{key}_hex"] = value.hex()
+            # The TS 24.008 §10.5.6.3 container walk, beside the hex.
+            walked = _decode_pco_ie(iei, value, network_to_ms=network_to_ms)
+            if walked is not None:
+                out[key] = walked
         elif iei == _IEI_ESM_INFO_XFER_FLAG and value:
             # type-1 half-octet; bit 1 = "security protected ESM info needed".
             out["esm_info_transfer_flag"] = value[0] & 0x01
@@ -1811,7 +1910,8 @@ def _decode_activate_default_bearer_request(body: bytes) -> dict[str, Any]:
     end = _esm_c1_optional_end(body, pos)
     if end < len(body):
         out["trailing_octets"] = len(body) - end
-    opt, unrecognized = _walk_esm_optional(body[pos:end], _ESM_C1_OPTIONAL_TABLE)
+    opt, unrecognized = _walk_esm_optional(
+        body[pos:end], _ESM_C1_OPTIONAL_TABLE, network_to_ms=True)  # 0xC1: network -> UE
     out.update(opt)
     if unrecognized:
         out["unrecognized_ieis"] = [f"0x{i:02X}" for i in unrecognized]
@@ -1834,7 +1934,8 @@ def _decode_pdn_connectivity_request(body: bytes) -> dict[str, Any]:
         request_type, f"0x{request_type:X}")
     out["pdn_type"] = pdn_type
     out["pdn_type_name"] = _PDN_TYPE_NAMES.get(pdn_type, f"0x{pdn_type:X}")
-    opt, unrecognized = _walk_esm_optional(body[1:], _ESM_D0_OPTIONAL_TABLE)
+    opt, unrecognized = _walk_esm_optional(
+        body[1:], _ESM_D0_OPTIONAL_TABLE, network_to_ms=False)  # 0xD0: UE -> network
     out.update(opt)
     if unrecognized:
         out["unrecognized_ieis"] = [f"0x{i:02X}" for i in unrecognized]
@@ -1847,7 +1948,8 @@ def _decode_bearer_accept(body: bytes) -> dict[str, Any]:
     The accept messages carry no mandatory IEs — just an optional PCO/ePCO
     (PII-skipped). Used for the Attach-Complete-embedded 0xC2.
     """
-    opt, unrecognized = _walk_esm_optional(body, _ESM_ACCEPT_OPTIONAL_TABLE)
+    opt, unrecognized = _walk_esm_optional(
+        body, _ESM_ACCEPT_OPTIONAL_TABLE, network_to_ms=False)  # 0xC2/C6/CA: UE -> network
     if unrecognized:
         opt["unrecognized_ieis"] = [f"0x{i:02X}" for i in unrecognized]
     return opt
@@ -1860,7 +1962,8 @@ def _decode_esm_information_response(body: bytes) -> dict[str, Any]:
     headline plaintext field, e.g. ``fast.t-mobile.com``) plus PCO/ePCO
     (PII-skipped). The plaintext message behind the standalone 0xB0E1 APN.
     """
-    opt, unrecognized = _walk_esm_optional(body, _ESM_INFO_RESPONSE_OPTIONAL_TABLE)
+    opt, unrecognized = _walk_esm_optional(
+        body, _ESM_INFO_RESPONSE_OPTIONAL_TABLE, network_to_ms=False)  # 0xDA: UE -> network
     if unrecognized:
         opt["unrecognized_ieis"] = [f"0x{i:02X}" for i in unrecognized]
     return opt

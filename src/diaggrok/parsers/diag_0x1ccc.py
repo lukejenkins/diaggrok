@@ -24,6 +24,14 @@ Size: header byte[46] is the SV count N, and ``len == 47 + 118 * N`` holds on
 max). The 47 B records carry the header only (no SV tracked, e.g. a drive
 with poor sky view). Accepted: N in 0..16, coupled to the length. Any other
 N or length returns None (fail loudly).
+
+v0x02 (SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``):
+byte 0 = 0x02, same 47 B header and 118 B slot. 3,383 records over 13 FX4200
+sessions, all ``len == 47 + 118 * N`` (N 0, 1, 11, 13..16), code_discriminator
+0. The header equals F3 ``mc_gnssmeasreport.c:7113 L1Gps_MBlk(1Hz)`` (N SVs,
+FC, Wk, Ms, CB, TMs) on 1,573 / 1,573 FC-joined records over three captures,
+and every slot equals the co-emitted 0x1477 v0x02 slot on 39,385 / 39,385
+(FC, sv_id) rows (see ``diag_0x1477.py``).
 """
 from __future__ import annotations
 
@@ -108,7 +116,8 @@ class Diag0x1CCC:
     name="0x1CCC",
     description=(
         "GNSS GPS L1 measurement report — 47 B header + N x 118 B "
-        "per-SV slots, version=1, header byte[46] = N (0..16). F3-grounded: "
+        "per-SV slots, version=1 (2 on SDX72 FX4200), header byte[46] = N "
+        "(0..16). F3-grounded: "
         "the firmware names the code in its packet-allocation print "
         "('Log packet id|SvCnt 0x1ccc000b ... 118 bytes per SV') and its "
         "L1Gps_MBlk(1Hz) print matches N SVs and the FC / GPS week / ms / "
@@ -117,7 +126,7 @@ class Diag0x1CCC:
         "value-joined to the co-emitted 0x1477 GPS report (7,597/7,597 SV "
         "rows, SDX62/65/72)."
     ),
-    version=3,
+    version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -136,13 +145,16 @@ class Diag0x1CCC:
         "across 11 captures; version=1 and code_discriminator=0 hold across "
         "every record. const_word (u32@4) is not invariant (13..35 "
         "observed). Sierra EM9291 (also SDX62) adds 2,349 records "
-        "/ 15 captures and the 755/1109 B members of the 47 + 118N series."
+        "/ 15 captures and the 755/1109 B members of the 47 + 118N series. "
+        "v0x02 (SDX72 Inseego FX4200, 3,383 records): same layout; header == "
+        "mc_gnssmeasreport.c:7113 L1Gps_MBlk on 1,573/1,573 FC-joined "
+        "records, slots == the co-emitted 0x1477 v0x02 on 39,385/39,385 rows."
     ),
     source_url="",
     issues=(),
     fields_identified=40, fields_parsed=38,
     field_invariants={
-        "version": {"enum": [1]},
+        "version": {"enum": [1, 2]},
         "code_discriminator": {"enum": [0]},
         "payload_size": {"enum": list(_PAYLOAD_SIZES)},
         "slot_count": {"range": [min(_SLOT_COUNTS), max(_SLOT_COUNTS)]},
@@ -151,10 +163,10 @@ class Diag0x1CCC:
 def parse_0x1ccc(log_time: int, data: bytes) -> Diag0x1CCC | None:
     if len(data) not in _PAYLOAD_SIZES:
         return None
-    if data[0] != 1:
+    if data[0] not in (1, 2):  # v0x01 SDX62/65/72; v0x02 SDX72 FX4200, same layout
         return None
     # Also enforces len == 47 + 118 * byte[46] with byte[46] in _SLOT_COUNTS.
-    h = _parse_trio_header(data, _SLOT_COUNTS)
+    h = _parse_trio_header(data, _SLOT_COUNTS, versions=(1, 2))
     if h is None:
         return None
     return Diag0x1CCC(

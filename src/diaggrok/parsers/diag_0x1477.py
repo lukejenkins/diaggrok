@@ -12,6 +12,31 @@ A second SDX20 modem, the Quectel EG12-GT, confirms the per-SV layout in a
 v=0x00, 100% parse. Az/el match the LG290P to +-3 deg; C/N0 runs ~6-7 dB low
 (an antenna/gain-scale offset, not a parse defect).
 
+v0x02: SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``
+---------------------------------------------------------------
+The SDX72 build emits byte 0 = 0x02 with the v0x00 layout unchanged: the same
+28-byte header and the same 70-byte per-SV slot. Every v0x02 record in the
+corpus (3,383 records, 13 FX4200 sessions, sizes 28 + 70 * {0,1,11,13,14,15,16})
+frames as ``28 + 70 * sv_count`` with 0 exceptions. Grounding:
+
+* Header vs F3 ``mc_gnssmeasreport.c:7113`` ``L1Gps_MBlk(1Hz) - N SVs,FC,Wk,
+  Ms,CB,TMs,...`` (qsr4, qdb de079d6b), joined by FC on three captures: N SVs,
+  FC, Wk, Ms, CB and TMs all equal on 1,573 / 1,573 records. ``clock_time_unc``
+  equals TMs, so it is in **milliseconds** on this build (as on SDX65).
+* ``sv_count`` == ``sm_api.c:756 Allocated MeasBlk ... System[0] ...
+  NumSvs[N] FC[fc]`` on 1,563 / 1,563.
+* Per-SV slot vs the co-emitted 118-byte GPS report 0x1CCC v0x02 (a second
+  firmware writer; see ``_gnss_meas118_helpers.py``), joined by (FC, sv_id):
+  39,385 / 39,385 rows equal on all 22 compared fields (observation counts,
+  parity, filter / predetect / postdetect, measurement_status, misc_status,
+  latency, the measurement block, speeds, cycle slips, C/N0 at 0.01 vs 0.1
+  dB-Hz, az/el in radians vs degrees). 0 mismatches.
+* Physics: on every tracked slot with ``measurement_status & 7 == 7`` (sub-ms,
+  sub-bit and ms valid), header ms - ``unfiltered_meas_integral`` is 60..95 ms,
+  the signal transit (2,488 / 2,488). No slot without bit 2 lands there.
+* No per-SV F3 print for GPS L1 exists on this build: every ``sm_api.c:492
+  Dropping SV`` line belongs to the ``System[8]`` block, not System[0].
+
 Log name: LOG_GNSS_GPS_MEASUREMENT_REPORT_C
 Also known as: LOG_GAN_CALL_RELEASE_COMPLETE
 """
@@ -53,6 +78,10 @@ _GPS_SV_FIELDS = [
     'cycle_slip_count', 'pad',
 ]
 assert len(_GPS_SV_FIELDS) == 26
+
+# v0x00 (MDM9207 .. SDX62) and v0x02 (SDX72) share one layout; see the module
+# docstring for the v0x02 grounding.
+_SUPPORTED_VERSIONS = (0x00, 0x02)
 
 
 # ---------------------------------------------------------------------------
@@ -181,12 +210,13 @@ class Diag0x1477:
 
 @register(LOG_GNSS_GPS_MEASUREMENT_REPORT, domain="gnss",
     name="0x1477",
-    description="Per-SV carrier noise, azimuth, elevation, Doppler, measurement status; validated on MDM9207, SDX20 V2, SDX55, SDX20 (LM960)",
-    version=7,
+    description="Per-SV carrier noise, azimuth, elevation, Doppler, measurement status; validated on MDM9207, SDX20 V2, SDX55, SDX20 (LM960), SDX72 (FX4200, v0x02)",
+    version=8,
+    # v7: a short header or an sv_count x 70 B array overrunning the record returns None (registry WARN), never a raise or a silently truncated SV list
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Clean-room: GPS L1 per-SV measurement struct confirmed from a GNSS DIAG capture corpus + the modem's own F3 (mc_peak.c per-SV C/No + mc_gnssmeasreport.c header; cno_db, sv_id, gps_week, ms and time_bias F3-verified on RM500Q-AE SDX55 and LM960A18 SDX20) — not from third-party decoder source. CNR scale is 0.01 dB-Hz (not 0.1), validated on EG18-NA SDX20 V2 and FN980m SDX55 LG290P-referenced captures. Truncated payloads (header < 28 B, or sv_count x 70 B overrunning the record) return None.",
+    source_detail="Clean-room: GPS L1 per-SV measurement struct confirmed from a GNSS DIAG capture corpus + the modem's own F3 (mc_peak.c per-SV C/No + mc_gnssmeasreport.c header; cno_db, sv_id, gps_week, ms and time_bias F3-verified on RM500Q-AE SDX55 and LM960A18 SDX20) — not from third-party decoder source. CNR scale is 0.01 dB-Hz (not 0.1), validated on EG18-NA SDX20 V2 and FN980m SDX55 LG290P-referenced captures. v0x02 (SDX72 FX4200) keeps the v0x00 layout: header == F3 mc_gnssmeasreport.c:7113 L1Gps_MBlk on 1,573/1,573, per-SV slots == the co-emitted 0x1CCC v0x02 on 39,385/39,385 rows. Truncated payloads (header < 28 B, or sv_count x 70 B overrunning the record) return None.",
     # Header: version, f_count, gps_week, gps_milliseconds, time_bias,
     # clock_time_unc, clock_freq_bias, clock_freq_unc. Body: svs[] (GpsSv
     # dataclass — every per-SV field decoded). 9 top-level named fields.
@@ -194,13 +224,12 @@ class Diag0x1477:
     fields_parsed=9,
     issues=(),
     primary_issue=None,
-    supported_versions=[0x00],
-    # Corpus-wide byte+0 invariant (75,499 records, all version=0x00).
-    # Lifts the version=0
-    # convention into the registry's field_invariants gate so a future
-    # firmware emitting version != 0 fails fast rather than silently
+    supported_versions=[0x00, 0x02],
+    # Corpus-wide byte+0 invariant: 0x00 on MDM9207 .. SDX62 (268,184
+    # records, docs/f3-version-manifest.json), 0x02 on SDX72 FX4200 (3,383 records). Pinned so a
+    # firmware emitting any other version fails fast rather than silently
     # mis-decoding the GPS measurement header.
-    field_invariants={'version': {'enum': [0x00]}},
+    field_invariants={'version': {'enum': [0x00, 0x02]}},
     # Per-SV carrier_noise +
     # azimuth/elevation + observation_state + parity_error_count are the
     # raw input the receiver uses to compute fix quality — exactly what
@@ -248,7 +277,7 @@ def parse_0x1477(log_time: int, data: bytes) -> Diag0x1477 | None:
     # a record that silently drops the tail SVs.
     if len(data) < _GPS_MEAS_HDR_SZ:
         return None
-    if data[0] != 0x00:
+    if data[0] not in _SUPPORTED_VERSIONS:
         return None
     hdr = unpack_dict(_GPS_MEAS_HDR_FMT, _GPS_MEAS_HDR_FIELDS, data)
     sv_count = hdr['sv_count']

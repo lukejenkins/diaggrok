@@ -91,7 +91,85 @@ Naming: the fixed 3016/3036 B size and periodic cadence rule out a
 variable-length RRC OTA container (the legacy ``LteRrcReconfig192A`` name);
 the only named source is ``LOG_LTE_RF_FED_RX_AGC``.
 
-Version census: v0x02 is the only version. Every other byte0 (0x00, 0x04,
+v0x01 (2992 B, Foxconn T77W676 / MDM9240, FW T77W676.F0.0.0.4.7.DO.017)
+-------------------------------------------------------------------------
+A different struct from v0x02: an RX-AGC **event log** of up to 10 entries,
+emitted every ~60-115 ms (531 records / 3 captures, every one exactly 2992 B
+with byte0 0x01)::
+
+    +0   u8      version (0x01)
+    +1   u8      num_entries: entries [0, n) are live, [n, 10) are unused
+                 (mask 0). Exact on 5,310/5,310 entries (n=10 on 506/531
+                 records; the 25 short records hold the 142 unused entries)
+    +2   299 B x 10 entries
+
+Entry (299 B)::
+
+    +0   u8      seq: 1..9 on an entry without the T block, 0 with it,
+                 0xFF unused
+    +1   u8      raw (0/1/2)
+    +2   u16     zero
+    +4   u32     content_mask, a bitmask of the blocks each path carries:
+                 bit0 M (measurement), bit1 L (LNA update), bit2 T (gain
+                 table). Seen: 1=M, 2=L, 3=M+L, 4=T, 5=M+T, 6=L+T, 0 unused.
+                 Every composite type populates exactly the union of its
+                 components' bytes: 10,300 valid path blocks, 0 non-zero
+                 bytes outside the mask-selected ranges
+    +8   48 B x 6 path blocks; only slots 0-1 are ever valid. An invalid
+                 block is ``3f ff ff ff`` + 44 zero bytes (21,560/21,560)
+    +296 u8      tail, raw (3 when bit0 is set, else 0); +297 u16 zero
+
+Path block (48 B)::
+
+    +0   u8   path_id: 0x00 = RX path 0, 0x08 = RX path 1 (F3-joined, below;
+              the id, not the slot, carries the path: 18 T4 entries swap them)
+    +1   u8   raw (5/3 on path 0, 6/2 on path 1 with M; 0xFF otherwise)
+    +2   u8   raw (0 / 2 with M; 0xFF otherwise)
+    +3   u8   handle — the RFLM RX-AGC handle (F3-joined)
+    -- M block (bit0) --
+    +4   u8   raw (always 3)
+    +5   i16  m_level_raw: about -760 on every handle, serving and neighbour
+              alike: the carrier's WIDEBAND level, not a per-cell value.
+              CANDIDATE 0.1 dB units (median -75.6 dB vs the serving-carrier
+              RSSI -74.9 dBm in 0xB17F/0xB193 of the same capture; the
+              stationary capture spans only 4 dB, so no dynamic-range check)
+    +11  u8   m_flags_raw (9 / 17 / 10 / 18). 17 is a distinct regime
+              (level about -550, aux about -340)
+    +18  i32  m_linear_raw (about 1e5-3e5): CANDIDATE linear power
+    +22  i16  m_aux_raw: a second level, CANDIDATE 0.1 dB
+    -- L block (bit1) --
+    +36  u8   gain_state: the LNA gain state applied (F3-joined)
+    +37  u24  ustmr_start: 19.2 MHz USTMR stamp of the update (F3-joined)
+    +40  u8   counter, raw (steps slowly upward within a capture)
+    +41  u24  ustmr_end: ustmr_start + ~1,800-1,900 ticks (95-100 us; a
+              ~0.45 ms minority). CANDIDATE completion stamp
+    -- T block (bit2) --
+    +45  u8   table gain_state: equals the adjacent L entry's gain_state on
+              865/931 pairs. CANDIDATE
+    +46  u16  table_value_raw: falls monotonically with the gain state on all
+              3 captures (gs0 ~505-530, gs1 ~410-460, gs2 ~354-409)
+
+F3 GROUND (``rflm_lte_rxagc.c:2996`` "rflm_lte_update_lna_state: updated gain
+state tbl. carr:%d, path:%d, handle:%d, gain state:%d"): the L block's
+``ustmr_start`` maps to the F3 diag timestamp as ``ts * 375/1024 + C`` mod
+2^24 (19.0735 ns diag tick vs 19.2 MHz USTMR), with one fitted C per capture.
+Each mask-2 L block is then matched to the nearest same-path F3 within +-40k
+ticks (+-2 ms; F3 queueing jitter is <= 0.5 ms, while the same (path, handle,
+gain state) recurs every ~43 ms), and must agree on handle AND gain state:
+
+  - idle-mode extralog capture: 762/779 in-window blocks match
+  - connected-mode survey capture: 389/390 match. Another 92 have no F3 in
+    the window, and that capture reports 78,986 on-modem F3 drops
+  - null: shifting C by 0x40000-0x800000 ticks drops both to <= 43
+    in-window blocks with 0-33% agreeing
+
+That grounds ``path_id`` -> path, ``handle``, ``gain_state`` and
+``ustmr_start`` for the L block of **mask 2**. The L block of mask 6 sits at
+the same offsets, but there it agrees with the nearest F3 on only 30/60 (the
+chance rate with 2 handles per path), so its semantics stay unverified. The
+M and T blocks have no F3 site: their names above are CANDIDATE.
+
+Version census: v0x02 and v0x01 (MDM9240 only) are the versions. Every other byte0 (0x00, 0x04,
 0x24, 0x2C, 0x3C, 0x54, 0x84, 0x9C, 0xEC and ~35 more) is the 4 B short form,
 where byte 0 is data (an RF-teardown event record decoded by
 ``_short_form_4b``), with ONE exception: a 2247 B ``byte0=0x00`` record in
@@ -125,6 +203,10 @@ _LAYOUTS = {
     _NR_SIZE: (28, 572, 1132),   # NR-capable silicon (SDX55)
 }
 _SLOT_SIZE = 20
+# v0x01 (MDM9240): u8 version, u8 hdr_byte1, then 10 x 299 B entries.
+_V01_SIZE = 2992
+_V01_ENTRY_SIZE = 299
+_V01_N_ENTRIES = 10
 _SLOT_DEFAULT = bytes.fromhex("fa00fb00fc00000000000000fd00000000000000")
 _CHAIN_FMT = "<iiiiHH"
 _CHAIN_SIZE = 20
@@ -362,6 +444,131 @@ class Diag0x192A:
         }
 
 
+_V01_PATH_ID = {0x00: 0, 0x08: 1}   # F3-joined (rflm_lte_rxagc.c:2996 path arg)
+_V01_INVALID_PATH = 0x3F
+
+
+def _u24(b: bytes, off: int) -> int:
+    return b[off] | b[off + 1] << 8 | b[off + 2] << 16
+
+
+@dataclass
+class RxAgcV01Path:
+    """One valid 48 B path block of a v0x01 entry; blocks per ``content_mask``."""
+    slot: int
+    path_id: int
+    path: int | None
+    b1_raw: int
+    b2_raw: int
+    handle: int
+    meas: dict[str, int] | None = None
+    lna: dict[str, int] | None = None
+    table: dict[str, int] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "slot": self.slot, "path_id": self.path_id, "path": self.path,
+            "b1_raw": self.b1_raw, "b2_raw": self.b2_raw, "handle": self.handle,
+        }
+        for k in ("meas", "lna", "table"):
+            if getattr(self, k) is not None:
+                d[k] = getattr(self, k)
+        return d
+
+
+@dataclass
+class RxAgcV01Entry:
+    """One 299 B v0x01 entry (mask 0 = unused slot past ``num_entries``)."""
+    index: int
+    seq: int
+    e1_raw: int
+    content_mask: int
+    paths: list[RxAgcV01Path]
+    tail_raw: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "index": self.index, "seq": self.seq, "e1_raw": self.e1_raw,
+            "content_mask": self.content_mask,
+            "paths": [p.to_dict() for p in self.paths],
+            "tail_raw": self.tail_raw,
+        }
+
+
+@dataclass
+class Diag0x192AV01:
+    """0x192A v0x01 (2992 B, MDM9240): RX-AGC event log, up to 10 entries."""
+    log_time: int
+    version: int
+    payload_size: int
+    num_entries: int
+    entries: list[RxAgcV01Entry]
+    raw_entries: list[bytes]
+
+    @property
+    def hdr_byte1(self) -> int:
+        """v8 name of ``num_entries``, kept for callers."""
+        return self.num_entries
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": "Diag0x192AV01",
+            "log_time": self.log_time,
+            "version": self.version,
+            "payload_size": self.payload_size,
+            "layout": "v01_2992",
+            "num_entries": self.num_entries,
+            "entries": [e.to_dict() for e in self.entries],
+            "raw_entries": [e.hex() for e in self.raw_entries],
+        }
+
+
+def _v01_path(slot: int, b: bytes, mask: int) -> RxAgcV01Path:
+    p = RxAgcV01Path(slot=slot, path_id=b[0], path=_V01_PATH_ID.get(b[0]),
+                     b1_raw=b[1], b2_raw=b[2], handle=b[3])
+    if mask & 1:
+        p.meas = {
+            "b4_raw": b[4],
+            "m_level_raw": unpack_from("<h", b, 5)[0],
+            "m_flags_raw": b[11],
+            "m_linear_raw": unpack_from("<i", b, 18)[0],
+            "m_aux_raw": unpack_from("<h", b, 22)[0],
+        }
+    if mask & 2:
+        p.lna = {
+            "gain_state": b[36],
+            "ustmr_start": _u24(b, 37),
+            "counter_raw": b[40],
+            "ustmr_end": _u24(b, 41),
+        }
+    if mask & 4:
+        p.table = {"gain_state": b[45], "table_value_raw": unpack_from("<H", b, 46)[0]}
+    return p
+
+
+def _parse_v01(log_time: int, data: bytes) -> Diag0x192AV01:
+    raw = [bytes(data[2 + k * _V01_ENTRY_SIZE:2 + (k + 1) * _V01_ENTRY_SIZE])
+           for k in range(_V01_N_ENTRIES)]
+    entries = []
+    for k, e in enumerate(raw):
+        mask = unpack_from("<I", e, 4)[0]
+        paths = []
+        for s in range(6):
+            b = e[8 + 48 * s:56 + 48 * s]
+            if b[0] != _V01_INVALID_PATH:
+                paths.append(_v01_path(s, b, mask))
+        entries.append(RxAgcV01Entry(index=k, seq=e[0], e1_raw=e[1],
+                                     content_mask=mask, paths=paths, tail_raw=e[296]))
+    return Diag0x192AV01(
+        log_time=log_time,
+        version=data[0],
+        payload_size=len(data),
+        num_entries=data[1],
+        entries=entries,
+        raw_entries=raw,
+    )
+
+
 @register(
     0x192A,
     name="0x192A",
@@ -369,7 +576,7 @@ class Diag0x192A:
         "0x192A — LOG_LTE_RF_FED_RX_AGC (RF Rx AGC), 3016B/3036B fixed record: "
         "header + 4 chain-valid flags, sentinel slot table, 4 Q8.24 Rx-AGC chain entries, summary"
     ),
-    version=7,
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -389,26 +596,37 @@ class Diag0x192A:
         "tail_truncated / head_truncated / unrecognised), counted and logged; "
         "ERROR on unrecognised and on any off-size recurring 100x in a run "
         "(corpus max 28). 459 off-size corpus records walked, 0 unrecognised; "
-        "the only non-short-form v0x00 is a head-truncated 3036 B tail."
+        "the only non-short-form v0x00 is a head-truncated 3036 B tail. "
+        "v0x01 (2992 B, MDM9240 T77W676, 531 records / 3 captures) is a "
+        "different struct: an RX-AGC event log, u8 version, u8 num_entries, "
+        "10 x 299 B entries, each a u32 content bitmask (M measurement / L "
+        "LNA update / T gain table) over 2 path blocks. The L block (path, "
+        "handle, gain state, 24-bit USTMR stamp) is F3-joined 1:1 to "
+        "rflm_lte_rxagc.c:2996 update_lna_state on 2 captures (762/779, "
+        "389/390; a shifted clock offset collapses the match); M and T "
+        "fields are CANDIDATE, raw."
     ),
     issues=(),
     primary_issue=None,  # canonical primary tracker
     field_invariants={
-        "version": {"enum": [0x02]},
+        "version": {"enum": [0x01, 0x02]},
         # Union of attested sizes: 4 is the shared short form, the
-        # body couples 3016 / 3036 to their layouts.
-        "payload_size": {"enum": [4, 3016, 3036]},
+        # body couples 3016 / 3036 to v0x02 and 2992 to v0x01.
+        "payload_size": {"enum": [4, 2992, 3016, 3036]},
     },
     fields_identified=15,
     fields_parsed=15,
 )
-def parse_0x192a(log_time: int, data: bytes) -> Diag0x192A | ShortForm4B | None:
+def parse_0x192a(log_time: int, data: bytes) -> Diag0x192A | Diag0x192AV01 | ShortForm4B | None:
     if len(data) < 1:
         return None
     # 4 B short form: a real teardown event record, not residue.
     if len(data) == 4:
         return parse_short_form_4b(0x192A, log_time, data)
-    # Layer-1 version gate. Rejects any non-v0x02 emission, loudly.
+    # v0x01 (MDM9240): one exact size, raw entries.
+    if data[0] == 0x01 and len(data) == _V01_SIZE:
+        return _parse_v01(log_time, data)
+    # Layer-1 version gate. Rejects any other non-v0x02 emission, loudly.
     if data[0] != 0x02:
         _alarm(data)
         return None

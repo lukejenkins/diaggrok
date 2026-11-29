@@ -9,6 +9,200 @@ zero-padded, `vYYYY.MM.DD`), so a tag reads exactly like the version PyPI
 shows. Releases before this file existed (`v2026.08.05`, `v2026.08.23`) carry
 no entries.
 
+## v2026.11.28
+
+197 log codes, the same set as `v2026.11.8`: no parser was added or removed.
+More than 50 parsers change their decode, most of them to read the 42 wire
+versions that were rejected before (below). A few record shapes change in ways that can break
+code reading them (see Breaking); every other shape change adds fields or
+record types. Six modules are new outside the parsers (see New modules).
+
+### New wire versions decoded
+
+Each of these returned `None` before.
+
+| code | version | device / chipset | notes |
+|---|---|---|---|
+| `0x1476` | `v0x1E` | Inseego FX4200 (SDX72) | position report, the `v26` path (1245 B + N x 30 B) |
+| `0x1477` | `v0x02` | Inseego FX4200 (SDX72) | GPS L1 measurement, the `v0x00` layout |
+| `0x1478` | `v0x06` | Inseego FX4200 (SDX72) | clock state, the `v0x05` offsets; `gal_ms` decoded, `navic_ms` not |
+| `0x147B` | `v0x1C` | Inseego FX4200 (SDX72) | 2635 B, the +2-shifted header |
+| `0x1480` | `v0x02` | Inseego FX4200 (SDX72) | GLONASS measurement, the `v0x00` layout |
+| `0x148A` | `v0x7C` | Inseego FX4200 (SDX72) | 382 B, task block 16 B lower than `v0x68` |
+| `0x15BD` | `v0x06` | Inseego FX4200 (SDX72) | 329 B: the `v=3` header + 10 x 32 B sub-records (`v6_sub_records`) |
+| `0x1756` | `v0x02` | Inseego FX4200 (SDX72) | BeiDou B1I, the `v0x01` 47 + 118 x N layout (N 0..19) |
+| `0x184E` | `v0x07` | Inseego FX4200 (SDX72) | 1905 B: the `v0x05` layout + a 764 B opaque `tail` |
+| `0x1850` | `v0x0F` | Inseego FX4200 (SDX72) | the `v4`-`v6` grammar behind an 8 B `hdr_ext` |
+| `0x1855` | `v0x0F` | Inseego FX4200 (SDX72) | IPA filter rules, layout B |
+| `0x1856` | `v0x0F` | Inseego FX4200 (SDX72) | IPA routing rules, layout B |
+| `0x1886` | `v0x02` | Inseego FX4200 (SDX72) | Galileo, 30 B header + N x 71 B slots; `parser_format` `sdx72_gal_v2` |
+| `0x18AE` | `v0x09` | Inseego FX4200 (SDX72) | GTS time record grown to 85 B (`gts_raw_75_85`) |
+| `0x18F5` | `v0x02` | Inseego FX4200 (SDX72) | QZSS/SBAS, the `v0x00` layout; `variant` ends `_v02` |
+| `0x19EB` | `v0x02` | Inseego FX4200 (SDX72) | GPS L5, the `v0x01` layout |
+| `0x1C60` | `v0x02` | Inseego FX4200 (SDX72) | Galileo E5a, header only (N = 0); its Tunc is stored in ms and scaled to `clk_tunc_ns` |
+| `0x1C8F` | `v0x12` | Inseego FX4200 (SDX72) | 2287 B: the `v0x0a` layout, tail 2 B later, 45 B raw extension |
+| `0x1C90` | `v0x07` | Inseego FX4200 (SDX72) | 6693 B, the `v0x06` layout |
+| `0x1CB2` | `v0x03` | Inseego FX4200 (SDX72) | 17 B header (`nmea_group` at [9:13]) + NMEA block |
+| `0x1CC6` | `v0x02` | Inseego FX4200 (SDX72) | BeiDou B1C, the `v0x01` layout |
+| `0x1CCB` | `v0x02` | Inseego FX4200 (SDX72) | QZSS/SBAS L1, the `v0x01` layout |
+| `0x1CCC` | `v0x02` | Inseego FX4200 (SDX72) | GPS L1, the `v0x01` layout |
+| `0x1CE1` | `v0x02` | Inseego FX4200 (SDX72) | QZSS/SBAS L5, header only (N = 0) |
+| `0xB116` | `v0x16` | Inseego FX4200 (SDX72) | the 48 B `v0x15` four-slot grammar |
+| `0xB196` | `v0x2A` | Inseego FX4200 (SDX72) | the `v0x29` 40 B cell; only the first `num_cells` slots are decoded |
+| `0xB368` | `v0x3D` | Inseego FX4200 (SDX72) | 2244 B: an 8 B Cell Global ID (`cgi_raw`) ahead of the `v0x3B` header |
+| `0xB18F` | `v0x39` | Foxconn T99W640 (SDX72) | the `v0x36` layout with a 4 B tail (48 + 28 x n B) |
+| `0x1383` | `v0x07` | Foxconn T77W676 (MDM9240) | 142 B, the `v0x05` layout + one tail byte |
+| `0x18AB` | `v0x01` | Foxconn T77W676 (MDM9240) | 140 B: subtype 3 FEST window, subtype 1 GNSS-ME time |
+| `0x18AC` | `v0x00` | Foxconn T77W676 (MDM9240) | 70 B, byte-identical to `v0x01` (`v1_cells`) |
+| `0x192A` | `v0x01` | Foxconn T77W676 (MDM9240) | 2992 B RX-AGC event log, a new struct (`Diag0x192AV01`) |
+| `0x1478` | `v0x01` | Netgear AirCard 791L (MDM9x35) | 116 B; `bds_ms` is read at offset 75 on this version |
+| `0x147C` | `v0x04` | Netgear AirCard 791L (MDM9x35) | 2329 B, the packed header only (`fcount`, `fcount_ref`) |
+| `0x163D` | `v0x02` | Netgear AirCard 791L (MDM9x35) | 59 B, the 60 B `v0x03` form without byte 59 (`metric_59` is `None`) |
+| `0x148A` | `v0x04` | Netgear AirCard 791L (MDM9x35) | 288 B, the `v0x05` geometry measured on its own records |
+| `0x1587` | `v0x09` | Netgear AirCard 791L (MDM9x35) | 41 B / 85 B pairs at 1 Hz; header only (no 115 B fix-detail record on this version, so HEPE and altitude stay unset) |
+| `0x14D8` | `v0x00` | TCL MW513U (SDX62); also Inseego FX4200 (SDX72) | 84 B named-sensor form (`Diag0x14D8V00`) |
+| `0x1874` | `v0x0B` | TCL MW513U (SDX62) | 50 B, the `v0x0c` layout (`Diag0x1874V0c`) |
+| `0xB826` | `v0x0A` | TCL MW513U (SDX62) | the `v0x09` encoding, no trailer |
+| `0xB821` | `v0x13` | Orbic R562L5 (SDX62) | the `v17` header + one byte before the PDU (header 32 B) |
+| `0xB826` | `v0x0E` | Orbic R562L5 (SDX62) | 29 B combo head + 8 B entries + trailer |
+
+`0x1980` also decodes its large forms, which were rejected before:
+`[version, capacity, 0, 0]` + n entries. `v0x03` (LM960, SDX20) entries are
+DPD job results with named fields (`Diag0x1980V3`); `v0x04`, `v0x05` and
+`v0x06` (SDX50M to SDX72) are framed into raw entries (`Diag0x1980DpdBatch`).
+
+### Breaking: removed, renamed, re-typed or re-valued fields
+
+| record | change |
+|---|---|
+| `Diag0xB0C0` | `aux_b3_raw` is removed: the `v20` byte 3 is the radio bearer and is now `radio_bearer_id`. `bearer_word_lo` is removed: on version 25 and up, bytes 3 and 4 are the NR RRC release and version, now `nr_rrc_release`, `nr_rrc_ver_major` and `nr_rrc_ver_minor`. |
+| `Diag0xB0C0` | `rrc_ver_major` / `rrc_ver_minor` keep their names and type but not their values: they are now the high and low nibble of byte 2 on every version (e.g. `0x21` reads `2` / `1`). They were the whole bytes 2 and 3 on every version except `v20`, where they were `None`; byte 3 was the radio bearer. `to_dict()` now also emits them on `v20`. |
+| `Diag0xB0C0` | `radio_bearer_id` is now set from byte 3 on every version below 25, not only on `v7` and `v24`. |
+| `Diag0xB822` | `not_barred`, `dmrs_type_a_pos3` and `scs_common_hi` are `bool \| None`; the `scs_common` and `scs_common_khz` properties and the `to_dict()` key `dmrs_type_a_position` can be `None`. They are `None` when `mib_word` is all zero (a PBCH that carried no MIB; see `mib_present`). |
+| `Diag0x1C8F` | `motion_fix_state` is `int \| None` and `velocity_solution_marker` is `float \| None`: `None` on `v0x12`. `v0x0a` values are unchanged; the same bytes are also `location_flags` and `info_flags_raw` on both versions. |
+| `0xB826` `v0x09` combo entries | `band` now includes bit 8 from entry byte 1, so the FR2 bands read `257` / `260` / `261` where they read `1` / `4` / `5`. `rat`, `dl_bw_class` and `ul` are decoded (they were `None`). |
+| `Diag0xB193` subpacket `v66` | `num_cells` is masked to bits 0-2, as on `v60`: a single-cell record read 9 and now reads 1. Its cells now decode (see below). |
+| `Diag0xB180` | `cell_count_field` on `v0x05` is the u16 at offset 8 (it was the u8). It reads differently on records with 4 or more blocks. The block-count check is now `word >> 6 == N`, which every corpus record meets. |
+| `Diag0x1859` | `version` is the u8 at offset 0 (it was the u32 at [0:4]). Every record that decoded before reads the same value. |
+| `Diag0x19DE` slot `0xA127` | the slot is 44 B (it was read as 48 B). On a 1208 B record the slot's `body_raw` is now 40 B and `body_len` 40 where they were 44: the last 4 bytes are the record's zero padding to a multiple of 8, not slot data. |
+| `0x1494` `v0x00` | only the exact 558 B record with the `29 23` header decodes. A longer record returned an empty record before; it now returns `None` and logs a warning. |
+| `0x18AE` `v0x09` | the event table is closed: an event type it does not list, or a listed event of the wrong size, returns `None` (it decoded before). Every corpus record still decodes. |
+| `Diag0x1383` | `tail_raw` is 8 B shorter on every version: it now starts after the UTC time struct, at [103] on `v0x08` and [95] on the others (it started at [95] / [87]). Those 8 bytes are the new `utc_*` fields. |
+| return types | `parse_0x14d8` can return `Diag0x14D8V00`, `parse_0x192a` `Diag0x192AV01`, and `parse_0x1980` `Diag0x1980V3` or `Diag0x1980DpdBatch`. `0x1874` `v0x0B` returns `Diag0x1874V0c` with `version == 0x0B`. Code that dispatches on the record type sees these types. |
+
+### Decode changes in existing parsers
+
+- `0xB0C0`: the `v0x09` channel map adds 12-15 (DL-CCCH, DL-DCCH, UL-CCCH,
+  UL-DCCH) and the `v0x0D` map adds 2 and 5-8 (BCCH-DL-SCH, DL-CCCH, DL-DCCH,
+  UL-CCCH, UL-DCCH), so those records get a `channel_name` and an RRC decode
+  instead of hex. The unmasked header word is kept as `sfn_subfn_raw`.
+- `0xB193` subpacket `v66` (Inseego FX4200, SDX72): the cells decode, on the
+  `v60` family's 144 B cell. These records decoded before as a header with
+  no cells, and `num_cells` now masks off the flag bit as on `v60` (a
+  single-cell record read 9, it reads 1).
+- `0x1D2E`: the `v0x01` marker bytes [38] / [39] and the `v0x02` tag bytes are
+  no longer gated as constants. 24 records that were rejected now decode.
+- `0xB821`: `to_dict()` adds `rrc_ver_major`, `rrc_ver_minor` and
+  `rrc_version` (the nibbles of `rrc_rel_min`) on every version.
+- `0x1C90`: constellations 4 (`QZSS`) and 5 (`BEIDOU`) and signal bits 11
+  (`QZSS_L1CA`) and 16 (`BEIDOU_B1I`) have names.
+- `0x1859`: records whose byte 2 is `0xFF` decode (they were rejected).
+  Bytes 1 and 3 must be zero and byte 2 `0x00` or `0xFF`.
+- LTE NAS ESM decode (`0xB0E2`, `0xB0E3` and the ESM containers of `0xB0EC` /
+  `0xB0ED`): PCO and ePCO are walked into their TS 24.008 containers, as the
+  new keys `pco` / `epco`, beside the existing `pco_hex` / `epco_hex`.
+- NR SI decode (`0xB821` BCCH-DL-SCH): an SI message that starts with an
+  empty SIB3 no longer stops the walk at `sib3`; the SIBs after it decode,
+  and `sib3_empty` is `True`.
+- `0x1980`: a large form that does not tile its rule returns `None` and logs
+  a warning with the reason.
+- `0x1455`: `flags` is a per-firmware constant, not one fleet value; `0x09`
+  (Sierra MC7700) and `0x0C` (SIMCom SIM7600NA) records decode, where they
+  were rejected. Any other value is still rejected.
+- `0x19DE` `v1`: the 120 B single-GPS-slot form and the 728 B two-slot form
+  (Inseego FX4200, SDX72) decode, where they were rejected. A record must now
+  end in zero padding to a multiple of 8.
+- `0x18AE` `v0x09`: events `0x0f` (11 B) and `0x12` (45 B) are size-checked.
+- `0x1756` `v0x01` (Sierra EM9291): records with up to 26 SV slots decode
+  (the limit was 14). A post-reboot epoch carries 26 direction-only SVs.
+- `0xB800`, `0xB80A`, `0xB80B`, `0xB0E2`, `0xB0EC` and `0x14D8` declare
+  `ascii_kinds` in their registry entry. Decoding is unchanged.
+
+### Fields added
+
+| record | added fields |
+|---|---|
+| `Diag0x1478` | `bds_week`, `freq_bias_mps`, `freq_unc_mps`, `glo_n4`, `glo_nt`, `gps_tbias_ms`, `gps_tunc_ms`, `meas_fc_offset` (`v0x01` only, `None` elsewhere) |
+| `Diag0x1587` | `meas_fcount`, `gps_msec`, `fcount_2` (the header u32 words at +1, +7, +11; on every version) |
+| `Diag0x15BD` | `v6_sub_records` |
+| `Diag0x184E` | `tail` |
+| `Diag0x1850` | `hdr_ext` |
+| `Diag0x1855` / `Diag0x1856` rules | `prio_bit8` (filter rules) / `w2_bit5` (routing rules), on every layout-B rule |
+| `Diag0x1859` | `flag_2`, `is_dns_query`, `packet` |
+| `Diag0x1886` | `clk_bias_ms`, `clk_tunc_ms`, `freq_bias_mps`, `freq_unc_mps`, `gal_week` |
+| `Diag0x1383` | `utc_hour`, `utc_minute`, `utc_sec_x100`, `utc_date` (a decimal `ddmmyyyy` number), property `utc_time_iso`; `to_dict()` keys `utc_hour`, `utc_minute`, `utc_sec`, `utc_date`, `utc_time_iso` (on every version; all zero / `None` when the modem has no time) |
+| `Diag0x18AE` | `gts_raw_75_85` |
+| `Diag0x1C60` | `clk_tunc_ms` (property and `to_dict()` key) |
+| `Diag0x1C8F` | `info_flags_raw`, `location_flags`, `pos_tech_mask`, `tech_mask`, `u32_0x41`, `u8_0x892`, `u8_after_ff`, `v12_extension` |
+| `Diag0x1CB2` | `nmea_group` |
+| `Diag0x1CE1` | `meas_blk_max` (property and `to_dict()` key) |
+| `Diag0x7150` | `rplmn` (property and `to_dict()` key) |
+| `Diag0xB0C0` | `nr_rrc_release`, `nr_rrc_ver_major`, `nr_rrc_ver_minor`, `sfn_subfn_raw`; `to_dict()` keys `nr_rrc_version`, `rrc_version` |
+| `Diag0xB180` | `subtag`; `neighbors` items: `ftl_off` |
+| `Diag0xB368` | `cgi_raw`; properties `cell_id`, `nci`, `eci`, `plmn`; `to_dict()` keys `cgi_raw`, `nci`, `eci`, `mcc`, `mnc` (`None` on `v0x3B`) |
+| `Diag0xB822` | `mib_present` (property and `to_dict()` key) |
+| `NrSiInfo` | `sib3_empty` |
+| LTE NAS ESM decode | `pco`, `epco` |
+| `HdlcStats` | `ext_msg_ss_ids_crc_ok` |
+
+New record types: `Diag0x14D8V00`; `Diag0x192AV01`, `RxAgcV01Entry`,
+`RxAgcV01Path`; `Diag0x1980V3`, `Diag0x1980DpdBatch`, `DpdJobEntry`,
+`DpdRawEntry`.
+
+### Other changed modules
+
+- `codes`: 26 new `LOG_*` constants. None is renamed, removed or re-valued.
+- `dlf`: `iter_records` accepts an `mmap.mmap` and walks HDLC and QMDL2
+  streams in 1 MiB slices, so a large capture is never read into memory
+  whole. pcap detection looks only at the first 8 bytes.
+- `hdlc`: `HdlcStats.ext_msg_ss_ids_crc_ok` counts CRC-good `0x79` F3 frames
+  per subsystem ID, including those inside a `0x98` envelope.
+  `hdlc_unescape` is faster; its output is unchanged.
+- `gnss_gate`: a new decline reason, `GPS_DECLINE_FROZEN` (`"frozen_clock"`):
+  a record whose own GNSS clock has not advanced over 8 consecutive
+  clock-bearing records (`DEFAULT_FROZEN_RUN`), or over more than 3 s of DIAG
+  time (`DEFAULT_FROZEN_SPAN_TICKS`), is a re-served position. ⚠️
+  `GnssFreshnessTracker` applies it by default, so a stream that only
+  re-serves one stale fix is now declined where it was accepted.
+  `gps_gate_verdict` takes the new `clock_run`, `frozen_run`,
+  `run_span_ticks` and `frozen_span_ticks` keywords; the arm is inert unless
+  `clock_run` or `run_span_ticks` is passed.
+- `pii_scan`: the reserved TAC value `FFFE` is no longer reported as an
+  identifier.
+
+### New modules
+
+- `capture_stats`: statistics of a raw DIAG HDLC capture, finished or still
+  growing (`scan_file`, `Tail`, `Stats`, `walk_events`, `encode_frame` /
+  `decode_frame`, `crc16`). Stdlib only. `python -m diaggrok.capture_stats`.
+- `coverage`: `check(capture)` lists the capture's (log code, version) pairs
+  and whether the installed parsers decode each one; `log_name` /
+  `log_names`. `python -m diaggrok.coverage`.
+- `diag_serv_file`: `DiagServFileReassembler` (and `DiagServRecordType`)
+  rebuilds a file the modem serves over the DIAG_SERV (subsystem `0x12`)
+  file-read records, such as the build's F3 message hash database.
+- `f3`: decodes the firmware's F3 debug messages from a capture: `0x79`
+  plaintext, `0x99` terse (with the build's hash database) and `0x9D` trace,
+  unwrapping `0x98`; `0x92` frames are counted, not rendered.
+  `iter_f3_samples`, `iter_f3_samples_stream`, `iter_f3_records`, `decode`,
+  `render`, `read_records`. `python -m diaggrok.f3`.
+- `nmea`: dependency-free NMEA 0183: `parse_fix` / `parse_gga` /
+  `parse_rmc` for one line (`NmeaFix`), and the stateful `Nmea` for a merged
+  `Fix` and a per-constellation `Satellite` table.
+- `qsr4`: a reader for the F3 message hash database (`QdbHashDb`) and the
+  terse-frame parsers and formatters `f3` uses (`parse_qsr4_terse_frame`,
+  `parse_qsh_trace_frame`, `resolve_and_format`, `render_qsh_trace`).
+
 ## v2026.11.8.post2
 
 README only. Every link in the README is now a full GitHub URL: PyPI shows the

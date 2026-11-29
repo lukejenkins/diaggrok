@@ -288,10 +288,25 @@ _FIX_BLOCK_LAYOUT: dict[int, tuple[int, bool]] = {
     0x06: (24, False), 0x07: (24, False), 0x08: (24, False),
     0x0A: (24, True), 0x0B: (24, True), 0x0C: (32, True), 0x0D: (32, True),
 }
+# v=0x04 (MDM9x35, Netgear AC791L) is deliberately NOT in this table. Its
+# fcount/fcount_ref header is F3-grounded: fcount == the
+# mc_gnssmeasreport.c:2684 'Gps_MeasBlk .. FC %u' print 755/755 + 187/187 (two
+# sessions), i.e. the co-emitted 0x1478 v0x01 'f_count + meas_fc_offset', and
+# fcount_ref == 0x1478 v0x01 u32@57 756/756 + 187/187. The build does not emit
+# the nf_wls.c 'WLS result: FC=' site the other versions are joined on, and
+# every v0x04 record in the corpus is a failed fix (byte 23 == 1, block
+# gps_week 0; the firmware's 'PE DPO Status .. FixtFail 1'). Its block is a
+# NO-GALILEO layout (GPS + GLO + BDS, the MDM9x35 GNSS core), 10 B tighter than
+# pre-NavIC: the TUnc unset sentinel 0x5437904D sits at W+6 / W+17 / W+27, then
+# leap_sec == 16 / leap_aux == 14 at W+31 / W+32, a +1 report_seq at W+33
+# (755/755 steps), and f64 lat/lon at W+37 / W+45 holding a round 38.0 /
+# -117.0 deg firmware seed (not a position). That map is a structural
+# CANDIDATE until a populated (FailCode 0) v0x04 record is captured, so the
+# block stays undecoded and v=0x04 decodes the packed header only, as v=0x02.
 _MS_PER_DAY = 86_400_000
 _MS_PER_WEEK = 604_800_000
 
-_KNOWN_VERSIONS = (0x02, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)
+_KNOWN_VERSIONS = (0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)
 
 # Attested record lengths of the fixed-size versions (from a census of the
 # capture corpus). No version carries a length field, so the length is the only
@@ -299,6 +314,7 @@ _KNOWN_VERSIONS = (0x02, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)
 # a record. v0x0D is the 44 B + 47 B-slot grid, gated in the body decode.
 _FIXED_SIZES: dict[int, tuple[int, ...]] = {
     0x02: (1559,),
+    0x04: (2329,),
     0x06: (4163,),
     0x07: (4395,),
     0x08: (3521, 4579),
@@ -604,16 +620,17 @@ def _parse_v0a_body(
         "lat/lon/HAE) on v=0x06/07/08/0A/0B/0D, time-system-consistent and "
         "NMEA/LG290P-grounded; wls_fail_code = F3 FailCode. v=0x0D per-SV WLS "
         "records (PRN hardware-verified); v=0x0A EM9190 [488:554] state-flag "
-        "region. v=0x02 (MDM9200, no F3 in corpus) decodes fcount/fcount_ref "
-        "only"
+        "region. v=0x02 (MDM9200, no F3 in corpus) and v=0x04 (MDM9x35, "
+        "fcount = F3 'Gps_MeasBlk FC'; failed fixes only) decode "
+        "fcount/fcount_ref only"
     ),
-    version=11,
+    version=12,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Eight versions observed, attributed by chipset: v=0x02 MDM9200, "
-        "v=0x06 MDM9x30 (EM7455), v=0x07 MDM9x07 (EG25-G), v=0x08 "
+        "Nine versions observed, attributed by chipset: v=0x02 MDM9200, "
+        "v=0x04 MDM9x35 (Netgear AC791L), v=0x06 MDM9x30 (EM7455), v=0x07 MDM9x07 (EG25-G), v=0x08 "
         "SDX20/MDM9150/MDM9250, v=0x0A SDX55, v=0x0B Inseego M3100, v=0x0C "
         "T99W373, v=0x0D SDX62. The record is a PACKED struct: [1:5] u32 "
         "`fcount` equals the FC= argument of the firmware's nf_wls.c F3 print "
@@ -621,7 +638,11 @@ def _parse_v0a_body(
         "v=0x0D 163/163 (RM520N-GL), v=0x0A 94/94 + 240 (RM500Q-AE), v=0x08 "
         "256/256 (MDM9250), v=0x07 354/354 (EG25-G), v=0x0B 5/5 + 443/461 "
         "(Inseego M3100), v=0x0C 179/179 (T99W373); v=0x06 (EM7455) co-emits "
-        "nf_navsolution.c 'Clock Adj: FC=' 155/155. [5:9] `fcount_ref` is a "
+        "nf_navsolution.c 'Clock Adj: FC=' 155/155; v=0x04 (AC791L, no "
+        "nf_wls result print on that build) equals mc_gnssmeasreport.c "
+        "'Gps_MeasBlk(0) - N SVs, FC %u' 755/755 + 187/187 over two sessions, "
+        "and that FC is the co-emitted 0x1478 v0x01 f_count + meas_fc_offset. "
+        "[5:9] `fcount_ref` is a "
         "second ms counter at a constant per-session offset; on v=0x0A and "
         "v=0x0B it equals q_TimeTickVal of the nf_sensors_api.c 'NF sensors: "
         "time info valid = %d, q_TimeTickVal = %d' print (RM500Q-AE 220/220, "
@@ -688,7 +709,7 @@ def _parse_v0a_body(
         "of ext_f32_* are not established. "
         "Length checks: the fixed-size versions return None (registry WARN) "
         "on a length below their attested size that is not itself attested "
-        "(v0x02 1559, v0x06 4163, v0x07 4395, v0x08 3521/4579, v0x0A 4641, "
+        "(v0x02 1559, v0x04 2329, v0x06 4163, v0x07 4395, v0x08 3521/4579, v0x0A 4641, "
         "v0x0B 9530, v0x0C 9538 B; longer payloads are accepted, and an "
         "off-size v0x0A keeps its body undecoded). A v=0x0D record that is "
         "not the 44 B preamble + a whole number of 47 B slots, or any record "

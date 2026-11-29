@@ -175,6 +175,8 @@ and 75B forms (SDX55: EM9190 / M2000) carry just ``compact_status``.
     gts_raw_43: int | None = None      # [43]
     gts_raw_u32_48: int | None = None  # [48:52], 0..4 observed
     gts_raw_52_75: bytes | None = None  # [52:75]: [67:75] live on v0x06
+    # v0x09 (SDX72 FX4200) only: the 10 bytes past the 75 B v0x08 record.
+    gts_raw_75_85: bytes | None = None  # [75:85]: rare live runs, F3 silent
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -200,7 +202,7 @@ and 75B forms (SDX55: EM9190 / M2000) carry just ``compact_status``.
                     'v8_raw_u32_35', 'v8_raw_i32_44', 'timer_19m2',
                     'full_hdr_raw', 'full_trailer_raw', 'gts_raw_2_6',
                     'gts_raw_25', 'gts_raw_34', 'gts_raw_43',
-                    'gts_raw_u32_48', 'gts_raw_52_75'):
+                    'gts_raw_u32_48', 'gts_raw_52_75', 'gts_raw_75_85'):
             val = getattr(self, key)
             if val is not None:
                 d[key] = val.hex() if isinstance(val, bytes) else val
@@ -240,7 +242,12 @@ _GTS_FULL_LEN = 75  # the attested event-0x09 size, through the raw tail
 # Versions whose event 0x09 is the GTS time record: v0x08 (SDX62/SDX72) and
 # v0x06 (SDX55: the same 75 B body, printed by gts.c:5993 GetGtsTime and
 # matching it byte-exact).
-_GTS_TIME_VERSIONS = (0x06, 0x08)
+# v0x09 (SDX72 FX4200, HLA-2.27.1): the same record grown to 85 B — the v0x08
+# offsets carry over unchanged, grounded on that firmware's ``gts.c:1684
+# ClientUp`` and ``gts_log.c:2438 TimeBuff`` prints (it never fires
+# GetGtsTime). The extra [75:85] is surfaced raw.
+_GTS_TIME_VERSIONS = (0x06, 0x08, 0x09)
+_V9_GTS_LEN = 85
 # Events whose header is `<ver> <ev> <b2> <u64 timer @[3:11]>` (v0x04/v0x05).
 _TIMER_EVENTS_V45 = (0x04, 0x01)
 _EVENT_TIMER_V6 = 0x04  # `06 04 00 01 <u64 timer @[4:12]>`
@@ -253,9 +260,12 @@ _EVENT_TIMER_V6 = 0x04  # `06 04 00 01 <u64 timer @[4:12]>`
 # For each attested (version, event) a payload is accepted when its size is an
 # attested size or LONGER than every attested size; a shorter, unattested size
 # cannot be told apart from a truncated record and returns None (registry
-# WARN). (version, event) pairs not listed here are passed through as before.
-# Every (version, event, size) seen in a 1,814-record cross-check over 14
-# small captures matches this table.
+# WARN). On v0x04-v0x08, (version, event) pairs not listed here are passed
+# through as before. Every (version, event, size) seen in a 1,814-record
+# cross-check over 14 small captures matches this table.
+# v0x09 is CLOSED: its rows below are every event in every v0x09 capture (51
+# captures / 147,782 records, all Inseego FX4200), so an unlisted v0x09 event
+# returns None (registry WARN) instead of passing through unchecked.
 _EVENT_SIZES: dict[tuple[int, int], tuple[int, ...]] = {
     (0x04, 0x01): (432,), (0x04, 0x03): (7,), (0x04, 0x04): (15,),
     (0x04, 0x08): (15,), (0x04, 0x09): (50,), (0x04, 0x0c): (2,),
@@ -265,16 +275,26 @@ _EVENT_SIZES: dict[tuple[int, int], tuple[int, ...]] = {
     (0x08, 0x01): (465, 602), (0x08, 0x09): (75,), (0x08, 0x0c): (3,),
     (0x08, 0x0e): (4,), (0x08, 0x0f): (11,), (0x08, 0x10): (600, 5976, 7013),
     (0x08, 0x14): (4,),
+    # v0x09: Inseego FX4200 (SDX72). Each event has one size on every record
+    # of all 51 v0x09 captures (147,782 records): 0x09 85 B x136,948,
+    # 0x0c 3 B x8,574, 0x10 10532 B x1,077, 0x01 602 B x901, 0x14 4 B x145,
+    # 0x0f 11 B x130 (15 captures), 0x0e 4 B x2, 0x12 45 B x5 (5 captures).
+    (0x09, 0x01): (602,), (0x09, 0x09): (85,), (0x09, 0x0c): (3,),
+    (0x09, 0x0e): (4,), (0x09, 0x0f): (11,), (0x09, 0x10): (10532,),
+    (0x09, 0x12): (45,), (0x09, 0x14): (4,),
 }
+# Versions whose event table is complete: an unlisted event is rejected.
+_CLOSED_EVENT_VERSIONS = (0x09,)
 
 
 def _truncated(version: int, data: bytes) -> bool:
-    """True when ``data`` is shorter than its (version, event) record."""
+    """True when ``data`` is shorter than its (version, event) record, or is an
+    event a closed version (``_CLOSED_EVENT_VERSIONS``) never emits."""
     if len(data) < 2:
         return True
     sizes = _EVENT_SIZES.get((version, data[1]))
     if sizes is None:
-        return False
+        return version in _CLOSED_EVENT_VERSIONS
     return len(data) not in sizes and len(data) < max(sizes)
 
 
@@ -325,7 +345,7 @@ def _decode_v4_full_entries(data: bytes) -> list[dict[str, int]]:
     wigle_direct=True,
     wigle_roles=("signal",),
     description="GNSS Global Time Services (GTS) events — compact (15B/3B SysFN/status) and full (432B/75B GTS time-tag array) forms, version-dependent (not an LTE ML1 measurement report)",
-    version=11,
+    version=13,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -388,7 +408,20 @@ def _decode_v4_full_entries(data: bytes) -> list[dict[str, int]]:
         "(v6 16B) is the low word of a u64 timer measured at exactly 19.200 MHz "
         "(timer_19m2); the live bytes the parser used to discard (432B header "
         "[11:26] / trailer / slot reserved runs, GTS-time [2:6]/[25]/[34]/[43]/"
-        "[48:75]) are surfaced raw."
+        "[48:75]) are surfaced raw. "
+        "v0x09 (SDX72 Inseego FX4200, HLA-2.27.1; 15 captures, 39,087 records): "
+        "the event-0x09 GTS time record grown to 85 B with the v0x08 offsets "
+        "unchanged. This firmware never fires GetGtsTime; joined on the u64 "
+        "ustmr, `gts.c:1684 ClientUp W %d Ms %d <B us> <Tu us> U 0x%llx S %d` "
+        "matches W/Ms/Tsrc/B/Tu 708/708 over a sky-check and a cold-start "
+        "capture (Tu prints saturate at 0xFFFFFFFF when Tu*1e6 overflows u32, "
+        "26 records at Tsrc 18) and `gts_log.c:2438 TimeBuff Tsrc W Ms B(us) "
+        "Tu(ms) U FC` matches Tsrc/W/Ms/B/Tu/FC 43/43; fcount also equals "
+        "`gts.c:7619 CalcUstmrAtFCount` FCount + dUSTMR/19200 on 759/759 "
+        "sky-check records. [75:85] is surfaced raw as gts_raw_75_85. Every "
+        "v0x09 event has one size on all 51 v0x09 captures (147,782 records): "
+        "0x09 85, 0x0c 3, 0x10 10532, 0x01 602, 0x14 4, 0x0f 11, 0x0e 4, 0x12 "
+        "45 B; a shorter record, or an event outside that set, is rejected."
     ),
     source_url="",
     issues=(),
@@ -402,13 +435,14 @@ def _decode_v4_full_entries(data: bytes) -> list[dict[str, int]]:
     # + v11 (per-byte layout audit): timer_19m2, full_hdr_raw, full_trailer_raw,
     #   gts_raw_2_6, gts_raw_25, gts_raw_34, gts_raw_43, gts_raw_u32_48,
     #   gts_raw_52_75 = 9 more.
-    fields_identified=31,
-    fields_parsed=31,
+    #   + v12: gts_raw_75_85 (v0x09 tail) = 1 more.
+    fields_identified=32,
+    fields_parsed=32,
     field_invariants={
-        "version": {"enum": [0x04, 0x05, 0x06, 0x08]},
+        "version": {"enum": [0x04, 0x05, 0x06, 0x08, 0x09]},
         "payload_size": {"enum": [
-            2, 3, 4, 7, 8, 11, 15, 16, 39, 42, 50, 56, 57, 65, 73, 75,
-            432, 433, 465, 600, 602, 3178, 5976, 7013,
+            2, 3, 4, 7, 8, 11, 15, 16, 39, 42, 45, 50, 56, 57, 65, 73, 75,
+            85, 432, 433, 465, 600, 602, 3178, 5976, 7013, 10532,
         ]},
     },
 )
@@ -451,14 +485,21 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
         is set and the body is left undecoded. Their sizes are silicon-keyed
         (0x01 is 465B on SDX62 but 602B on SDX72; 0x10 is 5976B vs 7013B),
         which is exactly why the event byte, not the size, is the key.
-    Returns None for payloads shorter than 2 bytes, and for a payload
+    Version 9 (SDX72: Inseego FX4200 HLA-2.27.1) — v0x08 with event 0x09
+      grown to 85B: the same offsets, F3-confirmed on that firmware's
+      ``gts.c:1684 ClientUp`` (W/Ms/Tsrc/B/Tu 708/708) and
+      ``gts_log.c:2438 TimeBuff`` (+FC, 43/43) prints; the extra [75:85] is
+      ``gts_raw_75_85``. Other events (0x01 602B, 0x10 10532B, 0x0c 3B,
+      0x0e/0x14 4B, 0x0f 11B, a rare 45B 0x12) are structural.
+    Returns None for payloads shorter than 2 bytes, for a payload
     shorter than the attested record size of its (version, event-byte) pair —
-    a truncated record (see ``_EVENT_SIZES``).
+    a truncated record (see ``_EVENT_SIZES``) — and, on v0x09, for an event
+    outside its complete table.
     """
     if len(data) < 2:
         return None
     version = data[0]
-    if version not in (0x04, 0x05, 0x06, 0x08):
+    if version not in (0x04, 0x05, 0x06, 0x08, 0x09):
         return None
     if _truncated(version, data):
         return None
@@ -488,6 +529,7 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
     gts_raw_43: int | None = None
     gts_raw_u32_48: int | None = None
     gts_raw_52_75: bytes | None = None
+    gts_raw_75_85: bytes | None = None
 
     # Byte [1] is the GTS event type on every version (see _EVENT_SIZES).
     gts_event_type = data[1]
@@ -560,6 +602,15 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
             if len(data) >= _GTS_FULL_LEN:
                 gts_raw_u32_48 = unpack_from('<I', data, 48)[0]
                 gts_raw_52_75 = data[52:_GTS_FULL_LEN]
+            if version == 0x09 and len(data) >= _V9_GTS_LEN:
+                # v0x09's 10 extra bytes. Named by no F3 site; zero on
+                # valid-time records except rare live runs, so raw.
+                # [75] is the v0x08 record end, not a field boundary here: on
+                # the commonest live form one rising u32 sits at [69:73] and
+                # again at [73:77], so its second copy spans both raw runs
+                # (gts_raw_52_75[21:] + gts_raw_75_85[:2]). A rarer form has
+                # live u32s at [65:69] and [81:85]. Every byte stays exposed.
+                gts_raw_75_85 = data[_GTS_FULL_LEN:_V9_GTS_LEN]
 
     return Diag0x18AE(
         log_time=log_time,
@@ -590,4 +641,5 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
         gts_raw_43=gts_raw_43,
         gts_raw_u32_48=gts_raw_u32_48,
         gts_raw_52_75=gts_raw_52_75,
+        gts_raw_75_85=gts_raw_75_85,
     )

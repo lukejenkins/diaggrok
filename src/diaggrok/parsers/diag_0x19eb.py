@@ -62,10 +62,11 @@ fraction), and range-rate are all decoded via the shared struct.
 =========================================================================
 F3 grounding of v0x01 against its own prints
 =========================================================================
-v0x01 is the ONLY version fleet-wide (51,382 records, byte0 == 0x01 on
-every sidecar: SDX55 RM500Q-AE / FN980 / EM9190 / SIM8202G-M2, SDX62
-RM520N-GL / CFW-3212 / EM9291, SDX65 Inseego M3100). The L5 record is
-grounded against its OWN firmware prints, on three builds:
+v0x01 is the version on every chipset except the SDX72 Inseego FX4200 (v0x02,
+next section): 51,382 records, byte0 == 0x01 on SDX55 RM500Q-AE / FN980 /
+EM9190 / SIM8202G-M2, SDX62 RM520N-GL / CFW-3212 / EM9291, SDX65 Inseego
+M3100. The L5 record is grounded against its OWN firmware prints, on three
+builds:
 
 * **SDX55 RM500Q-AE (plaintext 0x79, 129/129 records, FC-joined).**
   ``mc_gnssmeasreport.c:8342 'L5 Gps_MeasBlk - N SVs,FC,Wk,Ms,CB,TMs,Src 8
@@ -132,6 +133,52 @@ silent on every 0x19EB field. QCSuper and SCAT do not decode 0x19EB.
 No 0x19EB instance of ``mc_gnssmeasreport.c 'Log packet id|SvCnt'`` exists
 in the corpus. CFW-3212: no build-matched message database, so no F3.
 
+=========================================================================
+v0x02: SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``
+=========================================================================
+The FX4200 writes byte 0 = 0x02 across its whole GNSS measurement family
+(0x1477 L1 bumps 0x00 -> 0x02 too, so on this build the version byte no
+longer tells L1 from L5; the log code does). The layout is unchanged. Before
+parser v9 every one of these records was rejected by the version gate.
+Corpus: 5,447 records, every one ``32 + 70 * N`` (N 20..35; 9 sizes 1432 ..
+2482 B). Grounded on three FX4200 captures (631 records) plus a fourth for the
+stale tail:
+
+* Header vs F3 ``mc_msg.c:1391 'GPSClockEst: FCount, Wk, Ms, ClkBiasMs,
+  TuncMs, FreqB, FreqU'`` (plaintext 0x79), joined on (Wk, Ms): FreqB / FreqU
+  exact on 627 / 628 and 626 / 628 (clock-state transition rows); time_bias
+  and Tunc equal to <= 1e-5 ms on 527 / 628, and every residual is <= 3.2e-4
+  ms (ClockEst samples the clock model slightly later). ClockEst's FCount is
+  offset: f_count - FCount == the ``Coff`` of ``mc_gnssmeasreport.c:8238``.
+* ``0x60`` events (no arming, no qdb), joined to the adjacent record on two
+  captures: ``EVENT_GNSS_TLE_TIME_UPDATE_C`` (1951) u16@9 / u32@11 ==
+  ``gps_week`` / ``gps_milliseconds`` **499 / 499**;
+  ``EVENT_GNSS_ME_MULTIPATH_ENV_IND`` (3204) u32@4 == ``f_count`` - Coff
+  **499 / 499**.
+* Header == the co-emitted 0x1477 v0x02 header (FC, Wk, Ms, Tunc, FreqB,
+  FreqU) **631 / 631**. 0x1477 v0x02 is exact against ``L1Gps_MBlk``
+  (mc_gnssmeasreport.c:7113). ``l5_group_delay_ms`` is 0.0 on 631 / 631 and
+  time_bias == the L1 CB unshifted, as on SDX62. Tunc is in **ms**.
+* Per-SV: no per-SV L5 F3 print exists on this build. There is one
+  ``GPS_jobdone_L5_TRK`` and one ``Releasing L5 Dedicated Resource`` in three
+  captures, ``Shallow done handler … Band`` is always 0, and there is no
+  ``mc_peak`` Job CNo print. Slot fields are grounded by the shared 0x1477
+  struct plus the L1/L5 physics control: on 296 / 296 populated slots, az / el
+  are byte-identical and ``unfiltered_meas_integral`` equal to the same-FC,
+  same-PRN 0x1477 slot, and C/N0 differs on 294 / 296 (not an L1 copy).
+* ``sv_count``: no direct F3 count on this build. ``sm_api.c:756 MeasBlk
+  System[1] NumSvs`` matched 316 / 316 on one capture only because both sides
+  were the constant 9. On two more captures it reads 5 / 10 / 11 against 10 /
+  13 / 15. It is NOT an L5 count oracle (cf. the System[8] negative above).
+  The populated predicate still holds: in-report slots are states 0 / 1 / 5
+  with C/N0 > 0 only at state 5.
+* Stale tail recurs on SDX72: a ``sv_count == 6`` record carries PRN 32 /
+  state 5 / C/N0 122.94 and 245.83 dB-Hz at tail slots 8 and 24 (fixture
+  ``gnss_19eb_fx4200_sdx72_v02_tailtrap.bin``). ``in_report`` rejects them.
+  In two FX4200 cold / warm captures ``sv_count`` is 0 on every record
+  (409 / 409, 117 / 117) and slot 0 is tail garbage.
+* Black-box (QCSuper / SCAT): no 0x19EB decoder.
+
 Log name: LOG_GNSS_GPS_L5_MEASUREMENT_REPORT_C
 """
 from __future__ import annotations
@@ -164,6 +211,11 @@ _L5_HDR_FIELDS = [
 
 _SV_SZ = calcsize(_GPS_SV_FMT)
 assert _SV_SZ == 70
+
+# v0x01 (SDX55 .. SDX65) and v0x02 (SDX72 Inseego FX4200) share one layout;
+# see the module docstring for the v0x02 grounding. 0x1477 L1 is v0x00/v0x02,
+# so a lone 0x02 does not tell L1 from L5 — the log code does.
+_SUPPORTED_VERSIONS = (0x01, 0x02)
 
 @dataclass
 class Gnss19EBL5Sv:
@@ -252,12 +304,13 @@ class Diag0x19EB:
     SIM8202G-M2), SDX62 (RM520N-GL, CFW-3212), SDX65 (EM9291,
     Inseego M3100) all emit ``size = 32 + N*70`` at version 0x01.
 
-    ``version`` (header byte 0) is the discriminator — observed == 0x01
-    across all corpus emissions (0x1477 L1 is 0x00); a hard rejection guard
-    fails fast on any other value (silent-mis-parse protection).
+    ``version`` (header byte 0) is 0x01 on SDX55 / SDX62 / SDX65 and 0x02 on
+    the SDX72 Inseego FX4200 (same layout, see the module docstring); a hard
+    rejection guard fails fast on any other value (silent-mis-parse
+    protection).
     """
     log_time: int
-    version: int              # [0] — corpus-invariant 0x01 (0x1477 L1 is 0x00)
+    version: int              # [0] — 0x01 (SDX55..SDX65) or 0x02 (SDX72 FX4200)
     f_count: int
     gps_week: int
     gps_milliseconds: int
@@ -319,7 +372,7 @@ class Diag0x19EB:
 @register(0x19EB, domain="gnss",
     name="0x19EB",
     description="LOG_GNSS_GPS_L5_MEASUREMENT_REPORT — 32B header + N*70B per-SV slots; per-SV body is the shared 0x1477 GpsSv struct (CN0/az/el/pseudorange/carrier-phase/range-rate)",
-    version=8,
+    version=9,
 
     author="Luke Jenkins", author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -347,19 +400,24 @@ class Diag0x19EB:
         "Job 17). SDX62 RM520N-GL epoch header Wk/Ms 108/108. sv_count is the "
         "L5 report size; populated is report-scoped and CNo>0 (a state==5 "
         "rule would drop the M3100's state-7 measurements and admit stale-tail "
-        "garbage, e.g. 653 dB-Hz)."
+        "garbage, e.g. 653 dB-Hz). v0x02 (Inseego FX4200 SDX72, 5,447 "
+        "records, all 32+70N): same layout; header == GPSClockEst "
+        "Wk/Ms/FreqB/FreqU (time_bias/Tunc within 3.2e-4 ms), == 0x60 "
+        "EVENT_GNSS_TLE_TIME_UPDATE_C Wk/Ms and ME_MULTIPATH_ENV_IND FC-Coff "
+        "499/499, == 0x1477 v0x02 header 631/631; group delay 0. Slots by "
+        "transfer + L1/L5 physics (az/el/integer-ms == 0x1477 296/296). No "
+        "per-SV L5 F3 and no sv_count F3 on this build."
     ),
     issues=(),
     primary_issue=None,
     fields_identified=19, fields_parsed=19,
-    field_invariants={"version": {"enum": [0x01]}},
+    field_invariants={"version": {"enum": list(_SUPPORTED_VERSIONS)}},
     )
 def parse_0x19eb(log_time: int, data: bytes) -> Diag0x19EB | None:
     n = len(data)
     if n < _L5_HDR_SZ + _SV_SZ:  # need header + at least one entry
         return None
-    if data[0] != 0x01:         # version gate: 0x1477 L1 is 0x00
-
+    if data[0] not in _SUPPORTED_VERSIONS:  # version gate (see _SUPPORTED_VERSIONS)
         return None
     body_len = n - _L5_HDR_SZ
     if body_len % _SV_SZ != 0:

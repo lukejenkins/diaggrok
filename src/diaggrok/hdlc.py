@@ -978,6 +978,19 @@ _QSH_TRACE_HDR_LEN = 16      # == qsr4._QSH_TRACE_HEADER_LEN
 # rather than letting each hold its own copy of the layout.
 _QSH_TRACE_HDR_FMT = "<BBHHHII"
 
+# 0x79 DIAG_EXT_MSG_F, for the scan-pass per-ss_id census. Layout as in
+# ``f3._parse_ext_msg_f`` (the decode authority): cmd, ts_type, num_args, drop,
+# ts u64 @4, line u16 @12, ss_id u16 @14, ss_mask u32 @16.
+_EXT_MSG_CMD = 0x79
+_EXT_MSG_SS_ID_OFF = 14
+_EXT_MSG_SS_ID_END = _EXT_MSG_SS_ID_OFF + 2
+
+
+def _ss_id_of(frame_no_crc: bytes, base: int = 0) -> int:
+    """The u16 LE ss_id of a 0x79 frame starting at ``base`` (length pre-checked)."""
+    off = base + _EXT_MSG_SS_ID_OFF
+    return frame_no_crc[off] | (frame_no_crc[off + 1] << 8)
+
 
 def _tally_qsh_trace(stats: "HdlcStats", frame_no_crc: bytes) -> None:
     """Accrue the scan-pass 0x9D tallies from one QSH-trace frame.
@@ -1085,6 +1098,14 @@ class HdlcStats:
     # is two bytes of a mis-framed run: a code seen with 0 here is framing
     # residue, not a code. Empty when nobody checked.
     log_codes_crc_ok: Counter[int] = field(default_factory=Counter)
+    # ss_id (u16 at body offset 14) of every checked, CRC-valid plaintext 0x79
+    # DIAG_EXT_MSG_F frame, bare or 0x98-wrapped, under the same ``crc_census``
+    # rule. An F3 site's ss_id is fixed at compile time, so a per-build
+    # grounding of ss_id to image says which processor printed the line. That
+    # is what tells a stalled MPSS path (Linux daemons still printing F3) from a
+    # live one when the 0x79 count alone looks the same. Empty when nobody
+    # checked; a frame too short to hold an ss_id is not counted.
+    ext_msg_ss_ids_crc_ok: Counter[int] = field(default_factory=Counter)
     log_records: int = 0
     log_records_from_wrapper: int = 0
     crc_ok: int = 0
@@ -1322,17 +1343,45 @@ class HdlcStats:
         return lines
 
 
+_HDLC_ESC = b"\x7d"
+
+
 def hdlc_unescape(frame: bytes) -> bytes:
-    """Remove HDLC escape sequences (0x7D + byte XOR 0x20)."""
-    out = bytearray()
-    i = 0
-    while i < len(frame):
-        if frame[i] == 0x7D and i + 1 < len(frame):
-            out.append(frame[i + 1] ^ 0x20)
-            i += 2
+    """Remove HDLC escape sequences (0x7D + byte XOR 0x20).
+
+    Left to right: ``7D X`` becomes ``X ^ 0x20`` for ANY ``X`` (a second 0x7D
+    included, giving 0x5D), and a lone 0x7D that ends the frame is kept as-is.
+
+    Cost is one Python iteration per ESCAPE, not per byte: the scan for
+    0x7D runs in C (``bytes.split``). The per-byte loop this replaced took 92%
+    of a pcap-session corpus walk. An escape-free ``bytes`` frame, the common
+    case, is returned without a copy.
+    """
+    if not isinstance(frame, (bytes, bytearray)):
+        frame = bytes(frame)
+    if _HDLC_ESC not in frame:
+        return bytes(frame)
+    parts = frame.split(_HDLC_ESC)
+    out = bytearray(parts[0])
+    n = len(parts)
+    k = 1
+    while k < n:
+        part = parts[k]
+        if part:
+            # 7D X: X is this part's first byte; the rest holds no 0x7D.
+            out.append(part[0] ^ 0x20)
+            out += part[1:]
+            k += 1
+        elif k + 1 < n:
+            # 7D 7D: the second 0x7D is the escaped DATA byte (-> 0x5D), so it
+            # opens no escape of its own and the part after it is literal.
+            out.append(0x5D)
+            out += parts[k + 1]
+            k += 2
         else:
-            out.append(frame[i])
-            i += 1
+            # A lone 0x7D ending the frame has nothing to escape: keep it.
+            out.append(0x7D)
+            k += 1
     return bytes(out)
 
 
@@ -1614,6 +1663,11 @@ def _process_frame(
     if opcode == _QSH_TRACE_CMD:
         _tally_qsh_trace(stats, body)
 
+    if opcode == _EXT_MSG_CMD:
+        if checked and crc_valid and len(body) >= _EXT_MSG_SS_ID_END:
+            stats.ext_msg_ss_ids_crc_ok[_ss_id_of(body)] += 1
+        return None
+
     if opcode == 0x10:
         if drop_desync and len(body) >= _LOG_F_MIN_LEN and _is_len_desync(body):
             stats.desync_dropped += 1
@@ -1632,6 +1686,9 @@ def _process_frame(
         stats.inner_0x98_opcodes[body[wrap_off]] += 1
         if checked and crc_valid:
             stats.inner_0x98_opcodes_crc_ok[body[wrap_off]] += 1
+            if (body[wrap_off] == _EXT_MSG_CMD
+                    and len(body) - wrap_off >= _EXT_MSG_SS_ID_END):
+                stats.ext_msg_ss_ids_crc_ok[_ss_id_of(body, wrap_off)] += 1
         if body[wrap_off] == _QSH_TRACE_CMD:
             # On SDX72-class parts EVERY record is 0x98-wrapped, so a
             # top-level-only tally misses all of that part's QSH.

@@ -39,6 +39,10 @@ LOG_CM_SS_MSIM_EVENT                = 0x184E  # CM Serving-System MSIM event —
 LOG_GNSS_ME_BDS_B2B                 = LOG_CM_SS_MSIM_EVENT  # legacy alias: the "BDS B2b" name has no source and does not fit the data
 LOG_IPA_FLT_RULE_TABLE_DUMP         = 0x1855  # IPA filter-rule table dump; not GNSS L1C
 LOG_IPA_RT_RULE_TABLE_DUMP          = 0x1856  # IPA routing-rule table dump; not GNSS B1C
+LOG_IMS_DPL_SIP_REG_STATUS_TICK_1858 = 0x1858  # IMS data-path tick marker, 7B v=0x03 constant; index name GSM->WCDMA reselect end does not fit
+LOG_ATUNER_CLOSED_LOOP_DATA         = 0x19B8  # RF antenna-tuner closed-loop measurement, 227B v=0x03, F3-grounded
+LOG_RF_DEVICE_TABLE_B990            = 0xB990  # RF device table dump, N x 20B elements id 0x80+k; v0x00 SDX55 / v0x01 SDX65
+LOG_PAIRED_INTERVAL_RING_B85C       = 0xB85C  # periodic 500ms report, 9B hdr + 28B elems or 50-slot ring dump, v0x01 SDX65
 # Deprecated aliases: the GNSS names below have no source.
 LOG_GNSS_ME_GPS_L1C                 = LOG_IPA_FLT_RULE_TABLE_DUMP
 LOG_GNSS_ME_BDS_B1C                 = LOG_IPA_RT_RULE_TABLE_DUMP
@@ -153,12 +157,13 @@ LOG_LTE_NAS_ESM_PLAIN_OTA_IN_MSG    = 0xB0E2
 LOG_LTE_NAS_ESM_PLAIN_OTA_OUT_MSG   = 0xB0E3
 LOG_LTE_NAS_EMM_PLAIN_OTA_IN_MSG    = 0xB0EC
 LOG_LTE_NAS_EMM_PLAIN_OTA_OUT_MSG   = 0xB0ED
+LOG_LTE_NAS_EMM_USIM_CARD_MODE      = 0xB0EF  # IMSI + EF_EPSLOCI snapshot
 
 # Log codes observed on an EM7511 (MDM9250) during airplane-mode and
 # SIM power-cycle transitions.
 LOG_MISC_18F8                       = 0x18F8  # v0x01 20B + v0x02 dual-shape; subsystem is not GNSS per F3
 LOG_GNSS_STATE_197F                 = 0x197F  # 4B fixed, RF state flag
-LOG_GNSS_STATE_1980                 = 0x1980  # 4B fixed, RF state flag
+LOG_GNSS_STATE_1980                 = 0x1980  # 4B RF state word; v03 = DPD job-result batch
 LOG_CODE_7150                       = 0x7150  # 19B fixed, range/misc
 LOG_LTE_NAS_ESM_B0E0                = 0xB0E0  # variable, NAS/ESM OTA incoming twin of 0xB0E1
 LOG_LTE_NAS_ESM_B0E1                = 0xB0E1  # 33B fixed, NAS/ESM sibling
@@ -188,6 +193,9 @@ LOG_QTRACE_MESSAGES                 = 0x1FE8
 # 2G / GPRS signalling
 LOG_GPRS_MAC_SIGNALLING_MESSAGE     = 0x5226  # GPRS MAC-layer signalling (PACCH/PBCCH/PCCCH)
 
+# WMS cell broadcast (logged in the GSM range on every RAT)
+LOG_GSM_WMS_CB_RECEIVE              = 0x5384  # received TS 23.041 CBS page, 88B (CMAS/WEA, ETWS)
+
 # 2G / GSM-GPRS (equipment-ID 0x5). The subsystem is identified by the
 # osmo-qcdiag log-code table: the 0x5xxx range is not in diaggrok's standard
 # family map, but equip-id 0x5 is the legacy GSM/GPRS stack. On 5G-only parts
@@ -199,6 +207,7 @@ LOG_GPRS_MAC_SIGNALLING_MESSAGE     = 0x5226  # GPRS MAC-layer signalling (PACCH
 LOG_GSM_L2_STATE                    = 0x50C8  # GSM L2 (LAPDm) state; byte0 marker {0,3} = L2 state
 LOG_GSM_RR_SIGNALING_MESSAGE        = 0x512F  # GSM RR L3 on BCCH/CCCH: byte0 channel (0x81 BCCH, 0x83 CCCH), byte1 RR msg type, byte2 L3 len
 LOG_GPRS_RLC_UL_STATS               = 0x5202  # GPRS RLC uplink statistics (46B)
+LOG_GPRS_DSDS_AIR_INTERFACE_SUMMARY = 0x5C31  # 51B v1: GSM TDMA FN @1 (clock-fit verified), state @5
 LOG_GPRS_RLC_DL_STATS               = 0x520A  # GPRS RLC downlink statistics (47B)
 LOG_GPRS_LLC_ME_INFO                = 0x5212  # GPRS LLC ME info (TLLI, encryption); poison 0xFFFFFFFF@2 = unassigned TLLI
 LOG_GPRS_LLC_5213                   = 0x5213  # GPRS LLC per-SAPI state (0x5213–0x521A LLC block); index 1/3/5/7/9/11 = LLC SAPIs
@@ -249,6 +258,15 @@ LOG_ML1_1DD9                        = 0x1DD9  # 16+88*N v=0x00 ML1 count-prefixe
 LOG_NR5G_ML1_1DDF                   = 0x1DDF  # 317B v=0x00 NR5G ML1 RAT-switch report
 LOG_LTE_NR5G_SIG_B364               = 0xB364  # var 4+N*16 freq-measurement container, marker=0x4000
 LOG_LTE_NR5G_SIG_B06E               = 0xB06E  # 52B v=0x30 LTE/NR5G sig measurement; u16 seq @2, var payload [9:24]
+LOG_LTE_ML1_B070                    = 0xB070  # v=0x02 LTE ML1 (range-inferred) structural: 28B hdr + n x 56B elements, R562L5 SDX62
+LOG_LTE_ML1_B0A9                    = 0xB0A9  # v=0/1 LTE ML1 (range-inferred) structural: 12B hdr + n x 164B (v0) / 204B (v1) elements
+LOG_LTE_ML1_CONN_TX_STATE_B08E      = 0xB08E  # SDX72 (FX4200) LTE connection / UL-Tx state, 16B ver dword 1; state u8@4: 0 = connected (2.5-5 ms before F3 RRCC CONNECTING->CONNECTED 13/13), 2 = UL Tx off (F3 'WWAN Tx 0' within 1.3 ms 13/13)
+LOG_GNSS_POS_EPOCH_1E4D             = 0x1E4D  # SDX72 (FX4200) GNSS per-epoch position-report companion, 52B ver dword 1, 1 Hz; co-fires with F3 loc_pd position report 418/418; float32@5 (0.5 default), flag u8@40; body raw
+LOG_APPS_QMS_LOG_LINE_1E15          = 0x1E15  # SDX72 (FX4200) apps-side QMS daemon logcat line, 516B: u32 zero prefix + NUL-terminated text; UTC stamp tracks ts64 to 0.3 ms and GNSS UTC to <1 s
+LOG_SDX72_ALLOC_SNAPSHOT_1E64       = 0x1E64  # SDX72 (FX4200) 16-slot block-allocator usage snapshot, 274B @10 Hz: b = a + 8*blocks, c 16-aligned
+LOG_SDX72_DS_IFACE_EVENT_1E6D       = 0x1E6D  # SDX72 (FX4200) data-services PS-iface event, 221B: ip_family @108, iface 0x8004 @112, event @116 (12 = IPv6 up after RA); tail is stale memory
+LOG_RF_TRM_ASDIV_STATE_1E1D          = 0x1E1D  # SDX72 (FX4200/T99W640) RF/TRM antenna-state (ASDIV) update, 7557B v0; packed band u32@9 + DL/UL channel (LTE EARFCN / NR kHz) + bw code, F3-grounded vs lmtsmgr/NLIC/mc_msgr
+LOG_DS_QMI_WDS_CALL_INFO_1E27        = 0x1E27  # SDX72 (FX4200) data-services QMI WDS call-info, 313B v0; kind u8@1: 1 = call connected (PKT_SRVC_STATUS_IND), 3 = GET_RUNTIME_SETTINGS response (F3-grounded 4/4); kind 3 u32@298 = IPv4 MTU
 LOG_LTE_NR5G_SIG_B093               = 0xB093  # 16B v=0x38 LTE/NR5G sig; u16 idx@10, u16 metric@12, flag u16@14
 LOG_LTE_NR5G_SIG_B0D3               = 0xB0D3  # 75B v=0x01 LTE/NR5G sig; corpus-invariant 0101+zeros snapshot
 LOG_LTE_NR5G_SIG_B0D4               = 0xB0D4  # 294B v=0x01 LTE/NR5G sig frame; marker@20, u16 trailer@292
@@ -285,6 +303,7 @@ LOG_MDM9600_GNSS_MEAS_1440          = 0x1440  # fixed 102B, v=0x32; TOW @+0x35
 LOG_IMS_REGISTRATION_1832           = 0x1832  # IMS registration identity, 148/149B v=0x01
 LOG_IMS_SIP_MESSAGE_156E            = 0x156E  # full SIP message text, var 697-4109B v=0x01, byte1=MO/MT
 LOG_IMS_MESSAGING_IDENTITY_1C9C     = 0x1C9C  # IMS messaging-identity (NAI/MSISDN/ICCID), v=0x02
+LOG_IMS_ICS_TRM                     = 0x1C44  # IMS ICS TRM state change: function-name + TRM-state ASCII, 129B v=0x00
 
 # NR5G log codes
 LOG_NR5G_ML1_MEAS_B897              = 0xB897  # structural
@@ -318,7 +337,13 @@ LOG_NR5G_PDCP_DL_DATA_PDU           = 0xB840  # NR5G PDCP DL Data PDU; 10B hdr(v
 LOG_DIAG_1DA2                       = 0x1DA2  # multi-kind report v=0x01; subsystem unresolved (NR5G-ML1 range vs a GNSS_CC name in public tables); u32 kind@4 selects size {5->140,6->156,0->662}
 LOG_NR5G_ML1_1DDA                   = 0x1DDA  # NR5G ML1 high-rate 146B fixed v=0x04; counter+config+meas
 LOG_PDN_APN_CONTEXT_1CB6            = 0x1CB6  # PDN/APN data-context, 230B fixed v=0x00; embeds APN string
-LOG_B3XX_B368                       = 0xB368  # SDX72 NR5G/LTE serving-cell record, 1768B fixed, 4-byte ver dword 0x3B; hdr cell-identity {arfcn@4, pci@8, rat@12 (1=LTE/2=NR5G), band@16} GROUNDED 6/6 via arfcn↔band↔rat consistency + QMI serving-cell (NR-ARFCN 501390 n41) + SCAT ML1; structured front (5 const 04 02 entries) + dynamic tail; not TLV. Seen only on T99W640/SDX72 (543 captures incl. RM520N-GL/SDX62 x125, RM500Q x50 — none emit it); the 0xB36x band is generationally split — SDX62 emits 0xB360/0xB364, SDX72 emits 0xB368, never overlapping. Sibling 0xB364=LOG_LTE_NR5G_SIG_B364 (decoded freq-meas) ⇒ 0xB368 ≈ the SDX72-gen LTE/NR5G sig/meas occupant of the same band
+LOG_B3XX_B368                       = 0xB368  # SDX72 NR5G/LTE serving-cell record. v0x3D (FX4200, 2244B) = v0x3B hdr shifted +8 by a u64 Cell Global ID @4 (PLMN TBCD<<36|NCI NR, <<28|ECI LTE), F3 CellDB-print grounded 54/57. v0x3B: 1768B fixed, 4-byte ver dword 0x3B; hdr cell-identity {arfcn@4, pci@8, rat@12 (1=LTE/2=NR5G), band@16} GROUNDED 6/6 via arfcn↔band↔rat consistency + QMI serving-cell (NR-ARFCN 501390 n41) + SCAT ML1; structured front (5 const 04 02 entries) + dynamic tail; not TLV. Seen only on SDX72 (T99W640 v0x3B, FX4200 v0x3D; 543 captures incl. RM520N-GL/SDX62 x125, RM500Q x50 — none emit it); the 0xB36x band is generationally split — SDX62 emits 0xB360/0xB364, SDX72 emits 0xB368, never overlapping. Sibling 0xB364=LOG_LTE_NR5G_SIG_B364 (decoded freq-meas) ⇒ 0xB368 ≈ the SDX72-gen LTE/NR5G sig/meas occupant of the same band
+LOG_LTE_ML1_CDRX_B36E               = 0xB36E  # SDX72 (FX4200) LTE ML1 connected-DRX cycle record, 116B v=0x04; kind u8@1 {02,12,22}; sys_time u16@2 SFN*10+sf F3-GROUNDED; kind 0x22 cadence = 320/80 ms long/short CDRX
+LOG_LTE_ML1_SF_BATCH_B370           = 0xB370  # SDX72 (FX4200) LTE ML1 per-subframe batch, 624B v=0x02; hdr sys_time u16@1 F3-GROUNDED (pdcch_sf_irq fr/subfn), seq u16@4; 10 x 60B 1-ms entries
+LOG_GNSS_EPOCH_DETAIL_1DB6          = 0x1DB6  # SDX72 (FX4200) GNSS measurement-epoch per-signal detail, v3; 17B shared hdr (fcount/gps_week/gps_tow_ms F3-GROUNDED) + n x {112B sub0 | 37B sub1}; NOT NR5G ML1 despite the range
+LOG_GNSS_EPOCH_SCALAR_1DB7          = 0x1DB7  # SDX72 (FX4200) GNSS measurement-epoch per-signal scalar, v3; 17B shared hdr + 32B local_ms block (== 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C +5 ms) + n x {sig id, f32}
+LOG_GNSS_EPOCH_VALUES_1E03          = 0x1E03  # SDX72 (FX4200) GNSS measurement-epoch per-signal 8 x f32, v1; 17B shared hdr + n x 36B; sub_id {1,2}
+LOG_LTE_ML1_PAGING_OCCASION_B373    = 0xB373  # SDX72 (FX4200) LTE ML1 idle paging-occasion/DRX-wake, 68B ver dword 1; sys_time u32@4 F3-GROUNDED; kind 0x0010 = one record per PO (640 ms = SIB2 rf64, PO+4 ms vs 0xB0C0 PCCH)
 LOG_NR5G_ML1_B835                   = 0xB835  # NR5G ML1 var record v=0x00; 20B hdr, slot_value@16 keyed by (subtype,freq/slot)
 LOG_NR5G_ML1_B834                   = 0xB834  # NR5G ML1 large var meas-dump v=0x00; 16B hdr, up to 8226B
 LOG_RF_ATUNER_B8A6                  = 0xB8A6  # RF antenna-tuner / RF-front-end (F3: rfcommon_atuner_*/rfdevice_asm/fem, NOT NR5G ML1); fixed 36B v=0x00; marker 0x02 + sig 01 01 62; state@18 + two (id,flag,u16 counter) tuner-param entries @28/@32, SDX55 rxm-g1/m2000/lv55
@@ -326,6 +351,9 @@ LOG_FTM_VER_2_C                     = 0x117C  # 8B header 0x1125 + 3 u16 words; 
 LOG_QMI_LINK_12_RX_PDU              = 0x13A4  # QMUX-framed QMI requests, link 12, shared _qmux_helpers
 LOG_QMI_LINK_12_TX_PDU              = 0x13A5  # QMUX-framed QMI responses, link 12, shared _qmux_helpers
 LOG_LTE_ML1_INTRA_FREQ_CELL         = 0xB191  # v=0x01 108B; EARFCN u16@4 F3-grounded, cell-array tail opaque
+LOG_SECURITY_SSL_HSP_CLIENT_HELLO   = 0x10B0  # TLS ClientHello struct, 91B v=0x00; 10-slot u16-LE suite array + count; F3 10/10
+LOG_SECURITY_SSL_HSP_SERVER_HELLO   = 0x10B1  # TLS ServerHello struct, 71B v=0x00; F3 10/10
+LOG_RESERVED_BOOT_1C84              = 0x1C84  # name table: RESERVED; boot-time record 540B v0x02 / 10B v0x05, body all zero 21/21; NOT NR5G ML1
 
 
 # ── Name resolution (single-sourced for every generated diag-log list) ──

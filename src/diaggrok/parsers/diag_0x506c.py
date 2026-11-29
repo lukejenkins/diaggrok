@@ -37,6 +37,13 @@ byte, ARFCN word, RSSI low byte); they are not a config word.
   - ``l1_sc_irat.c:7470 … sc_pwr=<n>`` (dBm×16, filtered) is within 0.5 dB of
     the next record's mean on 955/1107.
 * **``0x60`` events: absent.** None of these captures carries one.
+* **Firmware (the record's fill routine, read in one EG25-G build).** One
+  routine writes this record and 0x506A from the same per-burst metrics
+  structure. Byte 0 is that routine's first argument, a channel-type value
+  each caller passes (14 call sites; the constants among them are 1, 3, 4, 5
+  and 0x19). The 23-byte slot is the first 23 bytes of the 0x506A slot,
+  field for field. The 0x506A parser lists what the routine shows about each
+  field.
 
 ### Corpus
 

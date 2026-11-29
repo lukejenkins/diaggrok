@@ -61,6 +61,7 @@ from diaggrok.registry import register
     ),
     source_url="",
     issues=(),
+    ascii_kinds=("config-token",),  # operator/APN DNS labels (t-mobile) in the 5GSM OTA; 0xB0E2 precedent, slice 22
     primary_issue=None,
     fields_identified=8,
     fields_parsed=8,

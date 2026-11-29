@@ -102,7 +102,10 @@ _DGE1_MAGIC = b"DGE1"
 
 def _looks_like_pcap(data: bytes) -> bool:
     """True if ``data`` starts with a pcapng SHB or a classic-pcap magic."""
-    return data.startswith(_PCAPNG_SHB) or data.startswith(_PCAP_CLASSIC_MAGICS)
+    # Slice first: an ``mmap.mmap`` has no ``startswith`` but its slices are
+    # ``bytes``.
+    head = data[:8]
+    return head.startswith(_PCAPNG_SHB) or head.startswith(_PCAP_CLASSIC_MAGICS)
 
 
 class UnknownFormatError(ValueError):
@@ -667,8 +670,42 @@ def _has_crc_valid_frame(head: bytes) -> bool:
     return False
 
 
+# Slice size for walking an HDLC stream held in a non-``bytes`` buffer.
+_BUFFER_CHUNK = 1 << 20
+
+
+def _iter_hdlc_buffer(data, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
+    """Walk an HDLC stream from ``data[start:]`` without copying all of it.
+
+    ``bytes`` / ``bytearray`` go straight to the split-based walker (its
+    behaviour is unchanged). Any other buffer -- an ``mmap.mmap`` above all --
+    has no ``split`` and should not be materialised whole, so it is fed to
+    :func:`diaggrok.hdlc.iter_log_records_stream` in ``_BUFFER_CHUNK`` slices,
+    which reassembles frames that straddle a slice edge.
+    """
+    if isinstance(data, (bytes, bytearray)):
+        yield from _iter_hdlc_log_records(data[start:] if start else data)
+        return
+    from diaggrok.hdlc import iter_log_records_stream
+
+    n = len(data)
+    step = _BUFFER_CHUNK
+    yield from iter_log_records_stream(
+        data[i : i + step] for i in range(start, n, step)
+    )
+
+
 def iter_records(data: bytes) -> Iterator[tuple[int, int, bytes]]:
     """Detect format and dispatch to the correct iterator.
+
+    ``data`` may be ``bytes``, ``bytearray`` or an ``mmap.mmap``. An
+    mmap is the memory-safe way to walk a large capture: flat-DLF records are
+    sliced one at a time, and HDLC / QMDL2 streams are walked in bounded
+    slices, so the file is never read into memory whole::
+
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            for log_code, ts64, payload in iter_records(mm):
+                ...
 
     The canonical "give me records, figure out the format yourself"
     entry point. Replaces the deprecated :func:`detect_and_iter`. Uses
@@ -692,7 +729,7 @@ def iter_records(data: bytes) -> Iterator[tuple[int, int, bytes]]:
     if fmt == "dlf":
         yield from iter_log_records(data)
     elif fmt == "hdlc":
-        yield from _iter_hdlc_log_records(data)
+        yield from _iter_hdlc_buffer(data)
     elif fmt == "qmdl2-v2":
         # The container is [prologue][ordinary HDLC] — once the boundary
         # is *read* from header_length rather than guessed from payload
@@ -702,7 +739,7 @@ def iter_records(data: bytes) -> Iterator[tuple[int, int, bytes]]:
         # the file.
         prologue = qmdl2_prologue_length(data)
         assert prologue is not None  # detect_format only says so if it isn't
-        yield from _iter_hdlc_log_records(data[prologue:])
+        yield from _iter_hdlc_buffer(data, prologue)
     elif fmt == "pcap":
         # This reader stays dependency-free. Deframing a pcap needs the DGE1
         # deframer (diagmunge.diag_source), which reads from a *path* and

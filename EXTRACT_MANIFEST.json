@@ -11,12 +11,17 @@
     "pyproject.toml",
     "src/diaggrok/__init__.py",
     "src/diaggrok/_version.py",
+    "src/diaggrok/capture_stats.py",
     "src/diaggrok/codes.py",
+    "src/diaggrok/coverage.py",
+    "src/diaggrok/diag_serv_file.py",
     "src/diaggrok/dlf.py",
+    "src/diaggrok/f3.py",
     "src/diaggrok/frame.py",
     "src/diaggrok/gnss_gate.py",
     "src/diaggrok/hdlc.py",
     "src/diaggrok/inventory.py",
+    "src/diaggrok/nmea.py",
     "src/diaggrok/observation.py",
     "src/diaggrok/parsers/__init__.py",
     "src/diaggrok/parsers/_dpl_helpers.py",
@@ -262,6 +267,7 @@
     "src/diaggrok/parsers/nr5g_signal_levels.py",
     "src/diaggrok/parsers/uper.py",
     "src/diaggrok/pii_scan.py",
+    "src/diaggrok/qsr4.py",
     "src/diaggrok/registry.py",
     "src/diaggrok/sbas.py",
     "src/diaggrok/ts64_cal.py",
@@ -272,6 +278,8 @@
     "tests/public_corpus/support/__init__.py",
     "tests/public_corpus/support/synthetic.py",
     "tests/public_corpus/support/test_synthetic.py",
+    "tests/public_corpus/test_capture_stats.py",
+    "tests/public_corpus/test_coverage.py",
     "tests/public_corpus/test_diag_0x117e.py",
     "tests/public_corpus/test_diag_0x1375.py",
     "tests/public_corpus/test_diag_0x1455.py",
@@ -330,6 +338,8 @@
     "tests/public_corpus/test_diag_0xb192.py",
     "tests/public_corpus/test_diag_0xb193.py",
     "tests/public_corpus/test_diag_0xb195.py",
+    "tests/public_corpus/test_f3.py",
+    "tests/public_corpus/test_nmea_reader.py",
     "tests/public_corpus/test_tier_invariants.py",
     "tests/public_corpus/test_ts64_cal.py"
   ],
@@ -540,7 +550,7 @@
     "modem": null,
     "modem_mode": "intersect"
   },
-  "footprint_bytes": 4980510,
+  "footprint_bytes": 5371922,
   "generated_by": "diaggrok-extract 0.1.0",
   "modules": [
     "diaggrok._version",
@@ -1192,6 +1202,6 @@
   ],
   "schema_version": 1,
   "upstream": {
-    "diaggrok_version": "2026.11.8.post2"
+    "diaggrok_version": "2026.11.28"
   }
 }

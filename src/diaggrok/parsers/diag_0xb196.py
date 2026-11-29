@@ -8,12 +8,13 @@ record's frequency layer.
 
     4B header
       byte0  version       0x02 (mc7700) | 0x03 (eg25g) | 0x20 (mc7411) |
-                           0x29 (rm520ngl, fn980m)
+                           0x29 (rm520ngl, fn980m) | 0x2A (fx4200 SDX72)
       byte1  num_cells     count of populated cell entries (see below)
-      byte2  reserved      0x00
-      byte3  reserved      0x00
+      byte2  reserved      0x00 (stale, non-zero on v0x2A)
+      byte3  reserved      0x00 (stale, non-zero on v0x2A)
     cell array: num_slots = (len - 4) / cell_size entries of cell_size bytes,
-      the first `num_cells` populated, any remaining slots zero-padded.
+      the first `num_cells` populated, any remaining slots zero-padded
+      (stale buffer contents on v0x2A — see below).
       cell[0:4] = EARFCN of that cell (cell0's EARFCN == the record-level
       earfcn@4 used for DIAG×AT EARFCN attribution).
 
@@ -23,6 +24,7 @@ record's frequency layer.
     0x02     36 B       mc7700 (Sierra SWI9200X MDM9200) — u16 earfcn + u16 pci
     0x03     40 B       eg25g (Quectel MDM9207), LM960, EG18
     0x29     40 B       rm520ngl (SDX62), fn980m (Telit SDX55)
+    0x2A     40 B       fx4200 (Inseego, SDX72, HLA-2.27.1)
     0x20     44 B       mc7411 (Sierra SWI9X50C SDX55)
 
 `byte1 == (count of cell slots with nonzero EARFCN)` holds 100% across
@@ -56,7 +58,7 @@ predates the QSH/QSR4 F3 plane, so there is no in-capture F3 for v0x02; the
 **Unaligned records return None** (registry WARN) rather than guessing a
 stride — a wrong cell_size would mis-slice every field. Every attested record
 of every version is 4 + k × its cell stride (v0x02 40/76/112, v0x03 44..244,
-v0x20 48..224, v0x29 44..364 B), so an off-stride length is a truncated record.
+v0x20 48..224, v0x29 44..364, v0x2A 44..284 B), so an off-stride length is a truncated record.
 The per-cell inner tuple (9×u32 for 36B, 10×u32 for 40B, 11×u32 for 44B) is
 still surfaced raw as `u32` next to the named fields. **PCI is named on all
 structured layouts**: u32[1] & 0x1FF on the 40-byte (v0x03/v0x29) and 44-byte
@@ -77,6 +79,42 @@ structured layouts**: u32[1] & 0x1FF on the 40-byte (v0x03/v0x29) and 44-byte
   (EARFCN,PCI) *values* are wire-sourced u32 args, independent of the
   format-string source, and they agree bit-for-bit with the two LOG-packet
   cross-checks.
+
+## v0x2A — SDX72 (Inseego FX4200): the v0x29 cell, but a stale tail
+
+**F3-VERDICT v0x2A: GROUND.** 788 records / 8 captures, all 4 + k x 40 B
+(k 1..7). The 40-byte cell is the v0x29 cell: identity at u32[0]/u32[1] and
+the same measurement block. The one difference is the slots past `byte1`:
+v0x29 zero-pads them, v0x2A leaves stale buffer memory there (56 non-zero
+"EARFCN" words in 53 records, e.g. 3,811,095,952, or 4096 with a junk pci) and
+in header bytes 2..3 (289 records). So on v0x2A **only the first `byte1`
+slots are cells** — the first `byte1` slots are populated on 788/788, and
+the zero-EARFCN skip the other versions rely on would emit phantom cells.
+The bits above the PCI in u32[1] are stale too (masked, as on v0x29).
+
+The FX4200 log headers carry a zero timestamp, so every join below is in
+stream order:
+
+- **0xB17F, co-emitted 1-2 records earlier, same (earfcn, pci):** rsrp
+  (cell+20 b0..11) 339/349, rsrq (cell+28 b20..29) 333/349, rssi (cell+36
+  b0..11) 333/349 bit-exact; every rsrp miss is within 0.7 dB (adjacent
+  filter iterations). rsrp == max(rsrp_rx0, rsrp_rx1) on 349/349.
+- **Black box (SCAT):** its "LTE SCell" serving measurement (its 0xB17F
+  decode) equals a v0x2A serving cells[0] (rsrp, rssi, rsrq) triple on 210/219
+  within its 2-decimal rounding; a +0.5 dB-shifted null scores 0/219.
+- **0xB0C0 RRC serving cell:** cells[0] == the latest RRC (earfcn, pci) on
+  644/644 serving-layer records over 6 serving cells; the other 142 records
+  are all inter-frequency layers (142/142 cell0 EARFCN != serving EARFCN),
+  2 of them L1 measuring the next RRC cell. The neighbour slots share cell0's
+  EARFCN 1201/1201 (one record per layer), and 1079/1201 of their
+  (earfcn, pci) pairs appear in the capture's 0xB192 neighbour records.
+- **F3:** the ML1 measurement plane is SILENT on this build (no lte_ml1
+  QSR4 sites; the plaintext lte_ml1 prints are state machines only). The
+  serving identity is labeled by `ssgccs_logger.c:54` "Reporting PCI: %d
+  EARFCN :%d" (x123, one cell) == the dominant cells[0] (421/466 on that
+  capture).
+- **0x60:** 2568 EVENT_LTE_RRC_NEW_CELL_IND_EXT_EARFCN names the same
+  serving cell 21/21.
 
 ## Per-cell measurement block — all versions
 
@@ -148,7 +186,13 @@ _CELL_SIZE_BY_VERSION = {
     0x03: 40,
     0x20: 44,
     0x29: 40,
+    0x2A: 40,
 }
+
+# Versions whose slots past byte1 hold stale memory instead of zero padding
+# (v0x2A SDX72: 56 non-zero tail "EARFCN" words in 53/788 records), so only the
+# first byte1 slots are decoded.
+_STALE_TAIL_VERSIONS = (0x2A,)
 
 # v0x02 is the older MDM9200 / Sierra MC7700 (SWI9200X) packing, which — like
 # its EARFCN-attribution siblings 0xB180 v0x04 and 0xB17F v0x03 — carries a
@@ -276,7 +320,8 @@ class Diag0xB196:
 # (attested byte0 at sizes>4: {'0x02': 694, '0x03': 52416, '0x20': 12716,
 # '0x29': 145740}). Any other version returns None so the registry dispatch
 # WARN fires instead of a silent record.
-_VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29)
+# v0x2A (FX4200 SDX72, 788 records / 8 captures) admitted in v17.
+_VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29, 0x2A)
 
 
 @register(
@@ -288,9 +333,9 @@ _VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29)
         "0xB196 -- LTE ML1 cell-measurement results (LOG_LTE_ML1_CELL_MEASUREMENT_RESULTS); "
         "4B header (byte1=num_cells) + version-sized per-cell array (36/40/44 B); "
         "earfcn=cell0 EARFCN; per-cell earfcn, pci and rsrp_rx0/rsrp_rx1/rsrp/rsrq/rssi "
-        "on all versions (v0x02 MDM9200 u16 identity; v0x03/v0x29 40 B; v0x20 44 B)"
+        "on all versions (v0x02 MDM9200 u16 identity; v0x03/v0x29/v0x2A 40 B; v0x20 44 B)"
     ),
-    version=16,
+    version=17,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -298,8 +343,11 @@ _VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29)
         "4B header (byte0=version, byte1=num_cells, bytes2-3=0) + num_slots="
         "(len-4)/cell_size cell entries, first num_cells populated, rest zero-padded. "
         "cell_size by version: {0x02:36 (MDM9200, u16 earfcn + u16 pci), 0x03:40, "
-        "0x29:40 (SDX5x/SDX62), 0x20:44 (Sierra SWI9X50C SDX55)}. byte1==populated-"
-        "cell-count holds 100% across fn980m/eg25g/mc7411. cell0 EARFCN == record "
+        "0x29:40 (SDX5x/SDX62), 0x2A:40 (FX4200 SDX72), 0x20:44 (Sierra SWI9X50C "
+        "SDX55)}. byte1==populated-cell-count holds 100% across fn980m/eg25g/mc7411; "
+        "on v0x2A the slots past byte1 hold stale memory, so only the first byte1 "
+        "slots are decoded (0xB17F bit-exact rsrp 339/349, 0xB0C0 serving cell0 "
+        "644/644 on FX4200). cell0 EARFCN == record "
         "earfcn@4; a Layer-2 earfcn range invariant (0, 262143) (18-bit field width) "
         "guards against a garbage channel. A record that is shorter than 4 + byte1 x "
         "stride, or not a whole number of cells, returns None (registry WARN). "
@@ -321,7 +369,7 @@ _VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29)
     primary_issue=None,
     fields_identified=9,
     fields_parsed=11,
-    field_invariants={"version": {"enum": [0x02, 0x03, 0x20, 0x29]}, "earfcn": {"range": (0, 262143)}},
+    field_invariants={"version": {"enum": [0x02, 0x03, 0x20, 0x29, 0x2A]}, "earfcn": {"range": (0, 262143)}},
 )
 def parse_0xb196(log_time: int, data: bytes) -> Diag0xB196 | None:
     if not data or data[0] not in _VERSIONS_B196_4918:  # loud version gate
@@ -352,7 +400,9 @@ def parse_0xb196(log_time: int, data: bytes) -> Diag0xB196 | None:
     v2 = version == _MDM9200_V2_VERSION
     shift = _MDM9200_V2_MEAS_SHIFT if v2 else 0
     cells: list[dict[str, Any]] = []
-    for s in range(num_slots):
+    # v0x2A: the slots past byte1 are stale memory, not zero padding.
+    n_decode = min(num_cells, num_slots) if version in _STALE_TAIL_VERSIONS else num_slots
+    for s in range(n_decode):
         off = _HEADER_SIZE + s * cell_size
         raw = data[off:off + cell_size]
         words = unpack_from(f'<{n_u32}I', raw)

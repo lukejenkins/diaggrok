@@ -15,10 +15,11 @@ deduped by capture sha256):
   0x08     150B  98,995   351       MDM9x50 / SDX20 / SDX55 / SDX62 / SDX65 ...
   0x32     125B     811     7       MC7700 (MDM9200, SWI9200X)
   0x05     141B      40     2       MC7455 (MDM9x30)
+  0x07     142B     326     4       Foxconn T77W676 (MDM9240)
 
-Common layout [0:75] (identical on all three versions):
+Common layout [0:75] (identical on all four versions):
 
-  [ 0]     version            u8   {0x05, 0x08, 0x32}
+  [ 0]     version            u8   {0x05, 0x07, 0x08, 0x32}
   [ 1- 4]  client_id          u32  PDSM client handle: 3491 (0x0DA3) on
                                    v05/v08, 9001 (0x2329) on v32. 3491 ==
                                    F3 `loc_pd_ext_event_cb ... client_id 3491`
@@ -45,7 +46,10 @@ Common layout [0:75] (identical on all three versions):
                                    {0x41,0x43,0xC1,0x60}) — meaning open
   [34]     utc_leap_s         u8   GPS-UTC leap seconds; meaningful only when
                                    opt mask 0x04 is set (18 on every such
-                                   record; 15 = stale MC7700 default)
+                                   v05/v08 record; 15 = stale MC7700 default;
+                                   17 on 73/260 v0x07 records, one contiguous
+                                   run in one capture: bit 0x04 does NOT
+                                   guarantee the current value)
   [35-38]  lat_ext            i32  LSB pi/2^32 rad (= 180/2^32 deg)
   [39-42]  lon_ext            i32  LSB pi/2^31 rad (= 180/2^31 deg)
   [43-44]  ext_unc_a_m        u16  along-axis uncertainty, metres (0xFFFF
@@ -63,9 +67,22 @@ Common layout [0:75] (identical on all three versions):
   [83-86]  vdop_x10           u32
 
 Version-specific tail:
-  v0x08:  [87-90] tdop_x10 u32, [91-94] gdop_x10 u32, [95-149] tail raw
-  v0x05:  [87-140] tail raw
-  v0x32:  [87-124] tail raw
+  v0x08:  [87-90] tdop_x10 u32, [91-94] gdop_x10 u32, [95-102] utc,
+          [103-149] tail raw
+  v0x05:  [87-94] utc, [95-140] tail raw
+  v0x07:  [87-94] utc, [95-141] tail raw
+  v0x32:  [87-94] utc, [95-124] tail raw
+
+  utc (8 B, v8): [+0] utc_hour u8, [+1] utc_minute u8, [+2] utc_sec_x100
+  u16 (seconds x 100), [+4] utc_date u32 read as a DECIMAL ddmmyyyy number
+  (hex 0x00B8D09A = 12112026 = 12 Nov 2026). All zero when the PD layer has
+  no time.
+
+  v0x07 is the bridge between the layouts: v0x08 is v0x07 with T/GDOP
+  inserted at [87] (its live tail words at [103:107] and [138:142] are
+  v0x07's [95:99] and [130:134] moved by 8), and v0x05 is v0x07 less one
+  byte inside [98:130] (v0x05's live word sits at [129:133], v0x07's at
+  [130:134]).
 
 opt_field_mask bits (per-record co-occurrence, 6 fix-rich + 40 diverse captures):
   0x01  altitude present
@@ -118,17 +135,53 @@ v0x05 (MC7455, 40 records / 2 captures): structure only — same [0:87]
 layout (DOP identity 2/2, leap 18 under bit 0x04 11/11). No co-temporal
 NMEA or F3 in either capture.
 
-## Raw tails (v6, the Kaitai audit)
+v0x07 (Foxconn T77W676, MDM9240, T77W676.F0.0.0.4.7; 326 records / 4
+captures, 142B): the v0x05 layout plus one tail byte. Evidence:
+  * lat/lon: the IS-801 [5:13] and pi/2^32 [35:43] encodings agree on 326/326.
+  * time_stamp_s == gps_week*604800 + gps_tow_ms/1000 on 260/260 records with
+    opt bit 0x20 set.
+  * F3 (0x79): gps_week/gps_tow_ms equal ``mc_clock.c:4339 TimeEstPut ...
+    Week:%d GPSMsec:%d`` on the GNSS engine clock: 107/110 prints pair within
+    5 s with a median residual of -2 ms (p10/p90 -23/-1 ms). The precise
+    measurement clock (``mc_gnssmeasreport.c:3534 Gps_MeasBlk``,
+    ``mc_clock.c:3623 ClockPut_GPS``) sits ~500 ms ahead of the records on
+    both, so the report is tagged on the time estimate. ``loc_pd.c:2535
+    loc_pd_event_cb ... client_id=3491`` matches [1:5].
+  * DOP identity PDOP^2 = HDOP^2 + VDOP^2 on the single fixed record (1/1);
+    [87]/[91] are not T/GDOP there, so v0x07 has none.
+  * 0x60: 614 EVENT_GPS_PD_POSITION / 601-602 FIX_START/END co-fire, label no
+    field.
+
+## UTC time (v8)
+
+The 8 bytes after the DOPs were part of the raw tail until v8. They are a UTC
+time struct on every version (see the layout above), grounded two ways:
+  * Algebra: hour:minute:sec_x100 on utc_date equals GPS week/TOW minus
+    utc_leap_s, 260/260 time-bearing v0x07 records within 10 ms (centisecond
+    truncation), 15/15 v0x05 within 100 ms, 6/6 v0x08 in the multigen
+    fixture, and every time-bearing fixture of all four versions. The struct
+    is non-zero on exactly the records with opt bit 0x20 set on v0x07 (260/260)
+    and v0x05 (15/15). Legacy 1024-week-rolled firmware (MC7700) rolls the UTC
+    date with the week.
+  * F3: on v0x08 "locPd_FillTimestampUtc: time is invalid" fires 1:1 with the
+    records whose struct is all zero, so the PD layer itself names the fill.
+The u32 that follows it ([103:107] v0x08, [95:99] the others) is live but
+F3-silent and stays inside tail_raw, which v8 narrows to start after the
+struct. `utc_time_iso` in to_dict() is the derived ISO-8601 form (None for an
+all-zero struct or an impossible date).
+
+## Raw tails (v6)
 
 `tail_61` [61:75] and `tail_raw` carry live bytes on the committed fixtures:
-tail_61 [62:66] / [66:70] differ by chipset, and v0x08 [95:107] / [138:142]
-vary per record. F3 is silent on them (the PD / TM sites that fire 1:1 label
-only the time and velocity validity; 0x60 event 3204 labels no field), so they
-stay raw, not split into invented named words. Until v5 they were on the
-dataclass but missing from `to_dict()`, so every JSON consumer lost them; v6
-emits both as hex (the 0x1C8F `name_buffer_residue` convention). An
-independent Kaitai layout of all three versions diffs both against this
-parser.
+tail_61 [62:66] / [66:70] differ by chipset, and v0x08 [103:107] / [138:142]
+(v0x07 [95:99] / [130:134]) vary per record. F3 is silent on them (the PD /
+TM sites that fire 1:1 label only the time and velocity validity; 0x60 event
+3204 labels no field), so they stay raw, not split into invented named words.
+Until v5 they were on the dataclass but missing from `to_dict()`, so every
+JSON consumer lost them; v6 emits both as hex (the 0x1C8F
+`name_buffer_residue` convention). v8 carved the UTC struct (F3-labelled, see
+above) out of the front of tail_raw. An independent Kaitai layout of all four
+versions diffs every field against this parser.
 
 ## Superseded claims
 
@@ -148,15 +201,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from struct import unpack_from
+from datetime import datetime
 from typing import Any
 
 from diaggrok.parsers._pdsm_client_ids import PDSM_CLIENT_IDS
 from diaggrok.registry import register
 
 V05_VERSION = 0x05
+V07_VERSION = 0x07
 V08_VERSION = 0x08
 V32_VERSION = 0x32
-_SIZES = {V05_VERSION: 141, V08_VERSION: 150, V32_VERSION: 125}
+_VERSIONS = (V05_VERSION, V07_VERSION, V08_VERSION, V32_VERSION)
+_SIZES = {V05_VERSION: 141, V07_VERSION: 142, V08_VERSION: 150, V32_VERSION: 125}
 _CLIENT_IDS = tuple(sorted(PDSM_CLIENT_IDS))
 
 OPT_ALTITUDE = 0x01
@@ -210,6 +266,10 @@ class Diag0x1383:
     vdop_x10: int
     tdop_x10: int | None
     gdop_x10: int | None
+    utc_hour: int
+    utc_minute: int
+    utc_sec_x100: int
+    utc_date: int
     tail_raw: bytes
     body_reserved_zeros_ok: bool | None
     payload_size: int
@@ -241,6 +301,21 @@ class Diag0x1383:
     @property
     def position_known(self) -> bool:
         return self.loc_unc_a != 0x1F
+
+    @property
+    def utc_time_iso(self) -> str | None:
+        """ISO-8601 UTC from the struct; None when all-zero or impossible."""
+        if not (self.utc_hour or self.utc_minute or self.utc_sec_x100 or self.utc_date):
+            return None
+        day, month, year = (self.utc_date // 1_000_000,
+                            self.utc_date // 10_000 % 100, self.utc_date % 10_000)
+        sec, centi = divmod(self.utc_sec_x100, 100)
+        try:
+            datetime(year, month, day, self.utc_hour, self.utc_minute, sec)
+        except ValueError:
+            return None
+        return (f"{year:04d}-{month:02d}-{day:02d}T{self.utc_hour:02d}:"
+                f"{self.utc_minute:02d}:{sec:02d}.{centi:02d}Z")
 
     def to_dict(self) -> dict[str, Any]:
         def dop(v: int | None) -> float | None:
@@ -284,6 +359,11 @@ class Diag0x1383:
             'vdop': dop(self.vdop_x10),
             'tdop': dop(self.tdop_x10),
             'gdop': dop(self.gdop_x10),
+            'utc_hour': self.utc_hour,
+            'utc_minute': self.utc_minute,
+            'utc_sec': self.utc_sec_x100 / 100,
+            'utc_date': self.utc_date,
+            'utc_time_iso': self.utc_time_iso,
             # v6: raw, not named — live on real records, F3-silent.
             'tail_61': self.tail_61.hex(),
             'tail_raw': self.tail_raw.hex(),
@@ -307,28 +387,35 @@ def _reserved_zeros_ok(data: bytes) -> bool | None:
     name="0x1383",
     description=(
         "CGPS PDSM extended-status position report (0x1383) — v0x08 150B "
-        "(MDM9x50/SDX20/SDX55/SDX62), v0x05 141B (MC7455), v0x32 125B "
-        "(MC7700). Position (IS-801 and pi/2^32 forms), GPS time, IS-801 + "
+        "(MDM9x50/SDX20/SDX55/SDX62), v0x05 141B (MC7455), v0x07 142B "
+        "(T77W676 MDM9240), v0x32 125B (MC7700). Position (IS-801 and pi/2^32 forms), GPS time, IS-801 + "
         "metre uncertainties, altitude, heading, speed, GPS week/TOW, "
-        "leap seconds, H/P/V(/T/G) DOP, PDSM client_id."
+        "leap seconds, H/P/V(/T/G) DOP, UTC time struct, PDSM client_id."
     ),
-    version=6,
+    # v8: the UTC time struct (8 B after the DOPs, every version) is named;
+    # tail_raw now starts after it. v7 added v0x07 142B (T77W676 MDM9240).
+    version=8,
     author="Luke Jenkins", author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
         "Clean-room RE. v4: byte0 is a version (0x05/0x08/0x32, three "
         "sizes, three layouts; refutes the v3 entry_count/version_less "
         "claim). Grounded on NMEA GGA/GSA (v0x32 301/301), F3 1:1 sites "
-        "(v0x08 451/451), kinematics and DOP algebra (330/330)"
+        "(v0x08 451/451), kinematics and DOP algebra (330/330). v7: v0x07 "
+        "(T77W676, 326 records / 4 captures) shares the v0x05 layout plus one "
+        "tail byte; gps_week/gps_tow_ms equal F3 mc_clock.c:4339 TimeEstPut "
+        "Week/GPSMsec (107/110 prints paired, median -2 ms). v8: the 8 B after "
+        "the DOPs are a UTC struct (hour, minute, sec x100, ddmmyyyy date), equal "
+        "to GPS time minus leap on 260/260 v0x07 records"
     ),
     issues=(),
-    # 34 named fields (incl. tdop/gdop on v08) + 2 raw regions (tail_61,
-    # tail_raw). Raw-named bytes (byte_27/30-33) and CANDIDATEs are parsed
-    # but their meaning is open.
-    fields_identified=36, fields_parsed=36,
-    supported_versions=frozenset({V05_VERSION, V08_VERSION, V32_VERSION}),
+    # 38 named fields (incl. tdop/gdop on v08, the four utc_*) + 2 raw
+    # regions (tail_61, tail_raw). Raw-named bytes (byte_27/30-33) and
+    # CANDIDATEs are parsed but their meaning is open.
+    fields_identified=40, fields_parsed=40,
+    supported_versions=frozenset(_VERSIONS),
     field_invariants={
-        "version": {"enum": [V05_VERSION, V08_VERSION, V32_VERSION]},
+        "version": {"enum": list(_VERSIONS)},
         "client_id": {"enum": list(_CLIENT_IDS)},
         "byte_30": {"enum": [0x00, 0x02]},
         "lat_deg": {"range": (-90.0, 90.0)},
@@ -340,7 +427,7 @@ def _reserved_zeros_ok(data: bytes) -> bool | None:
 def parse_0x1383(log_time: int, data: bytes) -> Diag0x1383 | None:
     if len(data) < 87:
         return None
-    if data[0] not in (V05_VERSION, V08_VERSION, V32_VERSION):
+    if data[0] not in _VERSIONS:
         return None
     if _SIZES[data[0]] != len(data):
         return None
@@ -351,6 +438,7 @@ def parse_0x1383(log_time: int, data: bytes) -> Diag0x1383 | None:
     if client_id not in _CLIENT_IDS:
         return None
     v08 = data[0] == V08_VERSION
+    utc = 95 if v08 else 87
     return Diag0x1383(
         log_time=log_time,
         version=data[0],
@@ -387,7 +475,11 @@ def parse_0x1383(log_time: int, data: bytes) -> Diag0x1383 | None:
         vdop_x10=unpack_from('<I', data, 83)[0],
         tdop_x10=unpack_from('<I', data, 87)[0] if v08 else None,
         gdop_x10=unpack_from('<I', data, 91)[0] if v08 else None,
-        tail_raw=bytes(data[95:] if v08 else data[87:]),
+        utc_hour=data[utc],
+        utc_minute=data[utc + 1],
+        utc_sec_x100=unpack_from('<H', data, utc + 2)[0],
+        utc_date=unpack_from('<I', data, utc + 4)[0],
+        tail_raw=bytes(data[utc + 8:]),
         body_reserved_zeros_ok=_reserved_zeros_ok(data),
         payload_size=len(data),
     )

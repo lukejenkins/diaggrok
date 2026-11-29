@@ -118,7 +118,7 @@ class Diag0x1CCB:
         "/ clock bias / time uncertainty / freq bias) with 0x1CCC (GPS L1) "
         "and 0x1CE1 (QZSS/SBAS L5). Slot SV ids are SBAS / QZSS."
     ),
-    version=3,
+    version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -130,13 +130,16 @@ class Diag0x1CCB:
         "Clean-room RE from RM520N-GL SDX62, 4,392 records across 8 "
         "captures; version=1 and code_discriminator=0 on every record. "
         "const_word (u32@4) is not invariant (13..35 observed). Sierra "
-        "EM9291 (also SDX62) adds 2,349 records / 15 captures."
+        "EM9291 (also SDX62) adds 2,349 records / 15 captures. v4: v0x02 "
+        "(Inseego FX4200 SDX72, 3,371 records / 29 captures, N 1..3, all "
+        "47+118N): FC/Wk/Ms/CB/TMs == L1Gps_MBlk (mc_gnssmeasreport.c:7113) "
+        "on 530/530 records over two captures (GPS time base, as on v0x01)."
     ),
     source_url="",
     issues=(),
     fields_identified=40, fields_parsed=38,
     field_invariants={
-        "version": {"enum": [1]},
+        "version": {"enum": [1, 2]},
         "code_discriminator": {"enum": [0]},
         "payload_size": {"enum": list(_PAYLOAD_SIZES)},
         "slot_count": {"enum": sorted(_SLOT_COUNTS)},
@@ -145,10 +148,11 @@ class Diag0x1CCB:
 def parse_0x1ccb(log_time: int, data: bytes) -> Diag0x1CCB | None:
     if len(data) not in _PAYLOAD_SIZES:
         return None
-    if data[0] != 1:
+    if data[0] not in (1, 2):
         return None
     # Also enforces len == 47 + 118 * byte[46] with byte[46] in _SLOT_COUNTS.
-    h = _parse_trio_header(data, _SLOT_COUNTS)
+    # byte 0 = 2 is the Inseego FX4200 (SDX72) form, same layout (as 0x1CCC).
+    h = _parse_trio_header(data, _SLOT_COUNTS, versions=(1, 2))
     if h is None:
         return None
     return Diag0x1CCB(

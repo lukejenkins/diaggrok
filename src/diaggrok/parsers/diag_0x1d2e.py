@@ -78,7 +78,8 @@ wrong: ``data[11]`` is N - 1 only when ``data[12:18]`` is all-zero (true on
 every such record; otherwise [11:18] is a different sub-block, surfaced as
 ``hdr_11_18``), and ``magic`` / the ``ff ff 00 xx 00`` tags are values, not
 constants (56 records carry ``04 00 00 00 00`` / zeros as the tags). The v3
-tag gate silently dropped those; v4 does not gate on tags.
+tag gate silently dropped those; v4 does not gate on tags. v5 extends that
+to the v0x02 tags and to ``marker_0d`` / ``marker_0f`` (24 records the v4 gates dropped).
 
 Layout (little-endian):
 
@@ -94,8 +95,8 @@ Layout (little-endian):
     [30..32]   u16LE   magic            modem-specific: 0x8737 RM520, 0x04B7 Sierra
     [32]       u8      field_32         modem-specific: 0x0A RM520, 0x0C Sierra
     [33..38]   5 B     reserved (zero)
-    [38]       u8      marker_0d        = 0x0D (13)
-    [39]       u8      marker_0f        = 0x0F (15)
+    [38]       u8      marker_0d        0x0D (13); 0x00 on TCL MW513U
+    [39]       u8      marker_0f        0x0F (15); 0x03 once on TCL MW513U
     [40]       u8      reserved (zero)
     [41]       u8      = 0x80
     [42..45]   modem-specific (RM520: 0x80 at 43 too; Sierra: zero)
@@ -245,7 +246,7 @@ class Diag0x1D2E:
              # DOMAIN_VOCAB match.
     name="0x1D2E",
     description="LOG_1D2E (0x1D2E) — cell-array record: v0x01 49-B header + N×37-B cells, v0x02 80-B header + N×40-B cells, then u8 K + K×36-B groups whose masks partition the cells; N = LTE carriers in the TRM antenna-state freq list (F3)",
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -259,7 +260,11 @@ class Diag0x1D2E:
         "updates (v0x02 36/86 vs 3/8000 control, v0x01 37/123 vs 0/2000) and "
         "n_counters to lmtsmgr freq-list NumEntries == 2*N (20/20 v0x02). "
         "v4: the trailer is u8 K + K x 36 B mask groups, decoding "
-        "the former +36 B family (5,482 records the v3 gates dropped)."
+        "the former +36 B family (5,482 records the v3 gates dropped). "
+        "v5 stops gating on value bytes the v4 v0x02 / v0x01 paths still "
+        "pinned (the v0x02 ff ff tags, v0x01 marker_0d/0f), recovering 24 "
+        "records (T99W640 TO.001 237B, TCL MW513U 123B); a 27,330-record "
+        "whole-corpus walk parses 27,330/27,330."
     ),
     source_url="",
     issues=(),
@@ -270,7 +275,7 @@ class Diag0x1D2E:
         # v0x01: 49 + 37*N + 1 + 36*K; v0x02: 80 + 40*N + 1 + 36*K.
         # Corpus-attested (version, N, K) forms only (whole-corpus walk).
         "payload_size": {"enum": [123, 160, 197, 234, 196, 233, 269, 270, 307,
-                                  157, 197, 237, 277, 273]},
+                                  157, 197, 237, 277, 273, 313]},
         "n_cells": {"min": 2},
         "n_groups": {"min": 1, "max": 3},
     },
@@ -282,7 +287,11 @@ def parse_0x1d2e(log_time: int, data: bytes) -> Diag0x1D2E | None:
     # the registry WARNs + tallies it: never a silent drop.
     if len(data) < _HEADER_LEN or data[0] != 0x01 or data[1] != 0x01:
         return None
-    if data[38] != 0x0D or data[39] != 0x0F:
+    # [38]/[39] are not fixed 0x0D/0x0F: TCL MW513U emits [38] = 0x00 and
+    # once [39] = 0x03. The corpus-attested values are accepted;
+    # anything else is still rejected, and the cell indices + trailer mask
+    # partition below remain the structural check.
+    if data[38] not in (0x0D, 0x00) or data[39] not in (0x0F, 0x03):
         return None
     n_counters = data[48]
     if n_counters < 1:
@@ -345,8 +354,9 @@ def _parse_v2(log_time: int, data: bytes) -> Diag0x1D2E | None:
     n_counters = data[79]
     if n_counters < 1:
         return None
-    if not (data[3:5] == data[19:21] == data[39:41] == b"\xff\xff"):
-        return None
+    # The [3] / [19] / [39] tags are values, not constants, on v0x02 too:
+    # T99W640 FW FDE2.F0.0.0.1.2.TO.001 emits 0000 / 0300 / 0000 there
+    # with an otherwise valid record. Same lesson as the v0x01 tags.
     if unpack_from('<II', data, 55) != (0x0D, 0x0F):
         return None
 

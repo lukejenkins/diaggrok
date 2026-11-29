@@ -1,6 +1,6 @@
 """0xB18F — LTE ML1 AdvRx IC cell list (LOG_LTE_ML1_ADVRX_IC_CELL_LIST).
 
-All five corpus versions decode to the same fields (carrier, DL EARFCN,
+All seven corpus versions decode to the same fields (carrier, DL EARFCN,
 serving + IC-neighbour cell PCI / RB / RSRP); each is grounded on its own
 silicon.
 
@@ -104,6 +104,31 @@ v0x36 (60 + 28 x n B: Quectel RM520N-GL SDX62, Inseego M3100, Sierra EM9291)
 
 Every corpus size (60..228 step 28) equals 60 + 28 x u8@9.
 
+v0x39 (48 + 28 x n B: Foxconn T99W640 SDX72, FDE2.F0.0.0.1.2.TO.001) — F3-grounded
+--------------------------------------------------------------------------------
+The v0x36 layout with a **4 B** tail instead of 16 B: same head (+4 dl_earfcn,
++9 n), same 28 B blocks from +16. Every corpus record (126 / 3 captures; 76 B
+n=1, 104 B n=2; carrier_index 0..2) satisfies size == 48 + 28 x u8@9. The 4 B
+tail and each neighbour block's leading u32 (prefix_raw + raw_0) hold nearby
+values that look like one shared counter (unidentified, kept raw). The modem
+stamps every 0xB18F record with log time 0, so joins use stream order.
+
+Grounding (carrier 0 = PCC):
+
+* F3 ``ssgccs_logger.c:54`` "Reporting PCI: %d EARFCN :%d" (plaintext 0x79):
+  the last report before each record equals (slot-0 pci, dl_earfcn) on 91/91
+  records whose neighbour tick shares the F3 time base (5 straddle the
+  mid-capture time-base switch). That spans a PCell change (both the EARFCN
+  and the PCI change) and a second cell that shares the new PCell's PCI on a
+  different EARFCN.
+* (pci, dl_earfcn, dl_bw_rb) == 0xB0C2 95/96. The miss is a handover where
+  0xB18F names the new PCell 5 records before RRC logs it.
+* slot-0 pci == the nearest same-EARFCN 0xB193 serving cell 105/105, and
+  rsrp_raw[0..2]/16 - 180 == its RSRP with median error 0.00 dB (93/101,
+  100/101, 98/99 within 2 dB). The 21 unjoined records are the EARFCN-900 SCC,
+  for which no 0xB193 is emitted.
+* Neighbour slots repeat the RB = 101 / rx 0 pattern (113 / 124 entries).
+
 Log name: LTE ML1 AdvRx IC Cell List
 Also known as: LOG_LTE_ML1_ADVRX_IC_CELL_LIST
 """
@@ -140,16 +165,22 @@ _V36_BLOCK_SIZE = 28
 _V36_BLOCKS_OFF = 16
 _V36_COUNT_OFF = 9
 _V36_TAIL_SIZE = 16
+# v0x39 (SDX72): the v0x36 blocks with a 4 B tail -> 48 + 28 x n.
+_V39_VERSION = 0x39
+_V39_BASE_SIZE = 48
+# Block-list versions: version -> base size (head + block 0 + tail).
+_BLOCK_LAYOUT = {_V36_VERSION: _V36_BASE_SIZE, _V39_VERSION: _V39_BASE_SIZE}
 
 # rsrp_raw values that decode outside the physical RSRP range (-30 / -150 dBm).
 _RSRP_SENTINELS = frozenset({0x0960, 0x01E0})
 
 
 def _min_size(version: int, data: bytes) -> int:
-    if version == _V36_VERSION:
+    if version in _BLOCK_LAYOUT:
+        base = _BLOCK_LAYOUT[version]
         if len(data) <= _V36_COUNT_OFF:
-            return _V36_BASE_SIZE
-        return _V36_BASE_SIZE + _V36_BLOCK_SIZE * data[_V36_COUNT_OFF]
+            return base
+        return base + _V36_BLOCK_SIZE * data[_V36_COUNT_OFF]
     return _FIXED_LAYOUT[version][2]
 
 
@@ -190,7 +221,7 @@ class Diag0xB18F:
     # v0x23 only.
     ic_cells_allocated_candidate: int | None = None
     num_cell_slots: int | None = None
-    # v0x36 only.
+    # v0x36 / v0x39 only.
     num_neighbour_cells: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -210,7 +241,7 @@ class Diag0xB18F:
         if self.version == V23_VERSION:
             d["ic_cells_allocated_candidate"] = self.ic_cells_allocated_candidate
             d["num_cell_slots"] = self.num_cell_slots
-        if self.version == _V36_VERSION:
+        if self.version in _BLOCK_LAYOUT:
             d["num_neighbour_cells"] = self.num_neighbour_cells
         return d
 
@@ -252,7 +283,8 @@ def _decode_fixed(version: int, data: bytes) -> dict[str, Any]:
     return out
 
 
-def _decode_v36(data: bytes) -> dict[str, Any]:
+def _decode_blocks(data: bytes) -> dict[str, Any]:
+    """v0x36 / v0x39: head, 1 + n 28 B blocks, then the tail (16 B / 4 B)."""
     n = data[_V36_COUNT_OFF]
     cells = []
     for i in range(1 + n):
@@ -271,29 +303,30 @@ def _decode_v36(data: bytes) -> dict[str, Any]:
 
 # BYTE0-VERSION-ASSUMPTION: byte-0 is assumed to be the version field (the
 # usual DIAG log convention). enum = every byte-0 value observed at size>4:
-# 0x20, 0x30, 0x36, 0x23 (LM960, 7,433 records corpus-wide) and 0x28
-# (EM120R-GL SDX24, 283 records). Each version has its own size and layout, and
+# 0x20, 0x30, 0x36, 0x23 (LM960, 7,433 records corpus-wide), 0x28
+# (EM120R-GL SDX24, 283 records), 0x18 (EP06-A MDM9240) and 0x39 (T99W640
+# SDX72, 126 records). Each version has its own size and layout, and
 # every one carries carrier/EARFCN/PCI at version-specific offsets that join
 # the RRC serving cell exactly — consistent with byte 0 selecting the layout.
-_B18F_VERSIONS_OBSERVED = (0x18, 0x20, 0x23, 0x28, 0x30, 0x36)
+_B18F_VERSIONS_OBSERVED = (0x18, 0x20, 0x23, 0x28, 0x30, 0x36, 0x39)
 
 
 @register(
     0xB18F,
     name="0xB18F",
-    description="LTE ML1 AdvRx IC cell list: carrier, DL EARFCN, serving + IC-neighbour PCI/BW/RSRP (v0x18/0x20/0x23/0x28/0x30/0x36)",
-    version=6,
+    description="LTE ML1 AdvRx IC cell list: carrier, DL EARFCN, serving + IC-neighbour PCI/BW/RSRP (v0x18/0x20/0x23/0x28/0x30/0x36/0x39)",
+    version=7,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="All six versions (v0x18 512 B, v0x20 580 B, v0x23 588 B, v0x28 572 B, v0x30 572 B, v0x36 60 + 28*n B) decode to the same field set. Carrier-0 (pci, dl_earfcn, dl_bw_rb) == 0xB0C2 RRC on v0x20 3672/3672, v0x23 302/302, v0x28 109/109, v0x30 1263/1263, v0x36 2127/2211; v0x20 slot-0 PCI == F3 lte_ml1_sm_conn_wb_stm.c:3235 269/269; v0x23 slot-0/slot-1 PCI == F3 wb_stm.c 'Serving Cell' 2715/2715 / 'Neighbor Cell' 870/871; v0x28 (earfcn, pci) == F3 lte_rrc_sib.c:517/:3946 17/17; rsrp_raw[1..2] == 0xB193 serving RSRP (median 0.00 dB) on v0x30/v0x36. v0x18 (MDM9240) is the v0x20 head with a 28 B cell slot (no dl_bw_rb / num_rx_ant): carrier-0 (dl_earfcn, slot-0 pci) == 0xB0C2 458/486; == F3 lte_ml1_md.c:5922 'Serv cell (%d, %d)' 104/116 within 2 s; slot-1 pci == F3 lte_ml1_md.c:5404 'nbr meas cnf for pci %d' 978/993, and its rsrp_raw/16-180 == that print's Q7 rsrp with median error 0.2 dB. Truncated payloads return None.",
+    source_detail="All seven versions (v0x18 512 B, v0x20 580 B, v0x23 588 B, v0x28 572 B, v0x30 572 B, v0x36 60 + 28*n B, v0x39 48 + 28*n B) decode to the same field set. Carrier-0 (pci, dl_earfcn, dl_bw_rb) == 0xB0C2 RRC on v0x20 3672/3672, v0x23 302/302, v0x28 109/109, v0x30 1263/1263, v0x36 2127/2211; v0x20 slot-0 PCI == F3 lte_ml1_sm_conn_wb_stm.c:3235 269/269; v0x23 slot-0/slot-1 PCI == F3 wb_stm.c 'Serving Cell' 2715/2715 / 'Neighbor Cell' 870/871; v0x28 (earfcn, pci) == F3 lte_rrc_sib.c:517/:3946 17/17; rsrp_raw[1..2] == 0xB193 serving RSRP (median 0.00 dB) on v0x30/v0x36. v0x18 (MDM9240) is the v0x20 head with a 28 B cell slot (no dl_bw_rb / num_rx_ant): carrier-0 (dl_earfcn, slot-0 pci) == 0xB0C2 458/486; == F3 lte_ml1_md.c:5922 'Serv cell (%d, %d)' 104/116 within 2 s; slot-1 pci == F3 lte_ml1_md.c:5404 'nbr meas cnf for pci %d' 978/993, and its rsrp_raw/16-180 == that print's Q7 rsrp with median error 0.2 dB. v0x39 (T99W640 SDX72) is v0x36 with a 4 B tail: carrier-0 (slot-0 pci, dl_earfcn) == F3 ssgccs_logger.c:54 'Reporting PCI: %d EARFCN :%d' 91/91 (across a PCell change); == 0xB0C2 95/96; slot-0 pci == 0xB193 105/105 with rsrp median error 0.00 dB. Truncated payloads return None.",
     source_url="",
     issues=(),
     primary_issue=None,
     fields_identified=10,
     fields_parsed=10,
     field_invariants={
-        "version": {"enum": [0x18, 0x20, 0x23, 0x28, 0x30, 0x36]},
+        "version": {"enum": [0x18, 0x20, 0x23, 0x28, 0x30, 0x36, 0x39]},
     },
 )
 def parse_0xb18f(log_time: int, data: bytes) -> Diag0xB18F | None:
@@ -307,7 +340,8 @@ def parse_0xb18f(log_time: int, data: bytes) -> Diag0xB18F | None:
     config_word = unpack_from('<I', data, 4)[0]
     nonzero = sum(1 for b in data[2:] if b != 0)
     density = round(nonzero / max(len(data) - 2, 1), 2)
-    detail = _decode_v36(data) if version == _V36_VERSION else _decode_fixed(version, data)
+    detail = (_decode_blocks(data) if version in _BLOCK_LAYOUT
+              else _decode_fixed(version, data))
     return Diag0xB18F(
         **detail,
         log_time=log_time,

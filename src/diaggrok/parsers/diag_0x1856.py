@@ -41,6 +41,28 @@ immediately before a table-commit burst that carries 0x1856.
   exposed as ``table_word`` (0 on every corpus record).
 * Several tables end in the 0xDEADC0FE fill word (``trailer_magic``).
 
+## v0x0f (Inseego FX4200, SDX72, HLA-2.27.1) — ``rule_count`` F3-labelled
+
+Admitted in v9. Layout B, every record walks exactly: 2,552 records on 44
+captures, 0 desyncs. The one new header bit is ``w2_bit5``,
+set on 2 of the ~20 rules of routing table 3 (``word2 = 0x2E``, next to
+``0x1B`` = pipe 27 on the others). It is either a 6th ``pipe`` bit (pipe 46)
+or a flag beside pipe 14. The build's endpoint prints (``ipa_acc_dpl.c``
+``endp N``) name only 5, 17, 20, 21, 25, 26 and 27. So ``pipe`` keeps its
+5-bit mask, the bit is named by position, and the main destination
+``pipe`` = 27 is one of those printed endpoints.
+
+This build prints the dump's own totals: each burst is followed ~0.1 ms later
+by ``ipa_log.c:3400`` ``num_dl_fltr=%d, num_dl_rtng=%d, num_ul_fltr=%d,
+num_ul_rtng=%d``. The summed ``rule_count`` of a table {1, 3} burst equals
+``num_ul_rtng`` on **1,232 of 1,233 bursts** (35 captures), at every value
+the table takes (19-24). On the **846 of 847** bursts where the total
+changed from the previous burst, the print changed with it, e.g. 20 + 2 = 22
+after an ``IPA_NUM_Rules: DELETE`` and 22 + 2 = 24 after an ``ADD``. So the
+count, the per-table walk and table 3 as the UL routing table are all F3-labelled.
+``num_dl_rtng`` (7-11) never equals a dumped {0, 2} total (1 rule), so the DL
+routing table is not grounded here.
+
 ## Corpus (every capture < 50 MB with a sidecar, 464 of 643 — ~36% of indexed records)
 
 Every 0x1856 record walks to exactly ``body_len``: 4,601 records at
@@ -122,7 +144,7 @@ class Diag0x1856:
         "IPA hardware routing-rule table dump (log-mask-change triggered) — "
         "companion of 0x1855, fully walked"
     ),
-    version=8,
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -135,15 +157,18 @@ class Diag0x1856:
         "detected per record; cross-generation alignment SDX55<->SDX62, 0 "
         "residual bits; table_id F3-labelled (RTNG_TBL_TYPE_UL_WWAN -> 3, "
         "RTNG_TBL_TYPE_DL -> 0). A declared body_len that overruns the "
-        "payload returns None. table_sub and the pipe meaning stay CANDIDATE."
+        "payload returns None. v0x0f (FX4200 SDX72): summed rule_count "
+        "F3-labelled by ipa_log.c num_ul_rtng (1,232/1,233 bursts, tracks "
+        "every change); w2_bit5 named by position. table_sub and the pipe "
+        "meaning stay CANDIDATE."
     ),
     source_url="",
     # 13 header fields + per-rule en_rule/equations, table_sub (raw: not an IP
     # family here) + dump_word/table_word/pad14 (named; pad14 grounded as
-    # padding) + the rule-header split (pipe, hdr_index, hdr_flag, priority,
-    # rule_id, w4_bit15, u_bit30) that replaces the opaque word2/4/6.
-    fields_parsed=24,
-    fields_identified=24,
+    # padding) + the rule-header split (pipe, w2_bit5, hdr_index, hdr_flag,
+    # priority, rule_id, w4_bit15, u_bit30) that replaces the opaque word2/4/6.
+    fields_parsed=25,
+    fields_identified=25,
     field_invariants={
         "version": {"enum": list(SUPPORTED_VERSIONS)},
         "walk_status": {"enum": ["exact"]},

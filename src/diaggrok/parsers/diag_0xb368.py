@@ -70,14 +70,63 @@ across all 6 records / 3 cells
 config/threshold table, NOT live per-cell measurements.
 
 Per the log-code version policy this parser pins
-``field_invariants={"version": {"enum": [0x3B]}}`` and enforces it at a
-Layer-1 byte gate (byte-0), so a future firmware shipping a different
-version dword in the same 1768-byte count is rejected rather than silently
-mis-parsed.
+``field_invariants={"version": {"enum": [0x3B, 0x3D]}}`` and enforces it at a
+Layer-1 byte gate (byte-0). Each version is bound to its one size (v0x3B =
+1768 B, v0x3D = 2244 B), so a version byte on the other version's size, or any
+other version, is rejected rather than silently mis-parsed.
 
 F3-VERDICT 0xB368 v0x3b: INCONCLUSIVE.
 Every F3-bearing capture (4 T99W640, 7 records, 28,878 prints within ±200 ms):
 no print carries ``arfcn`` / ``pci`` / ``band`` above the shuffled baseline.
+
+### v0x3D — FX4200 / RM4210 (SDX72), 2244 B
+
+A second SDX72 build emits version dword ``0x0000003D`` at a fixed 2244 bytes.
+It is the v0x3B record with an **8-byte Cell Global ID inserted after the
+version**: every v0x3B header field keeps its order, shifted by +8.
+
+    [0:4]    u32le  version    == 0x0000003D (61) — byte-0 gate
+    [4:12]   u64le  cgi_raw    Cell Global ID, PLMN << w | cell_id
+                               rat==2: w=36, NR CGI (PLMN ‖ 36-bit NCI)
+                               rat==1: w=28, E-UTRAN CGI (PLMN ‖ 28-bit ECI)
+                               PLMN = 3-octet TS 24.008 TBCD (MCC/MNC)
+    [12:16]  u32le  arfcn      as v0x3B @4
+    [16:20]  u32le  pci        as v0x3B @8
+    [20:24]  u32le  rat        as v0x3B @12 (1 = LTE, 2 = NR5G)
+    [24:28]  u32le  band       as v0x3B @16
+    [28:32]  u32le  word_14    0x0208_40x2 bitfield — NOT v0x3B's {0,1}; raw
+    [32:36]  u32le  word_18    free-running per-record counter
+    [36:2244] bytes body_raw   2208-byte body, not decoded; the v0x3B
+                               ``04 02|chan|value`` static table is absent
+
+The packing is the bit-string concatenation of TS 38.413 ``NR-CGI`` /
+TS 36.413 ``EUTRAN-CGI`` read as one integer: nothing is set above the PLMN
+(``cgi_raw >> (w + 24) == 0``) on any record.
+
+Measured on all 82 corpus v0x3D records (8 FX4200 captures, one unit):
+
+- 82/82 parse; 82/82 ``arfcn`` fall inside the band named by ``band``, across
+  both RATs (71 NR on n25/n41/n71, 11 LTE on B2/B4/B66).
+- Each of the 9 distinct cell ids maps to exactly one ``(arfcn, pci, band)``;
+  the PLMN decodes to MCC 310 / MNC 260 on all 82. Adjacent sectors of one gNB
+  differ only in the low NCI bits, as an NCI must.
+- A same-session cell-site survey's AT ``+C5GREG`` NCI and SIB1 ECIs equal the
+  decoded ``cell_id`` of the serving NR cell and two LTE cells; a third LTE ECI
+  matches the survey's PCI but was read there on a different carrier.
+
+**In-capture F3:** the firmware's paired ``CM updating NR CellDB`` /
+``CM updating LTE CellDB`` prints carry the MCC, MNC, cell id (truncated to 32
+bits by the firmware's ``%lu`` / ``%lx``) and PCI. Across the 4 F3-bearing
+v0x3D captures, 54 of 57 such prints are preceded 0-2.5 ms (median one tick)
+by a same-RAT 0xB368 record, and on all 54 the record's decoded ``plmn``,
+``cell_id`` and ``pci`` equal the printed values (0 disagree; the same prints
+shifted ±5-60 s match 0/330 times). The pairing runs print → record: the
+record is also re-logged for an unchanged cell with no new CellDB print.
+
+``word_14`` takes several bit patterns that do not track RAT or band; it stays
+raw. ``word_18`` keeps v0x3B's counter behaviour. ``nci`` / ``eci`` /
+``plmn`` are derived from ``cgi_raw`` by ``rat`` and are ``None`` for an
+unknown rat and on every v0x3B record.
 """
 from __future__ import annotations
 
@@ -85,39 +134,95 @@ from dataclasses import dataclass
 from struct import unpack_from
 from typing import Any
 
+from diaggrok.parsers._nas_l3 import _decode_plmn_tbcd
 from diaggrok.registry import register
 
-# Fixed 1768-byte payload; 4-byte version dword 0x0000003B (byte-0 == 0x3B).
+# v0x3B (T99W640): fixed 1768-byte payload; 4-byte version dword 0x0000003B.
 _B368_SIZE = 1768
 _B368_VERSION = 0x3B
+# v0x3D (FX4200 / RM4210): fixed 2244-byte payload; an 8-byte NR CGI is
+# inserted after the version dword, so the v0x3B header shifts by +8.
+_B368_V3D_SIZE = 2244
+_B368_V3D_VERSION = 0x3D
+# Per-version (payload size, header offset of the arfcn field). Every
+# header field after the version keeps its v0x3B order, shifted.
+_LAYOUTS = {
+    _B368_VERSION: (_B368_SIZE, 4),
+    _B368_V3D_VERSION: (_B368_V3D_SIZE, 12),
+}
 
 # rat enum (grounded; see module docstring): 1 = LTE (arfcn is an EARFCN), 2 = NR5G (NR-ARFCN).
 _RAT_NAMES = {1: "LTE", 2: "NR5G"}
 
+# Cell-identity width inside the v0x3D CGI, per rat: NR CGI carries a 36-bit
+# NCI (TS 38.413), E-UTRAN CGI a 28-bit ECI (TS 36.413). The PLMN sits
+# directly above it in both.
+_CELL_ID_BITS = {1: 28, 2: 36}
+
 
 @dataclass
 class Diag0xB368:
-    """0xB368 — SDX72 serving-cell-identity + measurement record (v=0x3B)."""
+    """0xB368 — SDX72 serving-cell-identity + measurement record (v0x3B / v0x3D).
+
+    Offsets below are v0x3B's; v0x3D shifts every field after ``version``
+    by +8 to make room for ``cgi_raw`` @4.
+    """
     log_time: int
     version: int
     arfcn: int         # u32le @4  — NR-ARFCN (rat==2) or EARFCN (rat==1)
     pci: int           # u32le @8  — physical cell id
     rat: int           # u32le @12 — RAT enum: 1=LTE, 2=NR5G
     band: int          # u32le @16 — band number (n<band> NR / B<band> LTE)
-    word_14: int       # u32le @20 — {0,1}; 1 on n41 records (serving/FR? unasserted)
+    word_14: int       # u32le @20 — v0x3B {0,1}; v0x3D 0x0208409x (raw, differs)
     word_18: int       # u32le @24 — free-running counter
-    body_raw: bytes    # @28:1768 — structured front + dense dynamic tail, TBD
+    body_raw: bytes    # @28:end — structured front + dense dynamic tail, TBD
     payload_size: int
+    # v0x3D only (None on v0x3B): u64le @4 = Cell Global ID,
+    # PLMN(24b TBCD) << w | cell_id(w), w = 36 (NR NCI) or 28 (LTE ECI).
+    cgi_raw: int | None = None
 
     @property
     def rat_name(self) -> str:
         return _RAT_NAMES.get(self.rat, f"rat{self.rat}")
 
+    def _cgi_width(self) -> int | None:
+        if self.cgi_raw is None:
+            return None
+        return _CELL_ID_BITS.get(self.rat)
+
+    @property
+    def cell_id(self) -> int | None:
+        """NCI (rat==2, 36 bit) or ECI (rat==1, 28 bit); v0x3D only."""
+        w = self._cgi_width()
+        return None if w is None else self.cgi_raw & ((1 << w) - 1)
+
+    @property
+    def nci(self) -> int | None:
+        return self.cell_id if self.rat == 2 else None
+
+    @property
+    def eci(self) -> int | None:
+        return self.cell_id if self.rat == 1 else None
+
+    @property
+    def plmn(self) -> dict[str, str] | None:
+        """PLMN {'mcc','mnc'} from the CGI's 3-octet TBCD; v0x3D only."""
+        w = self._cgi_width()
+        if w is None:
+            return None
+        return _decode_plmn_tbcd(((self.cgi_raw >> w) & 0xFFFFFF).to_bytes(3, "big"))
+
     def to_dict(self) -> dict[str, Any]:
+        plmn = self.plmn
         return {
             "type": "Diag0xB368",
             "log_time": self.log_time,
             "version": self.version,
+            "cgi_raw": self.cgi_raw,
+            "nci": self.nci,
+            "eci": self.eci,
+            "mcc": plmn["mcc"] if plmn else None,
+            "mnc": plmn["mnc"] if plmn else None,
             "arfcn": self.arfcn,
             "pci": self.pci,
             "rat": self.rat,
@@ -135,12 +240,12 @@ class Diag0xB368:
     name="0xB368",
     wigle_direct=False,
     wigle_roles=("pci-earfcn-bridge", "rat-context"),
-    description="0xB368 — SDX72 (T99W640) NR5G/LTE serving-cell record, fixed 1768 B, 4-byte version dword 0x3B. Header = cell identity {arfcn@4 (NR-ARFCN/EARFCN), pci@8, rat@12 (1=LTE/2=NR5G), band@16} grounded 6/6 via arfcn<->band<->rat internal consistency + QMI serving-cell match (NR-ARFCN 501390 n41) + independent SCAT ML1 decode. Body = structured front (abs 28:256) with 5 constant '04 02|chan|val' entries (static table) + dense dynamic tail (abs ~348:1768, needs workload+AT). No generic TLV grammar tiles it.",
-    version=4,
+    description="0xB368 — SDX72 NR5G/LTE serving-cell record. v0x3D (FX4200, fixed 2244 B) inserts an 8-byte Cell Global ID @4 (PLMN TBCD << 36|NCI for NR, << 28|ECI for LTE) ahead of the v0x3B header, shifted +8; grounded by arfcn<->band consistency (82/82) and the firmware's 'CM updating NR/LTE CellDB' F3 prints: 54/57 are preceded within 2.5 ms by a record whose MCC/MNC/cell id/PCI equal them (0 disagree, 0/330 time-shifted). v0x3B (T99W640) fixed 1768 B, 4-byte version dword 0x3B. Header = cell identity {arfcn@4 (NR-ARFCN/EARFCN), pci@8, rat@12 (1=LTE/2=NR5G), band@16} grounded 6/6 via arfcn<->band<->rat internal consistency + QMI serving-cell match (NR-ARFCN 501390 n41) + independent SCAT ML1 decode. Body = structured front (abs 28:256) with 5 constant '04 02|chan|val' entries (static table) + dense dynamic tail (abs ~348:1768, needs workload+AT). No generic TLV grammar tiles it.",
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Clean-room reverse engineering from a T99W640 (SDX72) cell-site survey plus a bring-up capture: 6 records (1768 B fixed; 4-byte version dword 0x0000003B). Header cell-identity fields are asserted: arfcn@4 = NR-ARFCN (rat==2) / EARFCN (rat==1); pci@8; rat@12 = 1 LTE / 2 NR5G; band@16. The 0xB368-bearing captures carry no in-capture F3, so grounding rests on 3 independent legs: (1) arfcn->band internal consistency 6/6 across both RATs (501390/521310->n41, 387170->n25, EARFCN 5035->B12, with rat==1 exactly on the LTE record); (2) a QMI nas-get-cell-location serving NR-ARFCN 501390 n41 from a later survey on the same modem and build; (3) SCAT's ML1 decode of the bring-up capture reproducing the three PCIs, NR-ARFCN 501390/387170/521310, EARFCN 5035, Band 41/25. rat is decoded, not gated. No generic TLV grammar tiles the 1740-byte body; it splits into a structured front (abs 28:256) and a dense dynamic tail (abs ~348:1768, needs a driven-workload capture with an AT poll); the 8B '04 02|chan(u16)|val(u32)' entry x5/record is constant across all 6 records/3 cells, i.e. a static table, not measurements.",
+    source_detail="Clean-room reverse engineering from a T99W640 (SDX72) cell-site survey plus a bring-up capture: 6 records (1768 B fixed; 4-byte version dword 0x0000003B). Header cell-identity fields are asserted: arfcn@4 = NR-ARFCN (rat==2) / EARFCN (rat==1); pci@8; rat@12 = 1 LTE / 2 NR5G; band@16. The 0xB368-bearing captures carry no in-capture F3, so grounding rests on 3 independent legs: (1) arfcn->band internal consistency 6/6 across both RATs (501390/521310->n41, 387170->n25, EARFCN 5035->B12, with rat==1 exactly on the LTE record); (2) a QMI nas-get-cell-location serving NR-ARFCN 501390 n41 from a later survey on the same modem and build; (3) SCAT's ML1 decode of the bring-up capture reproducing the three PCIs, NR-ARFCN 501390/387170/521310, EARFCN 5035, Band 41/25. rat is decoded, not gated. No generic TLV grammar tiles the 1740-byte body; it splits into a structured front (abs 28:256) and a dense dynamic tail (abs ~348:1768, needs a driven-workload capture with an AT poll); the 8B '04 02|chan(u16)|val(u32)' entry x5/record is constant across all 6 records/3 cells, i.e. a static table, not measurements. v0x3D: 82 records from one FX4200 (SDX72) unit, 2244 B fixed; an 8-byte u64 Cell Global ID sits @4 and shifts the v0x3B header by +8. The CGI is PLMN (3-octet TBCD) << 36 | NCI on NR records and << 28 | ECI on LTE records, with no bits above the PLMN. arfcn falls in band on 82/82 records across both RATs, each cell id maps to one (arfcn, pci, band), and 54 of 57 'CM updating NR/LTE CellDB' F3 prints across 4 captures follow a same-RAT record by 0-2.5 ms, with MCC, MNC, cell id and PCI equal to the decoded values on all 54 (0 disagree; 0/330 at a +/-5-60 s time shift). The record is also re-logged for an unchanged cell without a new print.",
     source_url="",
     issues=(),
     primary_issue=None,
@@ -148,29 +253,38 @@ class Diag0xB368:
     # covering all 1768 bytes; the 4 cell-identity fields are semantically
     # grounded (arfcn/pci/rat/band), word_14/word_18 wire-typed, body_raw
     # a known-size opaque region (dynamic tail not yet semantically decoded).
-    fields_identified=8,
-    fields_parsed=8,
+    # v0x3D adds cgi_raw (9 fields; nci/eci/plmn are derived properties).
+    fields_identified=9,
+    fields_parsed=9,
     field_invariants={
-        "version": {"enum": [_B368_VERSION]},
-        "payload_size": {"enum": [_B368_SIZE]},
+        "version": {"enum": [_B368_VERSION, _B368_V3D_VERSION]},
+        "payload_size": {"enum": [_B368_SIZE, _B368_V3D_SIZE]},
     },
 )
 def parse_0xb368(log_time: int, data: bytes) -> Diag0xB368 | None:
-    if len(data) != _B368_SIZE:
-        return None
     # Layer-1 version gate (version byte first): byte-0 of the
     # 4-byte version dword. The upper 3 bytes are 0 in the corpus.
-    if data[0] != _B368_VERSION:
+    if not data:
         return None
+    layout = _LAYOUTS.get(data[0])
+    if layout is None:
+        return None
+    size, off = layout
+    # Each version has exactly one size: a v0x3B-sized v0x3D (or the
+    # reverse) is a layout we have never seen, so reject it.
+    if len(data) != size:
+        return None
+    arfcn, pci, rat, band, word_14, word_18 = unpack_from("<6I", data, off)
     return Diag0xB368(
         log_time=log_time,
         version=unpack_from("<I", data, 0)[0],
-        arfcn=unpack_from("<I", data, 4)[0],
-        pci=unpack_from("<I", data, 8)[0],
-        rat=unpack_from("<I", data, 12)[0],
-        band=unpack_from("<I", data, 16)[0],
-        word_14=unpack_from("<I", data, 20)[0],
-        word_18=unpack_from("<I", data, 24)[0],
-        body_raw=data[28:1768],
+        arfcn=arfcn,
+        pci=pci,
+        rat=rat,
+        band=band,
+        word_14=word_14,
+        word_18=word_18,
+        body_raw=data[off + 24:size],
         payload_size=len(data),
+        cgi_raw=unpack_from("<Q", data, 4)[0] if off == 12 else None,
     )

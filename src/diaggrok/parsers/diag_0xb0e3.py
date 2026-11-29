@@ -24,7 +24,7 @@ from diaggrok.registry import register
     LOG_LTE_NAS_ESM_PLAIN_OTA_OUT_MSG, domain="nas",
     name="0xB0E3",
     description="LTE NAS ESM plain OTA outgoing message — prot_disc, bearer_id, pti, msg_type",
-    version=7,
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",

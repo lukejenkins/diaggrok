@@ -17,19 +17,24 @@ ML1-neighbour-measurement name.
 A 12-byte header followed by `N` fixed 32-byte measurement blocks:
 
 ```
-offset  0 : u32 LE  0x00000105   header tag (version=0x05, const 0x01)  — corpus-invariant
+offset  0 : u8       version = 0x05
+offset  1 : u8       subtag = 0x01 (736,295 of 736,296 corpus records)
+offset  2 : u8[2]    reserved (zero)
 offset  4 : u32 LE  earfcn       MEASURED-carrier EARFCN of this record's neighbours (see below)
-offset  8 : u8       cell_count_field = (8 + 64*N) & 0xFF
-offset  9 : u8[3]    reserved (zero)
-offset 12 : N x 32B  per-NEIGHBOUR blocks (pci/rssi/rsrp/rsrq/ttl — F3-GROUNDED, see below)
+offset  8 : u16 LE  cell_count_field = (N << 6) | low6
+offset 10 : u8[2]    reserved (zero)
+offset 12 : N x 32B  per-NEIGHBOUR blocks (pci/rssi/rsrp/rsrq/ttl/ftl_off — F3-GROUNDED, see below)
 ```
 
-`N = (payload_size - 12) // 32`. Observed size classes 44/76/108/140/172/204 B
-(N = 1..6). The `cell_count_field` at offset 8 is a redundant/derived count — it
-packs `N` in bits [7:6] (so it wraps modulo 4: N=1->72, 2->136, 3->200, 4->8)
-with a constant `0x08` low field. The **authoritative** block count is
-`(payload_size - 12) // 32`; `cell_count_field` is surfaced raw for verification
-only. `num_cells`/`cells` are the mechanical block count/slices; `neighbors` is
+`N = (payload_size - 12) // 32`. Observed size classes 44/76/108/140/172/204/236 B
+(N = 1..7). The count word at offset 8 is a **u16**: bits [15:6] hold `N` and
+bits [5:0] a separate small value (6, 7, 8, 9 or 17 in the corpus, no F3 label,
+kept raw). Byte 9 is non-zero on exactly the N >= 4 records, and `word >> 6 == N`
+held on every record of a 72,449-record walk (738 of them with N >= 4). Read as
+a u8 it looked like a count that wraps modulo 4, which is how earlier versions
+read it. The gate is now exact: a record whose count word disagrees with its
+size-derived N, by any number of blocks, is truncated and returns None.
+`num_cells`/`cells` are the mechanical block count/slices; `neighbors` is
 their F3-grounded decode, with unpopulated padding slots flagged
 `populated=False`.
 
@@ -130,9 +135,22 @@ w0[0:9]   pci                       w0[9:20]  rssi  /16-110 dBm   w0[20:32] rsrp
 w1[0:12]  == rsrp (copy)            w1[12:24] rsrp_alt_raw (CANDIDATE)   w2[0:12] == rsrp_alt
 w2[12:22] rsrq /16-30 dB            w2[22:32] == rsrq (copy)
 w3[0:10]  rsrq_alt_raw (CANDIDATE)  w3[10:20] == rsrq_alt        w3[20:32] RAW
-w4        reserved (0)              w5[11:30] ttl_ref_time_ant0   w6[11:30] ttl_ref_time_ant1
-w5/w6 [0:11]=0x7FF, [30:32] RAW flag bits;  w7 (v0x05 only) RAW trailer
+w4[0:16]  ftl_off (s16)             w4[16:32] zero                w5[11:30] ttl_ref_time_ant0
+w6[11:30] ttl_ref_time_ant1         w5/w6 [0:11]=0x7FF, [30:32] RAW flag bits;  w7 (v0x05 only) RAW trailer
 ```
+
+**`ftl_off` (w4[0:16], s16).** Earlier versions read w4 as reserved; it is
+zero on most blocks, but its low half is live on about 0.3 % of v0x05 records
+(and on v0x04 too). It equals the `ftl_off` argument of the per-neighbour
+`lte_ml1_md.c` print `Ngbr meas req (earfcn,pci) cp %d num tx %d ttl_ref_time
+ant0 %d ant1 %d ftl_off %d` for the same `(earfcn, pci)`, which comes just before
+the record: 663 of 663 blocks over five F3-bearing sessions on four chipset
+families (LM960 SDX20, MC7411 MDM9250, CT2MHS01, EG18NA), with all five non-zero
+values matched (29, -12, 435, -125, 133). F3 prints the value sign-extended to
+32 bits (`4294967284` for -12); the record carries only the s16, and w4's high
+half is zero on every corpus block. The same cell's `ftl_off` changes between
+measurements (0, 29, 435 for one PCI), and each block matched its own co-temporal
+print. The name is the firmware's own; the unit is not stated.
 
 **Oracle — F3 co-emission, 1:1, same diag tick.** `lte_ml1_md.c` prints, per
 neighbour per measurement, `Ngbr Cell %d LL RSRP (used=%d rx0 rx1) RSRQ (used=rx%d
@@ -248,7 +266,7 @@ def _decode_block(block: bytes, rssi: bool) -> dict[str, Any]:
       w2[12:22] rsrq  /16 - 30 dB    GROUND (F3 ``LL RSRQ`` of the *used* rx chain); == w2[22:32]
       w3[0:10]  rsrq_alt_raw         CANDIDATE (same scale; no F3 match) == w3[10:20]
       w3[20:32] w3_hi_raw            RAW (tracks RSRQ on an integer scale; unnamed)
-      w4        reserved (0 on 99.5% of corpus blocks)
+      w4[0:16]  ftl_off (s16)        GROUND (F3 ``Ngbr meas req … ftl_off``); w4[16:32] zero
       w5[11:30] ttl_ref_time_ant0    GROUND (F3 ``Ngbr meas req … ttl_ref_time ant0``)
       w6[11:30] ttl_ref_time_ant1    GROUND (F3 ``… ant1``)
       w5/w6[0:11], [30:32]           RAW (0x7FF / 2-bit flag)
@@ -271,6 +289,7 @@ def _decode_block(block: bytes, rssi: bool) -> dict[str, Any]:
         rsrp_alt_raw=_bits(w[1], 12, 12),
         rsrq_alt_raw=_bits(w[3], 0, 10),
         w3_hi_raw=_bits(w[3], 20, 12),
+        ftl_off=unpack_from("<h", block, 16)[0],
         ttl_ref_time_ant0=_bits(w[5], 11, 19),
         ttl_ref_time_ant1=_bits(w[6], 11, 19),
         w5_flags_raw=(_bits(w[5], 0, 11), _bits(w[5], 30, 2)),
@@ -301,11 +320,14 @@ class Diag0xB180:
     per-block decode — one F3-grounded NEIGHBOUR cell per block, all on the
     header `earfcn` (the measured carrier); padding slots are
     `populated=False`. A short or non-aligned payload — or a v0x05 one whose
-    byte-8 bits [7:6] disagree with N mod 4 — is truncated, so the parser
-    returns None.
+    u16 count word @8 (bits [15:6]) disagrees with N — is truncated, so the
+    parser returns None. `subtag` is header byte 1 (0x01 on v0x05; the
+    v0x04 sub-layout tag). `cell_count_field` is the u16 @8 on v0x05 and the
+    u8 @6 on v0x04, raw.
     """
     log_time: int
     version: int
+    subtag: int
     earfcn: int
     num_cells: int
     cell_count_field: int
@@ -320,6 +342,7 @@ class Diag0xB180:
             "type": "Diag0xB180",
             "log_time": self.log_time,
             "version": self.version,
+            "subtag": self.subtag,
             "earfcn": self.earfcn,
             "num_cells": self.num_cells,
             "cell_count_field": self.cell_count_field,
@@ -342,7 +365,7 @@ class Diag0xB180:
     wigle_direct=True,
     wigle_roles=("signal", "pci-earfcn-bridge", "rat-context"),
     description="0xB180 — LTE ML1 Neighbor Measurements packet (per-neighbour pci/rsrp/rsrq/rssi blocks, F3-grounded; v0x05: 12B header + N×32B blocks; v0x04: 8B header + N×28B blocks (MC7700, byte 1 = 0x00), N×32B MC7700-shaped blocks (C505, byte 1 = 0x00, size-picked) or N×32B blocks (T77W595, byte 1 = 0x01), u16 earfcn)",
-    version=10,
+    version=11,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -369,15 +392,20 @@ class Diag0xB180:
         "x1), consistent with the sibling 0xB17F v0x03 decode (2300 == "
         "AT!GSTATUS); v0x04 block fields are a structural transfer. QCSuper "
         "produces a header-only pcap for this code (not in its export set) and "
-        "SCAT does not decode it. Payloads that are not exactly header + N whole "
-        "blocks, or whose v0x05 byte-8 bits [7:6] disagree with N mod 4, return "
+        "SCAT does not decode it. The v0x05 count @8 is a u16 (N << 6 | low6): "
+        "byte 9 is non-zero on exactly the N >= 4 records and word >> 6 == N on "
+        "72,449/72,449 walked records. w4[0:16] is an s16 equal to the ftl_off "
+        "of the co-temporal 'Ngbr meas req (earfcn,pci) ... ftl_off %d' print "
+        "for the same cell on 663/663 blocks (five sessions, four chipset "
+        "families, every non-zero value). Payloads that are not exactly header "
+        "+ N whole blocks, or whose v0x05 count word disagrees with N, return "
         "None (registry warning)."
     ),
     source_url="",
     issues=(),
     primary_issue=None,
-    fields_identified=11,
-    fields_parsed=11,
+    fields_identified=13,
+    fields_parsed=13,
     # byte-0 is the version (low byte of the u32 header tag 0x0000VVVV).
     # Corpus byte-0 at size>4 = {0x04, 0x05}; v0x05 decodes as the 12B header
     # + N×32B cell array, v0x04 as the 8B header + N×28B array with a u16@4
@@ -403,12 +431,13 @@ def parse_0xb180(log_time: int, data: bytes) -> Diag0xB180 | None:
     # size: 8 + N x 28 (MC7700) or 8 + N x 32 (C505). The two collide only at
     # 232 B (N = 8 / 7), which drops loudly rather than guess. The C505 count
     # byte's bits [7:6] count POPULATED blocks (mod 4), checked below.
-    # count_rule: "n" = bits [7:6] == N mod 4; "populated" = == populated mod 4.
+    # count_rule: "exact" = the v0x05 u16 count word @8, bits [15:6] == N;
+    # "n" = u8 bits [7:6] == N mod 4; "populated" = == populated mod 4.
     count_at: int | None = None
     count_rule = "n"
     rssi = True
     if version == _STRUCT_VERSION:
-        hdr_len, stride, count_at = _HEADER_LEN, _ENTRY_STRIDE, 8
+        hdr_len, stride, count_at, count_rule = _HEADER_LEN, _ENTRY_STRIDE, 8, "exact"
     else:
         hdr_len = _HEADER_LEN_V4
         tag = data[1] if len(data) > 1 else None
@@ -436,7 +465,13 @@ def parse_0xb180(log_time: int, data: bytes) -> Diag0xB180 | None:
         _layout_alarm(data, f"len is not {hdr_len} + N x {strides} blocks (truncated or unknown size)")
         return None
     num_cells = (len(data) - hdr_len) // stride
-    if count_at is not None:
+    if count_at is not None and count_rule == "exact":
+        word = unpack_from("<H", data, count_at)[0]
+        if (word >> 6) != num_cells:
+            _layout_alarm(data, f"count word @{count_at} = 0x{word:04X} claims N={word >> 6}, "
+                                f"size gives N={num_cells} (bits [15:6])")
+            return None
+    elif count_at is not None:
         if count_rule == "n":
             want, what = num_cells, f"N={num_cells}"
         else:
@@ -463,11 +498,16 @@ def parse_0xb180(log_time: int, data: bytes) -> Diag0xB180 | None:
 
     # Structural decode. v0x05: 12B header + N×32B blocks. v0x04: 8B header
     # + N×28B blocks. `cell_count_field` is the redundant/derived
-    # count byte, surfaced RAW for verification only — at offset 8 for v0x05,
-    # offset 6 for v0x04's shorter header. The authoritative block count is
+    # count, surfaced RAW — the u16 word at offset 8 for v0x05, the u8 at
+    # offset 6 for v0x04's shorter header (byte 7 is zero on every v0x04
+    # corpus record, none of which counts 4 or more blocks, so a v0x04 u16
+    # read cannot be told from a u8 one). The authoritative block count is
     # size-derived (a MECHANICAL slice count — for v0x04 the 92/120 B records
     # zero-pad, so it can over-count real neighbours; see docstring).
-    cell_count_field = data[8] if version == _STRUCT_VERSION else data[6]  # raw
+    if version == _STRUCT_VERSION:
+        cell_count_field = unpack_from("<H", data, 8)[0]
+    else:
+        cell_count_field = data[6]
     cells: list[bytes] = [
         data[hdr_len + stride * k : hdr_len + stride * (k + 1)]
         for k in range(num_cells)
@@ -478,6 +518,7 @@ def parse_0xb180(log_time: int, data: bytes) -> Diag0xB180 | None:
     return Diag0xB180(
         log_time=log_time,
         version=version,
+        subtag=data[1],
         earfcn=earfcn,
         num_cells=num_cells,
         cell_count_field=cell_count_field,

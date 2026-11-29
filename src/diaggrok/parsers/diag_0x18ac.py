@@ -20,6 +20,14 @@ on four silicon families:
     v0x01 EG18-NA SDX20:   27/32 exact (T,OMs,OB), 32/32 UMs + MSrc
     v0x04 RM500Q SDX55:    2036/2036 cells == (T,OMs,OB) or (T,UMs)
     v0x04 CFW-3212 SDX62:  667 cells' exact (GPS week, ms, bias) printed by gts.c
+    v0x00 T77W676 MDM9240: gts.c:810 "GTS: Move OrigMs: %u,OrigBias: %f,
+                           UpdMs: %u,UpdBias %f, Diff: %f" over 5 captures /
+                           5,835 records: (cell[0].ms, cell[1].ms)
+                           == (OrigMs, UpdMs) 5,409 pairs, cell[0].bias ==
+                           OrigBias 5,408/5,409; cell[1].bias == the NEXT print's
+                           OrigBias 5,825/5,828 (the print's own UpdBias sits
+                           ~1e-4 off: within 1e-3 on 5,372/5,409); per-TSrc
+                           chaining 5,824/5,827; +17 u64 19.20 MHz on all 5.
 
 The GPS week matches the calendar date of every capture (weeks 2422-2433 in
 the corpus), and the intra +17 u64 advances at 19.2000 MHz (QTimer/XO) per
@@ -42,8 +50,17 @@ Legacy field names:
       are kept so existing imports, recipes and the Kaitai mirror keep
       resolving; new consumers should use the GTS field names.
 
-Record framing (both versions carry two cells, PREVIOUS then UPDATED time):
+Record framing (every version carries two cells, PREVIOUS then UPDATED time):
 
+    v=0x00 / 70B  — MDM9240 (Foxconn T77W676): BYTE-IDENTICAL to v=0x01
+        (same 34B cell, same anchors at intra +0/+16 on all 5,833 populated
+        cells, week/ms/bias at abs 4/6/10 + 38/40/44 joined to gts.c:810).
+        The F3 print carries no TSrc / Tunc / MSrc, so on v=0x00 those three
+        fields are STRUCTURAL TRANSFERS from v=0x01, not F3-grounded; they
+        are self-consistent (MSrc 3 <-> TSrc 7; MSrc 1 <-> TSrc {1, 6}).
+        cell[0] need not share cell[1]'s TSrc on v=0x00: 462 records are a
+        paired TSrc 1 <-> 6 hand-off (231 each way, Diff 0). The +25 aux f32
+        is populated on TSrc 1 and 6 (TSrc 1 only on v=0x01).
     v=0x01 / 70B  — SDX20 / older silicon:
         [0]      u8   version = 0x01
         [1]      u8   module_src (legacy num_carriers; observed 0x01/0x02/0x03)
@@ -58,9 +75,10 @@ Record framing (both versions carry two cells, PREVIOUS then UPDATED time):
         [3..60]  cell record 1 (58B)
         [61..118] cell record 2 (58B)
 
-No v=0x02/0x03/0x05+ is observed in any capture (131 captures, 341,742
-records: v=0x01 34.4%, v=0x04 65.6%); the registry's field_invariants enum
-locks the recognition envelope.
+No v=0x02/0x03/0x05+ is observed in any capture (version manifest:
+v=0x00 5 captures / 5,835 records, v=0x01 331 / 1,626,111, v=0x04 386 /
+897,954); the registry's field_invariants enum locks the recognition
+envelope.
 
 Per-cell anchors: a populated cell has the 0x01 marker at intra +0 (v=1
 entry_marker) and magic_b == 0x01 (v=1 intra +16, v=4 intra +20), 100%
@@ -331,7 +349,7 @@ class Diag0x18AC:
             d['cell2_magic_a'] = self.cell2_magic_a
             d['cell2_magic_b'] = self.cell2_magic_b
             d['v4_num_carriers'] = self.v4_num_carriers
-        elif self.version == 0x01:
+        elif self.version in (0x00, 0x01):
             d['v1_cells'] = [c.to_dict() for c in self.v1_cells]
             d['v1_cell1_entry_marker'] = self.v1_cell1_entry_marker
             d['v1_cell1_magic_a'] = self.v1_cell1_magic_a
@@ -381,7 +399,7 @@ def _gts_prefix(data: bytes, off: int) -> dict[str, Any]:
 @register(LOG_GNSS_GTS_TIME_UPDATE, domain="gnss",
     name="0x18AC",
     description="GNSS GTS time update — one time source's previous/updated GPS time (week, ms, bias, Tunc, QTimer)",
-    version=18,
+    version=19,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -408,7 +426,7 @@ def _gts_prefix(data: bytes, off: int) -> dict[str, Any]:
     fields_identified=24,  # aux_f32_25 is parsed but unnamed (CANDIDATE)
     fields_parsed=25,
     field_invariants={
-        "version": {"enum": [0x01, 0x04]},
+        "version": {"enum": [0x00, 0x01, 0x04]},
         # v4_num_carriers: invariantly 1 across 49,943 v=4 records / 5
         # chipsets / 4 vendors. Scoped to v=4 via the v4_num_carriers field
         # (None on v=1 records, whose byte 1 is the module source). A future
@@ -445,10 +463,11 @@ def parse_0x18ac(log_time: int, data: bytes) -> Diag0x18AC | None:
     cell TSrc 1:1 (CANDIDATE module source — the SDX55 F3 print has no M).
 
     Header (both variants):
-        [0]    u8   version (0x01 on SDX20 / older, 0x04 on SDX55+ / SDX62)
+        [0]    u8   version (0x00 on MDM9240, 0x01 on SDX20 / older,
+                    0x04 on SDX55+ / SDX62; v=0x00 uses the v=0x01 layout)
         [1]    u8   num_carriers (v=1: module source)
 
-    Records whose version byte isn't in {0x01, 0x04} return None — the body
+    Records whose version byte isn't in {0x00, 0x01, 0x04} return None — the body
     layout is version-specific and decoding an unknown version against the
     wrong layout would produce silent garbage.
 
@@ -477,7 +496,7 @@ def parse_0x18ac(log_time: int, data: bytes) -> Diag0x18AC | None:
         return None
 
     version = data[0]
-    if version not in (0x01, 0x04):
+    if version not in (0x00, 0x01, 0x04):
         return None
     num_carriers = data[1]
 
@@ -552,8 +571,8 @@ def parse_0x18ac(log_time: int, data: bytes) -> Diag0x18AC | None:
             v4_num_carriers=num_carriers,
         )
 
-    # version == 0x01 — 70B SDX20-era body. Same 2-cell skeleton as v=4 but
-    # with 34B per-cell records.
+    # version 0x01 (SDX20-era) or 0x00 (MDM9240, byte-identical layout) — 70B
+    # body. Same 2-cell skeleton as v=4 but with 34B per-cell records.
     if len(data) != _V1_RECORD_SIZE:
         return None
     v1_cell1_off = _V1_OUTER_HEADER_SIZE

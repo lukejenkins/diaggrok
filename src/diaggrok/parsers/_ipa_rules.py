@@ -46,12 +46,23 @@ themselves (``header_layout``). With ``u = word4 | word6 << 16``:
   Routing: ``word2`` = ``pipe:5 | 0:1 | hdr_index:9 | hdr_flag:1``,
   ``priority = word4 & 0x3FF``, ``rule_id = word6 & 0x3FF`` (equal to each
   other on every rule), ``w4_bit15``.
-* **layout B** (SDX62/65/72 v0x03/v0x04/v0x06) — filter: ``rt_tbl_idx =
-  word2`` (bits 5-15 always 0), ``priority = u & 0xFF``, ``prio_bit9``,
-  ``rule_id = (u >> 10) & 0x3FF`` (base 0x200 or 0x300 by build),
-  ``action = (u >> 20) & 3``. Routing: ``pipe = word2 & 0x1F``, ``priority =
-  u & 0x3FF``, ``rule_id = (u >> 10) & 0x3FF``, ``hdr_index = (u >> 20) &
-  0x1FF``, ``hdr_flag`` (bit 29), ``u_bit30``.
+* **layout B** (SDX62/65/72 v0x03/v0x04/v0x06/v0x0f) — filter: ``rt_tbl_idx =
+  word2`` (bits 5-15 always 0), ``priority = u & 0xFF``, ``prio_bit8``,
+  ``prio_bit9``, ``rule_id = (u >> 10) & 0x3FF`` (base 0x200 or 0x300 by
+  build), ``action = (u >> 20) & 3``. ``prio_bit8`` is set only on the FX4200
+  (v0x0f), in filter table 2. There it marks exactly the rules that route to
+  ``rt_tbl_idx`` 20 with an ``ihl_range16`` port match plus ``protocol``;
+  ``priority`` on those rules stays 1, 2, 5, 6 in walk order, so the bit is a
+  per-rule flag, not a 9th priority bit. Routing: ``pipe = word2 & 0x1F``, ``w2_bit5``,
+  ``priority = u & 0x3FF``, ``rule_id = (u >> 10) & 0x3FF``, ``hdr_index =
+  (u >> 20) & 0x1FF``, ``hdr_flag`` (bit 29), ``u_bit30``. ``w2_bit5`` is set
+  only on the Inseego FX4200 (SDX72, v0x0f): ``word2 = 0x2E`` on 2 of the ~20
+  rules of routing table 3, next to ``0x1B`` (pipe 27) on the rest. It is
+  either a 6th ``pipe`` bit (pipe 46, which an IPA v5 part with more than 32
+  endpoints could address) or a flag beside pipe 14. F3 does not decide it:
+  the build's endpoint prints (``ipa_acc_dpl.c`` ``endp N``) name 5, 17, 20,
+  21, 25, 26 and 27 only. So ``pipe`` keeps its 5-bit mask and the bit is
+  named by position.
 * **IPA v2** (``version`` 0x01) — the 16-bit ``word2`` has the layout-A
   ``word2`` split (filter action / rt_tbl_idx / w2_bit10; routing pipe); there
   is no priority / rule-id word.
@@ -71,14 +82,16 @@ captures), zero ``header_residual`` bits set, zero mixed-layout records:
 * **rule_id** is unique within every filter table (8,463 layout-A + 2,069
   layout-B tables) and strictly increasing in walk order; layout-A filter
   ``priority`` is strictly increasing in walk order in every table. Layout-B
-  ``priority`` equals ``rule_id & 0xFF`` on all 12,940 rules (bit 8 never set);
+  ``priority`` equals ``rule_id & 0xFF`` on all 12,940 rules (``u`` bit 8 was
+  never set before the FX4200; there it is the ``prio_bit8`` flag, above);
   routing ``priority == rule_id`` on every rule of both layouts (routing ids
   repeat within some layout-A tables, so they are not unique there).
 * The routing ``pipe`` values (8..31) are IPA endpoint-sized small integers,
   and ``rt_tbl_idx``/``action`` names follow IPA terminology — those two
   readings are CANDIDATE (structure grounded; the meaning is by analogy).
-  ``w2_bit10``, ``prio_bit9``, ``w4_bit15``, ``u_bit30`` are single bits whose
-  meaning is unknown and are named by position.
+  ``w2_bit10``, ``prio_bit8``, ``prio_bit9``, ``w2_bit5``, ``w4_bit15``,
+  ``u_bit30`` are single bits whose meaning is unknown and are named by
+  position.
 
 meq32 masks/values are the u32 as written by the firmware (little-endian on the
 wire) and compare the BIG-endian packet word at ``offset``: mask 0xF0000000 /
@@ -315,8 +328,9 @@ def _filter_header(r: dict[str, Any], layout: str) -> tuple[dict[str, Any], int]
         return h, residual
     u = r['word4'] | r['word6'] << 16
     h = {'rt_tbl_idx': w2 & 0x1F, 'action': (u >> 20) & 3, 'priority': u & 0xFF,
-         'prio_bit9': (u >> 9) & 1, 'rule_id': (u >> 10) & 0x3FF}
-    return h, (w2 >> 5) | ((u >> 8) & 1) | (u >> 22)
+         'prio_bit8': (u >> 8) & 1, 'prio_bit9': (u >> 9) & 1,
+         'rule_id': (u >> 10) & 0x3FF}
+    return h, (w2 >> 5) | (u >> 22)
 
 
 def _routing_header(r: dict[str, Any], layout: str) -> tuple[dict[str, Any], int]:
@@ -329,10 +343,10 @@ def _routing_header(r: dict[str, Any], layout: str) -> tuple[dict[str, Any], int
              'w4_bit15': r['word4'] >> 15}
         return h, ((w2 >> 5) & 1) | ((r['word4'] >> 10) & 0x1F) | (r['word6'] >> 10)
     u = r['word4'] | r['word6'] << 16
-    h = {'pipe': w2 & 0x1F, 'priority': u & 0x3FF, 'rule_id': (u >> 10) & 0x3FF,
-         'hdr_index': (u >> 20) & 0x1FF, 'hdr_flag': (u >> 29) & 1,
-         'u_bit30': (u >> 30) & 1}
-    return h, (w2 >> 5) | (u >> 31)
+    h = {'pipe': w2 & 0x1F, 'w2_bit5': (w2 >> 5) & 1, 'priority': u & 0x3FF,
+         'rule_id': (u >> 10) & 0x3FF, 'hdr_index': (u >> 20) & 0x1FF,
+         'hdr_flag': (u >> 29) & 1, 'u_bit30': (u >> 30) & 1}
+    return h, (w2 >> 6) | (u >> 31)
 
 
 def split_rule_headers(rules: list[dict[str, Any]], *, routing: bool,
@@ -362,9 +376,11 @@ def split_rule_headers(rules: list[dict[str, Any]], *, routing: bool,
 
 
 # Record-header versions attested on both codes. 0x01 = 12-byte header +
-# IPA v2 rules; 0x02..0x06 = 16-byte header + IPA v3+ rules. 0x05 has not been
-# seen on either code.
-SUPPORTED_VERSIONS = (0x01, 0x02, 0x03, 0x04, 0x06)
+# IPA v2 rules; 0x02..0x06 and 0x0f = 16-byte header + IPA v3+ rules. 0x0f is
+# the Inseego FX4200 (SDX72, HLA-2.27.1): layout B, walked exactly on every
+# corpus record (0x1855 7,586 / 0x1856 2,552, 44 captures).
+# 0x05 (Orbic R562L5, 0x1856 only) is not admitted yet.
+SUPPORTED_VERSIONS = (0x01, 0x02, 0x03, 0x04, 0x06, 0x0F)
 
 
 def decode_dump(data: bytes, *, v1_len_at: int,

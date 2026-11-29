@@ -32,6 +32,29 @@ matches what SCAT prints for it (``GSM Serving Cell New Burst Metric``).
     burst's ``frame_number`` + 1 or + 2 on 64/66 joins.
 * **``0x60`` events: absent.** None of the 9 captures carries a
   ``0x60`` frame.
+* **Firmware (the record's fill routine, read in one EG25-G build).** One
+  routine writes this record and its 93-byte twin 0x506C from the same
+  per-burst metrics structure, so the layout below is the firmware's own:
+  - ``header_byte1`` is the routine's first argument. It is the same byte
+    0x506C carries at +0, a channel-type value each caller passes (14 call
+    sites; the constants among them are 1, 3, 4, 5 and 0x19).
+  - +12 .. +21 are five consecutive 16-bit words of the receiver's
+    burst-metrics buffer, copied in order. Nothing in the image prints them,
+    so the five names stay candidates.
+  - ``rx_power_dbm_x16`` and ``gain_state`` come out of one conversion: the
+    burst energy in dB minus the gain of the selected receive-gain entry,
+    and that entry's range index. The corpus agrees: ``rx_power_dbm_x16 -
+    160*log10(rssi)`` is constant for each ``gain_state`` (near -2250 at 2
+    and near -1980 at 3, a 17 dB step) on 1329/1329 bursts.
+  - ``field_23`` is bits 3:2 of the buffer's flags word.
+  - **+24 .. +27 is one u32**, copied whole. ``word_24``, ``snr_coarse`` and
+    ``reserved`` are its low word, third byte and top byte. On 1329/1329
+    bursts it equals ``snr * 384`` within one ``snr`` step, so it is the same
+    quantity as ``snr`` at a finer scale.
+  - ``field_28`` is the low byte of the upper half of another buffer word.
+  - ``tail_raw`` is four fields: +29 u8 (a per-subscription state byte),
+    +30 i16 (a buffer word), +32 u32 (written as constant 0) and +36 u8.
+    All are 0 in the corpus.
 
 ### Corpus
 
@@ -50,7 +73,8 @@ Every burst is band 10 (PCS 1900), on ARFCNs 513, 559, 637 and 685.
 offset  type   field               ground
 ======  =====  ==================  ============================================
 +0      u8     version             0x04 on 675/675 (2 firmware builds, 2 SKUs)
-+1      u8     header_byte1        0x03 on 675/675. No label, kept raw
++1      u8     header_byte1        0x03 on 675/675. The fill routine's
+                                   channel-type argument (see Firmware)
 +2      37 B   burst[0..3]         four slots; an all-zero slot is unused
 ======  =====  ==================  ============================================
 
@@ -71,17 +95,20 @@ Burst slot (37 B):
 +18     i16    timing_offset       CANDIDATE: a multiple of 4 on 1294/1329,
                                    range -8..16. No label
 +20     u16    snr                 CANDIDATE: 148–27212. No label
-+22     u8     gain_state          CANDIDATE: 2 (1212) / 3 (117)
-+23     u8     field_23            0 / 1 / 2. 1 and 2 only on the EC25 drive,
-                                   the survey and the second EG25-G build.
-                                   No label, kept raw
-+24     u16    word_24             spread across the full range. No label, kept raw
-+26     u8     snr_coarse          tracks ``snr / 170.67`` within +1
-                                   (1328/1329 exact). No single divisor fits
-                                   all records exactly, so this is not pinned
-+27     u8     reserved            0 on 1329/1329
-+28     u8     field_28            0 / 1 (114/1329, mostly the EC25 drive). Raw
-+29     8 B    tail_raw            0 on 1329/1329
++22     u8     gain_state          range index of the receive-gain entry used
+                                   for ``rx_power_dbm_x16`` (see Firmware):
+                                   2 (1212) / 3 (117)
++23     u8     field_23            0 / 1 / 2. Two flag bits of the metrics
+                                   buffer (see Firmware); meaning not known.
+                                   1 and 2 only on the EC25 drive, the survey
+                                   and the second EG25-G build
++24     u16    word_24             low word of the u32 at +24 (see Firmware)
++26     u8     snr_coarse          third byte of that u32: tracks
+                                   ``snr / 170.67`` within +1 (1328/1329 exact)
++27     u8     reserved            top byte of that u32: 0 on 1329/1329
++28     u8     field_28            0 / 1 (114/1329, mostly the EC25 drive).
+                                   One byte of a buffer word; meaning not known
++29     8 B    tail_raw            four fields (see Firmware), 0 on 1329/1329
 ======  =====  ==================  ============================================
 
 ``to_dict`` emits ``tail_raw`` as hex (parser v4). Through v3 it returned the

@@ -191,6 +191,103 @@ class Diag0x1478:
         10_800_000) % 86_400_000`` on 733/749 exactly and 749/749 within
         1 ms (the 16 misses are −1 ms rounding).
 
+    **F3-VERDICT v0x06: GROUND.** The 222 B variant on the Inseego FX4200
+    (SDX72 in the RM4210 module; fw HLA-2.27.1) is the same SoC as v0x05 on
+    a newer GNSS build. It keeps the v0x05 offsets. This build emits neither
+    the ``Clock Adj`` nor the ``ClockPut_GPS`` site, so it is grounded on
+    other ``mc_clock.c`` / ``nf_navsolution.c`` prints (qdb-resolved 0x99,
+    plus 0x79 plaintext), exact integer equality:
+
+      - ``mc_clock.c:9056`` ``FCount - Clk[%u] Est[%u], GPSMs - Clk[%u]
+        Est[%u]``: the ``Clk`` pair == ``f_count``@3 / ``gps_ms``@9 on
+        1287/1287 prints (every print lands on a record) of a 1298-record
+        GNSS capture, and 7/7 on a second (reboot) capture. ``f_count`` is
+        the mc_clock tick domain, as on v0x02/v0x05.
+      - ``mc_clock.c:9051`` (0x79) ``TimeEstPut. FCount:.. Week:%u ..`` ==
+        ``gps_week``@7 on 1282/1282.
+      - ``nf_navsolution.c:13703`` ``UpdEnvDetector: [Fcount=.., GpsMsec=%lu
+        ..]`` == ``gps_ms``@9 on 1282/1282 (its Fcount is the NF domain).
+      - ``0x60`` events, independent of F3: EVENT_GNSS_TLE_TIME_UPDATE_C
+        (id 1951) u16@9 / u32@11 == ``(gps_week, gps_ms)`` on 1283/1283, and
+        event id 3204 u32@4 == ``f_count``@3 on 1283/1283.
+
+    On all 5,469 v0x06 records walked (29 captures, one unit, GPS weeks
+    2445 and 2446), every fix record obeys ``gps_ms - bds_ms == 14000``,
+    ``gal_ms == gps_ms`` and the GLONASS closed form exactly. The firmware's
+    own ``mc_clock.c:9982/10016/10034`` "Time Transformed from GPS to
+    GLO/BDS/GAL … Ms" prints apply the same three transforms. ``gal_ms``@55
+    is therefore decoded on v0x06 too.
+
+    ``navic_ms`` is NOT decoded on v0x06. No F3 site labels u32@70 on this
+    build, and it does not follow v0x05's ``f_count - 15`` rule: it is a
+    +1000/record ms counter at a large offset that re-anchors. The no-fix
+    shape also differs from v0x05. The cold-start record has
+    ``flags=0x0009``, ``gps_week=0xFFFF`` and every per-constellation ms
+    slot == 0, not ``f_count - 15``. CANDIDATE, kept in ``raw``: u16@220
+    (2443..2445, never above ``gps_week``) equals the firmware's ``mc_clock.c:2690``
+    "GNSS CLOCK Init … MinWk 2444" on the capture that prints it. It looks
+    like a persisted minimum-week (WNRO) bound, but there is only one
+    witness value.
+
+    **F3-VERDICT v0x01: GROUND.** The 116 B variant on the Netgear AC791L
+    (MDM9x35, fw NTG9X35C_02.08.59.00 / MPSS.BO.2.0.1) is grounded
+    field-for-field against the firmware's own 0x79 plaintext clock prints,
+    which this build emits once per record. Joined on FC, exact integer
+    equality or equality at the print's own ``%f`` precision, on three
+    sessions: a GNSS-FIX capture (60 records, 59 with prints) and two no-fix
+    survey sessions of one later survey (a CFUN cycle apart, 756 + 187):
+
+      - ``mc_tick.c:3715`` ``FC %u Wk %u Ms %u TBias %f TUnc %f TSrc %d Freq
+        %f FUnc %f`` == ``f_count``@3 / ``gps_week``@7 / ``gps_ms``@9 /
+        ``gps_tbias_ms``@13 / ``gps_tunc_ms``@17 / u8@21 / ``freq_bias_mps``@38
+        / ``freq_unc_mps``@42 on 59/59 fix records (Wk 2444, TSrc 8) and
+        755/755 + 187/187 no-fix records. ``mc_clock.c:3366`` ``ClockPut_GPS:
+        FC Wk Ms`` (the site that grounds v0x02) == the same three on 59/59.
+      - ``mc_tick.c:3739`` ``FC %u GLO Ms %u Day %u Year %u TBias %f TUnc %f
+        Src %d`` == ``glo_ms``@25 / ``glo_nt`` u16@23 / ``glo_n4`` u8@22 /
+        f32@29 / f32@33 / u8@37 on 59/59 (Day 1047, Year 8: the GLONASS
+        day-in-interval NT and four-year interval N4, the 0x147C fix-block
+        order). On no-fix records bytes 21..24 are all 0xFF, which is why the
+        Day / Year split could only be placed on fix records.
+      - ``mc_clock.c:3391`` ``ClockPut_BDS: FC Wk Ms TBias TUnc TSrc`` ==
+        ``bds_week`` u16@73 / ``bds_ms`` u32@75 / f32@79 (``%.4f``) / u8@87 on
+        59/59, and ``bds_ms == gps_ms - 14000`` (BDT−GPST) with ``bds_week ==
+        gps_week - 1356`` on 59/59. So v0x01's BeiDou block is at @73, not @40:
+        u32@40 lies inside the f32 pair @38/@42.
+      - ``mc_gnssmeasreport.c:2670`` ``Clk Src .. FreqBias: %d m/s, FreqUnc:
+        %d m/s Sys .. Ofset: %u`` == ``(int)``f32@38 / ``(int)``f32@42 (C
+        truncation, not rounding) and ``meas_fc_offset`` u32@61 on 44/44 +
+        415/415 same-timestamp pairs. ``f_count + meas_fc_offset`` equals the
+        ``mc_gnssmeasreport.c:2684`` ``Gps_MeasBlk .. FC %u`` on 59/59 +
+        755/755 + 187/187: the GNSS engine runs two ms counters (mc_tick and
+        measurement) at a per-session offset (98262172 / 36097706 / 1057487),
+        and the co-emitted 0x147C v0x04 ``fcount`` is the measurement one
+        .
+
+    Physical checks on the 60 fix records (flags 0x01ff, GPS week 2444): the
+    GLONASS closed form ``glo_ms == (gps_ms % 86_400_000 + 10_800_000 -
+    leap·1000) % 86_400_000`` holds 60/60 with leap = u8@47 (== 18), and the
+    BDT−GPST relation above. An independent clock agrees: the DIAG ts64
+    header (stamped by the DIAG time service, not from the GNSS payload)
+    tracks ``gps_week·604_800_000 + gps_ms`` at a capture-constant −5.6 s
+    with 0.5 ms total spread, and the decoded time falls on the capture's
+    own recording date. The co-captured NMEA log covers the minutes just
+    before the DIAG window, so it cannot be joined.
+
+    No-fix shape (every survey record; SBAS-only sky view): flags 0x0009,
+    ``gps_week`` 0xFFFF, TUnc 3.1536e12 ms, and ``gps_ms == glo_ms ==
+    bds_ms == f_count - 65536·k`` (k = 1, 2), a placeholder like v0x00's cold
+    start, not a time-of-week. ``0x60`` is silent on every v0x01 capture: no
+    GNSS time event (1951 / 3204) occurs, and no event payload carries either
+    FC. Neither QCSuper nor SCAT decodes 0x1478.
+
+    CANDIDATEs, left in ``raw``: u8@47 is the GPS−UTC leap count (18 on fix
+    records, where the GLONASS closed form needs it; 16, a pre-2015 default,
+    on the no-time records) but no print labels it; u8@48 (0 fix / 14 no-fix);
+    u8@46 == 2 is not ``Clk Src`` (0/44, 290/415); f32@53 == 0.02; u32@57 ==
+    ``f_count + meas_fc_offset`` minus a per-session lag (550 / 11 ms on the
+    survey), the 0x147C v0x04 ``fcount_ref``; u32@69 (4 / 7).
+
     v0x00 has no BeiDou block: the MC7700 is GPS+GLONASS only
     (``flags=0x003f`` on every fix, 6 low bits vs 9 on SDX-class), ``gps_ms
     − u32@40`` is never 14000 (749 distinct values), and bytes 38..41 are one
@@ -214,12 +311,17 @@ class Diag0x1478:
     - 85 B on MDM9600 (version 0, Sierra MC7700 SWI9200X) — header +
       glo_ms GROUND (non-F3 references); gps_week is WNRO-rolled (−1024);
       no BeiDou (bds_ms=None)
+    - 116 B on MDM9x35 (version 1, Netgear AC791L) — header + glo_ms +
+      bds_ms@75 F3-GROUND, plus clock bias / uncertainty / frequency /
+      FC-offset / GLONASS N4,NT / BeiDou week fields
     - 156 B on MDM9207 / MDM9240 (version 2, EG25-G / EP06 / EG95NA / SIM7600NA /
       MC7455 / EM7455) — v0x02 header + gps_ms/glo_ms/bds_ms F3-GROUND
     - 174 B on SDX20 V2 (version 3, EG18-NA / LM960)
     - 221 B on SDX55 (version 4, FN980m / RM500Q)
     - 222 B on SDX72 (version 5, Foxconn T99W640) — adds F3-grounded
       gal_ms@55 + navic_ms@70
+    - 222 B on SDX72 (version 6, Inseego FX4200 / RM4210, newer GNSS build)
+      — v0x05 offsets; gal_ms@55 decoded, navic_ms not (u32@70 unlabelled)
 
     glo_ms@25 / bds_ms@40 are verified version-invariant on v=2, v=3 and
     v=4 (glo_ms@25 also on v=0, which has no bds_ms): the header and the
@@ -263,10 +365,22 @@ class Diag0x1478:
     # None on v0x00 (the MC7700 is GPS+GLONASS only, with no BeiDou block).
     bds_ms: int | None
     raw: bytes
-    # F3-grounded on v0x05 only (nf_navsolution.c:7601); None on other
-    # versions until grounded on their own records.
+    # gal_ms: F3-grounded on v0x05 (nf_navsolution.c:7601) and v0x06 (the
+    # GAL==GPS transform, mc_clock.c:10034). navic_ms: v0x05 only. None on
+    # other versions until grounded on their own records.
     gal_ms: int | None = None
     navic_ms: int | None = None
+    # v0x01 only (F3 mc_tick.c:3715/3739, mc_clock.c:3391 ClockPut_BDS and
+    # mc_gnssmeasreport.c:2670 on the AC791L MDM9x35). Not decoded elsewhere:
+    # on v0x05 f32@17 is NOT TUnc.
+    gps_tbias_ms: float | None = None     # f32@13  'TBias' (== 'ClkBiasMs')
+    gps_tunc_ms: float | None = None      # f32@17  'TUnc'  (== 'TMs')
+    glo_n4: int | None = None             # u8@22   GLO 'Year' (4-year interval N4)
+    glo_nt: int | None = None             # u16@23  GLO 'Day' (day in the interval)
+    freq_bias_mps: float | None = None    # f32@38  'Freq' / (int) 'FreqBias m/s'
+    freq_unc_mps: float | None = None     # f32@42  'FUnc' / (int) 'FreqUnc m/s'
+    meas_fc_offset: int | None = None     # u32@61  'Ofset': measurement FC - f_count
+    bds_week: int | None = None           # u16@73  ClockPut_BDS 'Wk'
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -286,10 +400,16 @@ class Diag0x1478:
             d['gal_ms'] = self.gal_ms
         if self.navic_ms is not None:
             d['navic_ms'] = self.navic_ms
+        for k in ('gps_tbias_ms', 'gps_tunc_ms', 'glo_n4', 'glo_nt',
+                  'freq_bias_mps', 'freq_unc_mps', 'meas_fc_offset',
+                  'bds_week'):
+            v = getattr(self, k)
+            if v is not None:
+                d[k] = v
         return d
 
 
-_VERSION_TO_SIZE = {0x00: 85, 0x02: 156, 0x03: 174, 0x04: 221, 0x05: 222}
+_VERSION_TO_SIZE = {0x00: 85, 0x01: 116, 0x02: 156, 0x03: 174, 0x04: 221, 0x05: 222, 0x06: 222}
 
 
 # Validation anchor for the SIMCom SIM7600NA-H (MDM9207), the
@@ -302,12 +422,12 @@ _VERSION_TO_SIZE = {0x00: 85, 0x02: 156, 0x03: 174, 0x04: 221, 0x05: 222}
 
 @register(LOG_GNSS_CLOCK_REPORT, domain="gnss",
     name="0x1478",
-    description="Multi-constellation GNSS clock state; 13-byte header + F3-grounded per-constellation engine time (gps_ms@9, glo_ms@25, bds_ms@40) decoded across 5 versions (v=0x00/85B, v=0x02/156B, v=0x03/174B, v=0x04/221B, v=0x05/222B; v0x00 has no bds_ms and a WNRO-rolled gps_week; v0x05 adds gal_ms@55 + navic_ms@70); remaining body preserved as raw for ongoing RE",
-    version=11,
+    description="Multi-constellation GNSS clock state; 13-byte header + F3-grounded per-constellation engine time (gps_ms@9, glo_ms@25, bds_ms@40) decoded across 7 versions (v=0x00/85B, v=0x01/116B, v=0x02/156B, v=0x03/174B, v=0x04/221B, v=0x05/222B, v=0x06/222B; v0x00 has no bds_ms and a WNRO-rolled gps_week; v0x01 carries bds_ms at @75 (not @40) and adds F3-grounded gps_tbias_ms/gps_tunc_ms/glo_n4/glo_nt/freq_bias_mps/freq_unc_mps/meas_fc_offset/bds_week; v0x05 adds gal_ms@55 + navic_ms@70; v0x06 adds gal_ms@55 only); remaining body preserved as raw for ongoing RE",
+    version=13,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Header (version, flags, f_count, gps_week, gps_ms) decoded from EG18-NA SDX20 V2 and FN980m SDX55 captures and checked over a 53,723-record / 196-capture corpus walk; gps_week + gps_ms are hardware-verified as GPS time against the modem's reported UTC (SDX55/SDX62 v0x04). Per-constellation engine times (glo_ms@25, bds_ms@40; gal_ms@55 + navic_ms@70 on v0x05) are grounded field-for-field against the firmware's own F3 clock prints (nf_navsolution.c 'To ME GPS/GLO/BDS/GAL/NAVIC ms', mc_clock.c 'ClockPut_GPS: FC Wk Ms') on v0x02 (MDM9207), v0x03 (SDX20) and v0x05 (SDX72) records with exact integer equality, and by the BDT-GPST 14000 ms offset and GLONASS UTC(SU)+3 h closed form across MDM9207, SDX20, SDX55 and SDX72. v0x00 (MC7700, MDM9600) carries no F3 in the available captures and is grounded against the modem's AT!GPSLOC GPS time, the co-captured 0x1476 position report and an external RTCM reference receiver; its gps_week is WNRO-rolled by 1024. The log name is cross-checked against an external MIT-licensed reference that does not decode the body. Body bytes beyond the per-constellation time fields are not decoded.",
+    source_detail="Header (version, flags, f_count, gps_week, gps_ms) decoded from EG18-NA SDX20 V2 and FN980m SDX55 captures and checked over a 53,723-record / 196-capture corpus walk; gps_week + gps_ms are hardware-verified as GPS time against the modem's reported UTC (SDX55/SDX62 v0x04). Per-constellation engine times (glo_ms@25, bds_ms@40; gal_ms@55 + navic_ms@70 on v0x05) are grounded field-for-field against the firmware's own F3 clock prints (nf_navsolution.c 'To ME GPS/GLO/BDS/GAL/NAVIC ms', mc_clock.c 'ClockPut_GPS: FC Wk Ms') on v0x02 (MDM9207), v0x03 (SDX20) and v0x05 (SDX72) records with exact integer equality; v0x06 (SDX72, Inseego FX4200) header fields equal mc_clock.c 'FCount - Clk / GPSMs - Clk' and 'TimeEstPut Week' prints exactly, with gal_ms decoded but navic_ms not; v0x01 (MDM9x35, Netgear AC791L) header fields, glo_ms, bds_ms (at @75) and the clock bias / uncertainty / frequency / measurement-FC offset / GLONASS N4,NT / BeiDou week equal the mc_tick.c 'FC Wk Ms TBias TUnc Freq FUnc' / 'GLO Ms Day Year', mc_clock.c 'ClockPut_GPS / ClockPut_BDS' and mc_gnssmeasreport.c 'FreqBias FreqUnc Ofset' prints exactly on a GNSS-fix capture and two no-fix sessions; the fix versions are also checked by the BDT-GPST 14000 ms offset and GLONASS UTC(SU)+3 h closed form across MDM9207, SDX20, SDX55 and SDX72. v0x00 (MC7700, MDM9600) carries no F3 in the available captures and is grounded against the modem's AT!GPSLOC GPS time, the co-captured 0x1476 position report and an external RTCM reference receiver; its gps_week is WNRO-rolled by 1024. The log name is cross-checked against an external MIT-licensed reference that does not decode the body. Body bytes beyond the per-constellation time fields are not decoded.",
     source_url="",
     # Corpus walk over 53,723 records / 196 captures:
     #   v=0x04 / 221B: 24,654 records (45.9%)
@@ -318,7 +438,7 @@ _VERSION_TO_SIZE = {0x00: 85, 0x02: 156, 0x03: 174, 0x04: 221, 0x05: 222}
     # so flags=0x01ff is the dominant case but not invariant. Byte 3 (low
     # byte of f_count) shows the uniform 256-value distribution expected of
     # a counter.
-    field_invariants={"version": {"enum": [0x00, 0x02, 0x03, 0x04, 0x05]}},
+    field_invariants={"version": {"enum": [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]}},
     # fields_parsed/fields_identified are intentionally unset: the body
     # region (bytes 13..end) is still preserved as ``raw``, so an equal-value
     # declaration would overstate coverage. The unset state signals "header
@@ -356,15 +476,22 @@ def parse_0x1478(log_time: int, data: bytes) -> Diag0x1478 | None:
     Preserves the full payload as ``raw`` for downstream RE of the body
     region (bytes 13..end) which contains per-constellation clock state.
 
-    Five accepted version variants (size strictly version-correlated):
+    Seven accepted version variants (size version-correlated; v0x05 and v0x06
+    share 222 B, so the version byte, not the size, tells them apart):
     - v=0x00 / 85-byte record — MDM9600 (Sierra MC7700 SWI9200X); GPS +
       GLONASS only, so ``bds_ms`` is None; ``gps_week`` is the firmware's
       WNRO-rolled week (real week − 1024)
+    - v=0x01 / 116-byte record — MDM9x35 (Netgear AC791L); ``bds_ms`` is
+      u32@75 (not @40); also decodes gps_tbias_ms / gps_tunc_ms / glo_n4 /
+      glo_nt / freq_bias_mps / freq_unc_mps / meas_fc_offset / bds_week
+      (F3-grounded on this version only)
     - v=0x02 / 156-byte record — earliest variant (MDM9207, EG25-G)
     - v=0x03 / 174-byte record — SDX20 V2 (EG18-NA, LM960)
     - v=0x04 / 221-byte record — SDX55 (FN980m, RM500Q) and SDX62
     - v=0x05 / 222-byte record — SDX72 (Foxconn T99W640); also decodes
-      gal_ms@55 + navic_ms@70 (F3-grounded on this version only)
+      gal_ms@55 + navic_ms@70 (navic_ms F3-grounded on this version only)
+    - v=0x06 / 222-byte record — SDX72 (Inseego FX4200, newer GNSS build);
+      v0x05 offsets, decodes gal_ms@55 but not navic_ms
 
     The ``flags`` u16 is `0x01ff` on the dominant subset (~69%) but cycles
     through `0x00ff` (~17%) and `0x07ff` (~15%) across a 53,723-record corpus
@@ -384,12 +511,13 @@ def parse_0x1478(log_time: int, data: bytes) -> Diag0x1478 | None:
     # Explicit Layer-1 version gate. The subsequent
     # `_VERSION_TO_SIZE.get(version)` check is the semantic gate; this
     # explicit `not in` form keeps the version gate visible to static audits.
-    if data[0] not in (0x00, 0x02, 0x03, 0x04, 0x05):
+    if data[0] not in (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06):
         return None
     version = data[0]
     expected_size = _VERSION_TO_SIZE.get(version)
     if expected_size is None or len(data) != expected_size:
         return None
+    v1 = version == 0x01
     return Diag0x1478(
         log_time=log_time,
         version=version,
@@ -402,10 +530,26 @@ def parse_0x1478(log_time: int, data: bytes) -> Diag0x1478 | None:
         # Verified version-invariant on v=3 (174B) + v=4 (221B).
         # On a no-fix record these carry the same sentinel as gps_ms.
         # v0x00 (MC7700) has no BeiDou block — bytes 38..41 are one f32.
+        # v0x01 (MDM9x35): u32@40 straddles the f32 freq pair @38/@42; its
+        # BeiDou block sits at @73 (ClockPut_BDS 'Wk'@73 / 'Ms'@75).
         glo_ms=unpack_from('<I', data, 25)[0],
-        bds_ms=unpack_from('<I', data, 40)[0] if version != 0x00 else None,
+        bds_ms=(unpack_from('<I', data, 75)[0] if v1
+                else None if version == 0x00
+                else unpack_from('<I', data, 40)[0]),
         raw=data,
-        # v0x05 only (F3 nf_navsolution.c:7601 "To ME GAL ms" / "NAVIC ms").
-        gal_ms=unpack_from('<I', data, 55)[0] if version == 0x05 else None,
+        # gal_ms: v0x05 (F3 nf_navsolution.c:7601 "To ME GAL ms") and v0x06
+        # (GAL==GPS on every fix record; mc_clock.c:10034 GPS->GAL transform).
+        # navic_ms: v0x05 only — u32@70 is unlabelled on v0x06.
+        gal_ms=unpack_from('<I', data, 55)[0] if version in (0x05, 0x06) else None,
         navic_ms=unpack_from('<I', data, 70)[0] if version == 0x05 else None,
+        # v0x01 clock state, F3 mc_tick.c:3715/3739, mc_clock.c:3391,
+        # mc_gnssmeasreport.c:2670.
+        gps_tbias_ms=unpack_from('<f', data, 13)[0] if v1 else None,
+        gps_tunc_ms=unpack_from('<f', data, 17)[0] if v1 else None,
+        glo_n4=data[22] if v1 else None,
+        glo_nt=unpack_from('<H', data, 23)[0] if v1 else None,
+        freq_bias_mps=unpack_from('<f', data, 38)[0] if v1 else None,
+        freq_unc_mps=unpack_from('<f', data, 42)[0] if v1 else None,
+        meas_fc_offset=unpack_from('<I', data, 61)[0] if v1 else None,
+        bds_week=unpack_from('<H', data, 73)[0] if v1 else None,
     )

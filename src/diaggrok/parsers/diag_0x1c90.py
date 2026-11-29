@@ -1,4 +1,4 @@
-"""0x1C90 — GNSS Client API SV Report (6693B fixed, SDX62 RM520N-GL, v0x06).
+"""0x1C90 — GNSS Client API SV Report (6693B fixed; v0x06 SDX62 RM520N-GL, v0x07 SDX72 FX4200).
 
 The record is the location-client-API **SV report**: a 5-byte header and a fixed array of 176
 38-byte per-SV slots (5 + 176*38 = 6693, which is why the size never varies).
@@ -44,6 +44,37 @@ Ground truth:
   bit exactly (L1/E1/SBAS 1575.42, L5/E5a 1176.45, GLONASS 1602+k*0.5625 MHz),
   and glo_frequency equals k + 8 on every GLONASS slot.
 
+v0x07 (Inseego FX4200 SDX72, HLA-2.27.1_App-1.079.6)
+----------------------------------------------------
+Same 6693 B layout, unchanged: 1,635 records on 9 capture sessions,
+all parse, 76,431 live slots. carrier_frequency_hz agrees
+with signal_type_mask on every slot and glo_frequency == k + 8 on every
+GLONASS slot. SDX72 adds two constellations: 4 = QZSS (sv_id 195-196, signal
+bit 11 QZSS_L1CA, 1575.42 MHz) and 5 = BeiDou (sv_id 204-230 = 200 + PRN,
+bit 16 BEIDOU_B1I, 1561.098 MHz). The corpus was captured indoors: C/N0 is 0
+on every slot and no slot is used in a fix, so the slots carry predicted
+almanac/ephemeris geometry.
+
+* **F3 1:1 (record boundary).** This firmware has no locPd_dumpSvIn site. The
+  APPS location client logs every IPC message it receives at
+  ``LocationClientApiDiag.cpp:1571`` ``onReceive Rcvd msg id: 14
+  E_LOCAPI_SATELLITE_VEHICLE_MSG_ID, sockname: locapiservice``. Its count
+  equals the record count on 9/9 sessions (1,635 = 1,635), and an
+  order-preserving zip pairs each with a record a median 0-2 DIAG ticks
+  away (max 6). The print's ``payload size: 11432`` is the IPC struct size,
+  constant, not the log length.
+* **Modem NMEA (value join).** Each record pairs with the same-epoch GSV half of
+  0x1CB2 v0x03 (1,635/1,635 within 1 s). The SV set is identical on
+  1,635/1,635 records, and elevation/azimuth match ``round()`` exactly on
+  55,614/55,614 slots with geometry (GPS, GLONASS, Galileo, BeiDou, QZSS). The
+  GSV SNR field is empty, as cn0 is 0. GLONASS GSV uses slot numbers 1-24
+  here, so sv_id = 64 + slot.
+* **Stale tail.** On 348 records the bytes past sv_count are not zero.
+  They hold the APPS client's text dump of its last location report
+  (``systemMsec:``, ``timeUncMs:``, ``elapsedRealTimeNs:``, ``VRP based
+  latitude:`` ...), not Quectel AT-daemon text. They can include a position.
+  No checksum-valid NMEA appears in any v0x07 tail.
+
 Log name: LOG_GNSS_CLIENT_API_SV_REPORT
 """
 from __future__ import annotations
@@ -57,6 +88,8 @@ from diaggrok.parsers.diag_0x1cb2 import _verify_nmea_checksum
 from diaggrok.registry import register
 
 EXPECTED_VERSION_1C90 = 0x06
+V7_VERSION_1C90 = 0x07          # Inseego FX4200 SDX72: same 38 B slot layout
+ACCEPTED_VERSIONS_1C90 = (EXPECTED_VERSION_1C90, V7_VERSION_1C90)
 HEADER_LEN = 5
 SV_SLOT_LEN = 38
 SV_SLOTS = 176                                    # 5 + 176*38 = 6693
@@ -67,7 +100,9 @@ assert _SLOT.size == SV_SLOT_LEN
 
 # Observed values only. Each is pinned by the carrier frequency it carries and
 # by the sv_id range; F3 ``sig`` 1/5/7 maps to 1/3/6 on the joined slots.
-CONSTELLATIONS = {1: "GPS", 2: "SBAS", 3: "GLONASS", 6: "GALILEO"}
+# 4 and 5 appear only on v0x07 (FX4200 SDX72): 4 = QZSS (sv_id 195-196, L1
+# 1575.42 MHz), 5 = BeiDou (sv_id 204-230 = 200+PRN, B1I 1561.098 MHz).
+CONSTELLATIONS = {1: "GPS", 2: "SBAS", 3: "GLONASS", 4: "QZSS", 5: "BEIDOU", 6: "GALILEO"}
 
 # Observed bits only; each is pinned by the carrier frequency on the same slot.
 SIGNAL_TYPE_BITS = {
@@ -76,7 +111,9 @@ SIGNAL_TYPE_BITS = {
     4: "GLONASS_G1",    # 1602 + k*0.5625 MHz
     6: "GALILEO_E1",    # 1575.42 MHz
     7: "GALILEO_E5A",   # 1176.45 MHz
+    11: "QZSS_L1CA",    # 1575.42 MHz (v0x07, constellation 4)
     15: "SBAS_L1",      # 1575.42 MHz
+    16: "BEIDOU_B1I",   # 1561.098 MHz (v0x07, constellation 5)
 }
 
 # bit0/1: F3 eph/alm masks 3960/3960. bit2: NMEA GSA 331/331. bit6/7: set
@@ -190,17 +227,17 @@ class Diag0x1C90:
     0x1C90, domain="gnss",
     name="0x1C90",
     description="0x1C90 — GNSS Client API SV Report (v0x06, 6693B = u8 version + u32 sv_count + 176 x 38B GnssSv slots: sv_id, constellation, cn0, elevation, azimuth, options_mask, carrier_frequency_hz, signal_type_mask, baseband_cn0, glo_frequency). F3-grounded 1:1 against loc_pd.c locPd_dumpSvIn. Slots past sv_count hold stale AP heap text (NMEA/+QGPSLOC/+QTEMP), surfaced as stale_tail + nmea_sentences.",
-    version=7,
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Location-client-API SV report — u8 version, u32 sv_count, 176 fixed 38-byte GnssSv slots (5+176*38=6693); payloads shorter than 6693 B return None (registry WARN). F3 grounding on an RM520N-GL cold-start capture: 406/440 loc_pd.c:1094 locPd_dumpSvIn bursts match a 0x1C90 record slot-for-slot (int elev, int azi, c_no=cn0*10 exact; sv_count==num_svs; median lag 0.6 ms); the other 34 have no co-temporal record. options bit0/bit1 == F3 loc_pd.c:1085 eph_svmask/alm_svmask on 3960/3960 GPS slots. bit2 == modem NMEA $GPGSA used-PRN set on 331/331 records (NMEA-splitter capture). carrier_frequency_hz agrees with signal_type_mask on every slot; glo_frequency == FDMA k+8. 0x60 events (GPS PD session start/end) carry no per-SV field. The ASCII content (NMEA, +QGPSLOC, +QTEMP, thermal sysfs, f3-debug) is non-zeroed memory past the live slots, never inside sv_count*38; checksum-valid NMEA there is surfaced as nmea_sentences. Byte 1 is the low byte of sv_count, not a sequence counter.",
+    source_detail="Location-client-API SV report — u8 version, u32 sv_count, 176 fixed 38-byte GnssSv slots (5+176*38=6693); payloads shorter than 6693 B return None (registry WARN). F3 grounding on an RM520N-GL cold-start capture: 406/440 loc_pd.c:1094 locPd_dumpSvIn bursts match a 0x1C90 record slot-for-slot (int elev, int azi, c_no=cn0*10 exact; sv_count==num_svs; median lag 0.6 ms); the other 34 have no co-temporal record. options bit0/bit1 == F3 loc_pd.c:1085 eph_svmask/alm_svmask on 3960/3960 GPS slots. bit2 == modem NMEA $GPGSA used-PRN set on 331/331 records (NMEA-splitter capture). carrier_frequency_hz agrees with signal_type_mask on every slot; glo_frequency == FDMA k+8. 0x60 events (GPS PD session start/end) carry no per-SV field. The ASCII content (NMEA, +QGPSLOC, +QTEMP, thermal sysfs, f3-debug) is non-zeroed memory past the live slots, never inside sv_count*38; checksum-valid NMEA there is surfaced as nmea_sentences. Byte 1 is the low byte of sv_count, not a sequence counter. v0x07 (Inseego FX4200 SDX72, 1,635 records / 9 sessions): same layout; each record matches one LocationClientApiDiag.cpp:1571 'onReceive Rcvd msg id: 14 E_LOCAPI_SATELLITE_VEHICLE_MSG_ID' (count exact 9/9, ordered zip median 0-2 ticks); SV set == same-epoch 0x1CB2 GSV on 1,635/1,635 and elevation/azimuth exact on 55,614/55,614 slots; adds constellations 4 QZSS / 5 BeiDou (signal bits 11 QZSS_L1CA, 16 BEIDOU_B1I, carrier-frequency pinned).",
     source_url="",
     issues=(),
     fields_identified=12,
     fields_parsed=12,
     field_invariants={
-        "version": {"enum": [EXPECTED_VERSION_1C90]},
+        "version": {"enum": list(ACCEPTED_VERSIONS_1C90)},
         "payload_size": {"enum": [PAYLOAD_LEN]},
         "sv_count": {"range": [0, SV_SLOTS]},
     },
@@ -210,7 +247,7 @@ class Diag0x1C90:
     ascii_kinds=("nmea", "config-token", "label", "f3-debug"),
 )
 def parse_0x1c90(log_time: int, data: bytes) -> Diag0x1C90 | None:
-    if len(data) < HEADER_LEN or data[0] != EXPECTED_VERSION_1C90:
+    if len(data) < HEADER_LEN or data[0] not in ACCEPTED_VERSIONS_1C90:
         return None
     # The 176-slot array is fixed-size (6693 B on every record);
     # a shorter payload is truncated -> None (registry WARN), not a record

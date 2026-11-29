@@ -21,8 +21,13 @@ after the Msg2 time instead of after the Msg3 time.
 
 bits 0-9 SFN, bits 10-15 slot. The slot is 0..9 on every one of 1,333 timing
 words in the corpus, on 15 kHz and 30 kHz carriers alike. That is the µ=0
-reference TS 38.321 uses for t_id with long (L=839) preambles. The high u16
-(`0x0000`/`0x0001`/`0x0101`) is not decoded and is left out.
+reference TS 38.321 uses for t_id with long (L=839) preambles.
+
+The high u16 is a flag word, surfaced raw in `timing_flags_raw` (one entry per
+timing word). It reads `0x0100` when its block is filled and `0x0000` when it
+is not: on v0x07 the Msg1 flag is set on exactly the 1,070 of 1,098 walked
+records that carry msg_bitmask bit0. A rarer `0x0101` sets a second, unnamed
+flag. v0x0e sets the flag on the Msg1 word only. No F3 site labels either bit.
 
 ### Layout (offsets per version: v0x07 / v0x0a / v0x0e)
 
@@ -49,9 +54,33 @@ reference TS 38.321 uses for t_id with long (L=839) preambles. The high u16
           rar_ul_grant_raw     u32  @72 / @140 / @132   CANDIDATE
           msg3_c_rnti          u16   -  / @148 / @166   0xFFFF = none
           msg3_ccch_sdu        6 B  @80 / @152 / @168
+    msg4  msg4 timing word          @92 / @164 / @180   CANDIDATE
+          cr_timer_start word       @96 / @168 / @184
+          cr_timer_end word         @100 / @172 / @188
     end   post_rach_rnti       u16  @104 / @176 / @192
 
-All other bytes stay in `body_raw`.
+Every other byte is surfaced raw in `residue_raw`, keyed `raw_<offset>` by the
+run's first byte (`_RESIDUE`). F3 is silent on all of them, so none is given a
+semantic name. Two runs are live and structured: a u8 in the run that follows
+the Msg1 flag word (v0x07 @33, v0x0a @74, v0x0e @90; 9 / 44 / 45 / 46), and on v0x0a / v0x0e
+a u16 after RA-RNTI that is logged twice (`raw_086` / `raw_102`, both halves
+equal on 220 / 220 walked records). Named fields, flag words and residue tile
+the record exactly; `body_raw` still carries the whole payload.
+
+### Msg4 block: the contention-resolution timer
+
+A fourth block of three timing words sits ahead of post_rach_rnti. It is
+filled exactly when msg_bitmask bit3 (Msg4) is set, on 1,318 / 1,318 walked
+records over 21 captures and all three versions (33 with bit3), and its
+fields are None otherwise, like the Msg2 / Msg3 gates below. Grounded on TS
+38.321 §5.1.5 / TS 38.331, which start ra-ContentionResolutionTimer at the
+Msg3 transmission and allow sf8..sf64 in steps of 8:
+
+* **cr_timer_start** == the Msg3 timing word, flag word included. 33/33.
+* **cr_timer_end** - cr_timer_start is 16 slots on 31 records and 64 on 2.
+  33/33 are ra-ContentionResolutionTimer values (sf16, sf64).
+* **msg4** (CANDIDATE) falls 2..15 slots after Msg3, always before the timer
+  ends. Its place in the block matches the Msg1 word ahead of the RAR window.
 
 ### Grounding (276 records, 37 captures, all three versions)
 
@@ -129,15 +158,44 @@ _LAYOUT: dict[int, dict[str, int | None]] = {
     0x07: dict(counter=16, ctype=22, mask=23, msg1=28, root=38, preamble=35,
                cv=40, ncs=None, ra_rnti=42, win_start=44, win_end=48,
                msg2=56, tc_rnti=62, ta=64, rapid=None, msg3=68, grant=72,
-               grant_bit=0x04, c_rnti=None, ccch=80, post_rnti=104),
+               grant_bit=0x04, c_rnti=None, ccch=80, msg4=92, cr_start=96,
+               cr_end=100, post_rnti=104),
     0x0A: dict(counter=8, ctype=18, mask=19, msg1=68, root=76, preamble=78,
                cv=80, ncs=82, ra_rnti=84, win_start=92, win_end=96,
                msg2=112, tc_rnti=118, ta=120, rapid=132, msg3=136, grant=140,
-               grant_bit=0x04, c_rnti=148, ccch=152, post_rnti=176),
+               grant_bit=0x04, c_rnti=148, ccch=152, msg4=164, cr_start=168,
+               cr_end=172, post_rnti=176),
     0x0E: dict(counter=8, ctype=18, mask=19, msg1=84, root=92, preamble=94,
                cv=96, ncs=98, ra_rnti=100, win_start=108, win_end=112,
                msg2=128, tc_rnti=138, ta=140, rapid=152, msg3=156, grant=132,
-               grant_bit=0x02, c_rnti=166, ccch=168, post_rnti=192),
+               grant_bit=0x02, c_rnti=166, ccch=168, msg4=180, cr_start=184,
+               cr_end=188, post_rnti=192),
+}
+
+# The timing words, in wire order. Each is a packed u16 (SFN / slot) followed
+# by its u16 flag word; `timing_flags_raw` keys the flag words by these names.
+_TIMING: dict[str, str] = {
+    "msg1": "msg1", "win_start": "rar_window_start", "win_end": "rar_window_end",
+    "msg2": "msg2", "msg3": "msg3", "msg4": "msg4",
+    "cr_start": "cr_timer_start", "cr_end": "cr_timer_end",
+}
+
+# The bytes no field above names: (key, start, end), keyed by start offset.
+# Surfaced raw, since F3 labels none of them (see the module docstring).
+_RESIDUE: dict[int, tuple[tuple[str, int, int], ...]] = {
+    0x07: (("raw_001", 1, 16), ("raw_017", 17, 22), ("raw_024", 24, 28),
+           ("raw_032", 32, 35), ("raw_036", 36, 38), ("raw_052", 52, 56),
+           ("raw_060", 60, 62), ("raw_066", 66, 68), ("raw_076", 76, 80),
+           ("raw_086", 86, 92), ("raw_106", 106, 108)),
+    0x0A: (("raw_001", 1, 8), ("raw_009", 9, 18), ("raw_020", 20, 68),
+           ("raw_072", 72, 76), ("raw_086", 86, 92), ("raw_100", 100, 112),
+           ("raw_116", 116, 118), ("raw_122", 122, 132), ("raw_134", 134, 136),
+           ("raw_144", 144, 148), ("raw_150", 150, 152), ("raw_158", 158, 164),
+           ("raw_178", 178, 180)),
+    0x0E: (("raw_001", 1, 8), ("raw_009", 9, 18), ("raw_020", 20, 84),
+           ("raw_088", 88, 92), ("raw_102", 102, 108), ("raw_116", 116, 128),
+           ("raw_136", 136, 138), ("raw_142", 142, 152), ("raw_154", 154, 156),
+           ("raw_160", 160, 166), ("raw_174", 174, 180), ("raw_194", 194, 196)),
 }
 
 # UL-CCCH-MessageType c1 alternatives (TS 38.331).
@@ -212,7 +270,15 @@ class Diag0xB88A:
     msg3_c_rnti: int | None
     msg3_ccch_sdu: bytes
     msg3_ccch: dict[str, Any] | None
+    msg4_sfn: int | None
+    msg4_slot: int | None
+    cr_timer_start_sfn: int | None
+    cr_timer_start_slot: int | None
+    cr_timer_end_sfn: int | None
+    cr_timer_end_slot: int | None
     post_rach_rnti: int
+    timing_flags_raw: dict[str, int]
+    residue_raw: dict[str, bytes]
     payload_size: int
     body_raw: bytes
 
@@ -246,7 +312,15 @@ class Diag0xB88A:
             "msg3_c_rnti": self.msg3_c_rnti,
             "msg3_ccch_sdu": self.msg3_ccch_sdu,
             "msg3_ccch": self.msg3_ccch,
+            "msg4_sfn": self.msg4_sfn,
+            "msg4_slot": self.msg4_slot,
+            "cr_timer_start_sfn": self.cr_timer_start_sfn,
+            "cr_timer_start_slot": self.cr_timer_start_slot,
+            "cr_timer_end_sfn": self.cr_timer_end_sfn,
+            "cr_timer_end_slot": self.cr_timer_end_slot,
             "post_rach_rnti": self.post_rach_rnti,
+            "timing_flags_raw": dict(self.timing_flags_raw),
+            "residue_raw": {k: v.hex() for k, v in self.residue_raw.items()},
             "payload_size": self.payload_size,
             "body_raw": self.body_raw,
         }
@@ -259,9 +333,10 @@ class Diag0xB88A:
         "0xB88A — NR5G MAC RACH attempt: preamble counter / contention type / "
         "Msg bitmask, Msg1 SFN/slot + preamble / root u / Cv / N_CS / RA-RNTI, "
         "RAR window, Msg2 TC-RNTI / TA / RAPID, Msg3 C-RNTI or UL-CCCH SDU, "
-        "post-RACH RNTI"
+        "Msg4 time + contention-resolution timer, post-RACH RNTI; timing flag "
+        "words and every unnamed byte surfaced raw"
     ),
-    version=3,
+    version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -275,13 +350,17 @@ class Diag0xB88A:
         "== preamble 107/107; Msg bitmask == filled blocks 264/264; CFRA => "
         "Msg1+Msg2 only; preamble counter 1..10 then RA failure. Msg3 CCCH SDU "
         "== the same-capture 0xB821 UL-CCCH PDU 83/87, and its UPER decode "
-        "matches Wireshark nr-rrc 87/87. TA / root u / RAR grant are CANDIDATE."
+        "matches Wireshark nr-rrc 87/87. Msg4 block (bit3) filled exactly when "
+        "bit3 is set, 1318/1318 walked records: its timer start == the Msg3 "
+        "time 33/33 and end - start is an ra-ContentionResolutionTimer value "
+        "(sf16 x31, sf64 x2) 33/33. TA / root u / RAR grant / Msg4 time are "
+        "CANDIDATE."
     ),
     source_url="",
     issues=(),
     primary_issue=None,
-    fields_identified=26,
-    fields_parsed=26,
+    fields_identified=34,
+    fields_parsed=34,
     field_invariants={
         "version": {"enum": [0x07, 0x0A, 0x0E]},
         "preamble_index": {"range": (0, 63)},
@@ -313,6 +392,13 @@ def parse_0xb88a(log_time: int, data: bytes) -> Diag0xB88A | None:
             and u16(o["c_rnti"]) != 0xFFFF):
         c_rnti = u16(o["c_rnti"])
     ccch = bytes(data[o["ccch"]:o["ccch"] + 6])
+    # Msg4 block: filled exactly when bit3 is set, gated like Msg2 / Msg3.
+    if mask & 0x08:
+        m4 = _sfn_slot(data, o["msg4"])
+        cr_start = _sfn_slot(data, o["cr_start"])
+        cr_end = _sfn_slot(data, o["cr_end"])
+    else:
+        m4 = cr_start = cr_end = (None, None)
     return Diag0xB88A(
         log_time=log_time,
         version=version,
@@ -342,7 +428,15 @@ def parse_0xb88a(log_time: int, data: bytes) -> Diag0xB88A | None:
         msg3_c_rnti=c_rnti,
         msg3_ccch_sdu=ccch,
         msg3_ccch=_decode_ul_ccch(ccch),
+        msg4_sfn=m4[0],
+        msg4_slot=m4[1],
+        cr_timer_start_sfn=cr_start[0],
+        cr_timer_start_slot=cr_start[1],
+        cr_timer_end_sfn=cr_end[0],
+        cr_timer_end_slot=cr_end[1],
         post_rach_rnti=u16(o["post_rnti"]),
+        timing_flags_raw={name: u16(o[k] + 2) for k, name in _TIMING.items()},
+        residue_raw={name: bytes(data[a:b]) for name, a, b in _RESIDUE[version]},
         payload_size=len(data),
         body_raw=bytes(data[1:]),
     )

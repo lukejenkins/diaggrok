@@ -222,6 +222,41 @@ _SDX55_GAL_HDR_B1 = 6
 _SDX55_GAL_HDR_B2 = 5
 _SDX55_GAL_MAX_CNO_RAW = 6000   # 60 dB-Hz
 
+# ---------------------------------------------------------------------------
+# v0x02 — Inseego FX4200 (SDX72), header (b1,b2) = (6, 0x0a)
+# ---------------------------------------------------------------------------
+# Byte 0 = 2 is a new on-wire version, not a new slot struct: 30-byte header
+# + N x 71-byte slots (N = byte [29]), each slot the ``sdx55_gal`` struct
+# above (PRN = raw - 44, C/N0 u16 @8, SV time @15/@19, speed @27, az/el
+# @44/@48).  29 FX4200 captures, 5,363 records, every one ``30 + 71*N``;
+# attested N in {0, 8, 9, 10, 12, 13, 14, 16}.  Header, F3-grounded on the
+# HLA-2.27.1 build (0x79 plaintext, joined by (Wk, Ms)):
+#
+#     [3:7]   u32  f_count       == L1Gps_MBlk "FC" (mc_gnssmeasreport.c:7113)
+#                                   1,794/1,794; == GALClockEst "FCount" +
+#                                   FSrc "Coff" (a per-session offset)
+#     [7:9]   u16  gal_week      == GALClockEst "Wk" (mc_msg.c:2063) 1,794/1,794
+#     [9:13]  u32  gps_msec      == GALClockEst "Ms" and MBlk "Ms", 1,794/1,794
+#                                   (Galileo system time = GPS ms-of-week)
+#     [13:17] f32  clk_bias_ms   == GALClockEst "ClkBiasMs", median |d| <= 3.9e-7 ms
+#     [17:21] f32  clk_tunc_ms   == "TuncMs" (ms on this build, not ns)
+#     [21:25] f32  freq_bias_mps == "FreqB"
+#     [25:29] f32  freq_unc_mps  == "FreqU"
+#
+# The clock floats agree to print rounding on ~96 % of epochs; the rest
+# differ by <= 1.5e-3 because the ClockEst print samples the clock slightly
+# later (same behaviour as the BDS v0x00 header).  Slot PRN = raw - 44 is
+# F3-grounded by ``GAL_SV_MSEC <prn>`` (mc_peak.c:3033): 605/605 prints name a
+# PRN of the adjacent non-empty record (raw-43 / raw-45 controls: 37-53 %).
+# The FX4200 holds Galileo almost only as direction-only SVs (C/N0 0 on
+# 62,190 / 62,272 slots); the 82 signalled slots (PRN 29, 24-26 dB-Hz, SV
+# time 86 ms below the header) keep the C/N0 / SV-time / speed meaning BY
+# TRANSFER from the SDX55 grounding.  Slot i16 @10 behaves like a latency
+# (19 ms on tracked slots) but is un-grounded and stays in ``raw``.
+_V2_VERSION = 2
+_V2_HDR_B1 = 6
+_V2_HDR_B2 = 0x0A
+
 
 def _mdm9607_prn_from_raw(raw: int) -> int | None:
     """Map an MDM9607 slot sv_id byte to Galileo PRN, or None if out of range."""
@@ -542,8 +577,14 @@ class Diag0x1886:
     # control 0). f_count also matches 0x14DE on the MDM9607 form.
     f_count: int | None = None
     gps_msec: int | None = None
+    # v0x02 (FX4200 SDX72) header only — F3-grounded against GALClockEst.
+    gal_week: int | None = None
+    clk_bias_ms: float | None = None
+    clk_tunc_ms: float | None = None
+    freq_bias_mps: float | None = None
+    freq_unc_mps: float | None = None
     raw_hex: str = ''         # full payload hex for future RE
-    parser_format: str = 'unknown'  # 'sdx55_full_811' | 'sdx55_811_unrecognized' | 'mdm9607_gal' | 'mdm9607_gal_unrecognized' | 'sdx55_gal' | 'legacy_30' | 'unknown'
+    parser_format: str = 'unknown'  # 'sdx55_full_811' | 'sdx55_811_unrecognized' | 'mdm9607_gal' | 'mdm9607_gal_unrecognized' | 'sdx55_gal' | 'sdx72_gal_v2' | 'sdx72_gal_v2_unrecognized' | 'legacy_30' | 'unknown'
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -567,6 +608,12 @@ class Diag0x1886:
             d['f_count'] = self.f_count
         if self.gps_msec is not None:
             d['gps_msec'] = self.gps_msec
+        if self.gal_week is not None:
+            d['gal_week'] = self.gal_week
+            d['clk_bias_ms'] = self.clk_bias_ms
+            d['clk_tunc_ms'] = self.clk_tunc_ms
+            d['freq_bias_mps'] = self.freq_bias_mps
+            d['freq_unc_mps'] = self.freq_unc_mps
         if self.svs:
             d['sv_count'] = len(self.svs)
             d['svs'] = [sv.to_dict() for sv in self.svs]
@@ -577,15 +624,51 @@ class Diag0x1886:
 # Parser
 # ---------------------------------------------------------------------------
 
+def _parse_v2(log_time: int, data: bytes) -> Diag0x1886 | None:
+    """v0x02 (FX4200 SDX72): 30 B header + N x 71 B ``sdx55_gal`` slots.
+
+    Length is already gated to ``>= 30 + 71*N``; v0x02 also requires it to be
+    EXACT and the header pair to be (6, 0x0a), else None (fail loudly).
+    Slots decode only when every slot passes the physical gate; otherwise the
+    record is header-only ``sdx72_gal_v2_unrecognized``.
+    """
+    n = data[_HDR_SLOT_COUNT_OFF]
+    if (data[1], data[2]) != (_V2_HDR_B1, _V2_HDR_B2):
+        return None
+    if len(data) != _HDR_SIZE + n * _SLOT_SIZE:
+        return None
+    f_count, gal_week, gps_msec, cb, tunc, fb, fu = unpack_from('<IHIffff', data, 3)
+    svs = [_parse_sdx55_gal_slot(data, _HDR_SIZE + i * _SLOT_SIZE) for i in range(n)]
+    ok = all(_sdx55_gal_slot_physical(sv) for sv in svs)
+    return Diag0x1886(
+        log_time=log_time,
+        version=data[0],
+        payload_size=len(data),
+        header_b1=data[1],
+        header_b2=data[2],
+        header_raw=bytes(data[:_HDR_SIZE]),
+        svs=svs if ok else [],
+        f_count=f_count,
+        gps_msec=gps_msec,
+        gal_week=gal_week,
+        clk_bias_ms=cb,
+        clk_tunc_ms=tunc,
+        freq_bias_mps=fb,
+        freq_unc_mps=fu,
+        raw_hex=data.hex(),
+        parser_format='sdx72_gal_v2' if ok else 'sdx72_gal_v2_unrecognized',
+    )
+
+
 @register(LOG_GNSS_GAL_MEASUREMENT_REPORT_C, domain="gnss",
     name="0x1886",
     issues=(),
-    description="Galileo E1/L1 measurement report: SDX55 full 811-byte format with 10 SV slots (gated on the FN980m flags1=0x02c02006 slot signature; other 811-byte slot layouts land in 'sdx55_811_unrecognized' instead of a garbage SV decode), the MDM9607 (EG25-G) variable-length variant 'mdm9607_gal' (header b1=4/b2=0x46, 30-byte header + N×71-byte slots, PRN=raw-44, C/N0 u16 in 0.01 dB-Hz, measurement uncertainty, azimuth/elevation bit-exact vs the co-temporal 0x14DE Galileo report; failed-layout (4,0x46) records land in 'mdm9607_gal_unrecognized'), the SDX55 (6,5) variable-length variant 'sdx55_gal' (same 71-byte slot as the MDM9607 form plus SV time ms/sub-ms @15/@19 and line-of-sight speed @27; PRN, C/N0, SV time, speed and az/el grounded against co-temporal plaintext F3; decoded only when every slot passes a physical gate), and the legacy 30-byte indoor format.",
-    version=9,
+    description="Galileo E1/L1 measurement report: SDX55 full 811-byte format with 10 SV slots (gated on the FN980m flags1=0x02c02006 slot signature; other 811-byte slot layouts land in 'sdx55_811_unrecognized' instead of a garbage SV decode), the MDM9607 (EG25-G) variable-length variant 'mdm9607_gal' (header b1=4/b2=0x46, 30-byte header + N×71-byte slots, PRN=raw-44, C/N0 u16 in 0.01 dB-Hz, measurement uncertainty, azimuth/elevation bit-exact vs the co-temporal 0x14DE Galileo report; failed-layout (4,0x46) records land in 'mdm9607_gal_unrecognized'), the SDX55 (6,5) variable-length variant 'sdx55_gal' (same 71-byte slot as the MDM9607 form plus SV time ms/sub-ms @15/@19 and line-of-sight speed @27; PRN, C/N0, SV time, speed and az/el grounded against co-temporal plaintext F3; decoded only when every slot passes a physical gate), the v0x02 Inseego FX4200 (SDX72) form 'sdx72_gal_v2' (header (6,0x0a), same 71-byte slot; header FCount/GAL week/ms/clock bias/Tunc/freq bias/unc F3-grounded against GALClockEst, PRN against GAL_SV_MSEC), and the legacy 30-byte indoor format.",
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Reverse-engineered from a Telit FN980m SDX55 5-minute capture with an LG290P reference receiver (23 × 811-byte records, 10 Galileo SVs tracked), an EG25-G (MDM9607) × LG290P same-antenna bench (MDM9607 slot layout validated 290/290 at N=11 and 13/13 at N=13 against the co-temporal 0x14DE Galileo report; azimuth/elevation/C/N0 bit-exact over 12,593 samples), and a 73-sample indoor SDX55 corpus for the 30-byte form. F3-grounded: header u32 @3 = GNSS FCount and u32 @9 = GPS ms-of-week on every form (equal, <=1 ms, to nf_navsolution.c UpdEnvDetector Fcount/GpsMsec and gile_proc.c GpsMsec; +500 ms control ~0). Header byte [29] is the slot count N (size == 30 + N*71 on every attested size); a payload shorter than the 30-byte header or than 30 + N*71 returns None (registry WARN). Gaps: the FN980m anchor block, per-SV bytes 12-15, and the intermediate size rungs.",
+    source_detail="Reverse-engineered from a Telit FN980m SDX55 5-minute capture with an LG290P reference receiver (23 × 811-byte records, 10 Galileo SVs tracked), an EG25-G (MDM9607) × LG290P same-antenna bench (MDM9607 slot layout validated 290/290 at N=11 and 13/13 at N=13 against the co-temporal 0x14DE Galileo report; azimuth/elevation/C/N0 bit-exact over 12,593 samples), and a 73-sample indoor SDX55 corpus for the 30-byte form. F3-grounded: header u32 @3 = GNSS FCount and u32 @9 = GPS ms-of-week on every form (equal, <=1 ms, to nf_navsolution.c UpdEnvDetector Fcount/GpsMsec and gile_proc.c GpsMsec; +500 ms control ~0). Header byte [29] is the slot count N (size == 30 + N*71 on every attested size); a payload shorter than the 30-byte header or than 30 + N*71 returns None (registry WARN). v10: byte 0 = 2 on the Inseego FX4200 (SDX72), header (6,0x0a), the sdx55_gal slot struct; header FC == L1Gps_MBlk FC and Wk/Ms/ClkBias/Tunc/FreqB/FreqU == GALClockEst (mc_msg.c:2063) 1,794/1,794 on Wk/Ms; PRN = raw-44 vs GAL_SV_MSEC (mc_peak.c:3033) 605/605. Gaps: the FN980m anchor block, per-SV bytes 12-15, and the intermediate size rungs.",
     source_url="https://github.com/lukejenkins",
     # 30-byte header: 3 documented binary fields (version, header_b1@1,
     # header_b2@2), all parsed. SDX55 full 811-byte format adds:
@@ -603,8 +686,8 @@ class Diag0x1886:
     # cno_raw (u16 @8, 0.01 dB-Hz), measurement_unc (@31), azimuth_rad (f32 @44),
     # elevation_rad (f32 @48) — all parsed and 0x14DE-grounded. Byte @9 is the
     # high byte of cno_raw@8, not a separate field.
-    fields_identified=23,
-    fields_parsed=21,
+    fields_identified=28,
+    fields_parsed=26,
     # Layer-2 plausibility — 26,974 records across 15 payload sizes
     # (30/101/172/243/314/456/527/598/669/740/811/882/953/1024/1166 B) and
     # 10 chipset/firmware combinations:
@@ -616,7 +699,7 @@ class Diag0x1886:
     # 0x05/0x07/0x46 respectively. They cannot be declared as enum invariants
     # without a richer per-chipset spec mechanism.
     field_invariants={
-        "version": {"enum": [0]},
+        "version": {"enum": [0, 2]},
     },
 )
 def parse_0x1886(log_time: int, data: bytes) -> Diag0x1886 | None:
@@ -631,16 +714,16 @@ def parse_0x1886(log_time: int, data: bytes) -> Diag0x1886 | None:
         return None  # declared slot count overruns the payload
 
     version = data[0]
-    # Layer-1 enforcement of field_invariants version=[0]. Across 26,974
-    # records / 15 payload sizes / 10 chipset-firmware combos, 0x00 is the
-    # only observed version byte. A foreign 811B payload with byte[0] != 0
-    # would otherwise route through the full SDX55 decoder and emit
-    # plausible-but-garbage PRN / Doppler / C/N0 values from unrelated wire
-    # data.
-    if version != 0:
-        return None
     header_b1 = data[1]
     header_b2 = data[2]
+    # Layer-1 enforcement of field_invariants version=[0, 2]. 0x00 is every
+    # pre-SDX72 chipset; 0x02 is the FX4200 (SDX72) form decoded just below.
+    # Any other byte 0 returns None so a foreign payload can't route through
+    # a slot decoder and emit plausible-but-garbage PRN / C/N0 values.
+    if version == _V2_VERSION:
+        return _parse_v2(log_time, data)
+    if version != 0:
+        return None
 
     # Full SDX55 811-byte format — but ONLY the FN980m-validated slot layout.
     # Not every 811-byte / version-0 record shares the FN980m 71-byte slot

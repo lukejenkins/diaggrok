@@ -11,6 +11,13 @@ Two grounded on-wire versions (byte 0):
     See `Slot1494V0` and `_parse_v0x00`. Any other byte-0 is rejected
     (foreign payload).
 
+  A second, different v0x00 form exists: the Netgear AirCard 791L (MDM9x35)
+  emits an 814 B record (1,023 records, one survey) whose header is
+  ``00 a3 0d``, i.e. the v0x01 family's (b1, b2) pair under byte-0 = 0x00,
+  with ``ff ff ff ff`` at bytes [26:30]. It is not the MC7700 layout and is not
+  decoded yet, so v0x00 is accepted only as the exact MC7700 record (558 B with
+  header pair (0x29, 0x23)); the 814 B form returns None (registry WARN).
+
 --- v0x01 body (below) ---
 
 Bytes 1..2 (v0x01) split by chipset family:
@@ -164,6 +171,7 @@ _SLOT_TABLE_OFFSET = 47
 _SLOT_STRIDE_V0 = 16
 _SLOT_TABLE_OFFSET_V0 = 48
 _PAYLOAD_SIZE_V0 = 558
+_HEADER_PAIR_V0 = b'\x29\x23'  # bytes [1:3] on every MC7700 v0x00 record
 # v0x01 body classes: 1134 B (undecoded) and 3038 B (slot table).
 _V01_COMPACT_SIZE = 1134
 _V01_SLOT_TABLE_SIZE = 3038
@@ -344,7 +352,7 @@ class Diag0x1494:
     primary_issue=None,
     name="0x1494",
     description="Large GNSS constellation data (0x1494) — per-tracker-channel slot table; v0x01 (17B slots, 1134/3038B) + v0x00 (16B slots, 558B Sierra MC7700)",
-    version=9,
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -374,10 +382,12 @@ class Diag0x1494:
         "integer-floored az/el on two runs; 0x1477 is itself MSM7-RTCM-validated in the same "
         "capture (0.64 dB mean C/No error vs an LG290P reference). field_1_5 @ [1:5] is exposed "
         "raw (per-channel value, range 9-106, not C/No: r=0.03). "
-        "Truncated payloads return None (registry WARN): v0x00 shorter than 558 B, and v0x01 "
-        "shorter than 3038 B unless exactly 1134 B. Corpus v0x01 sizes are 1134 B (102,563) and "
-        "3038 B (177,144) plus two one-off records (204 B, 2749 B) that are rejected; payloads "
-        "longer than 3038 B are accepted."
+        "Truncated payloads return None (registry WARN): v0x00 other than the exact 558 B "
+        "(0x29, 0x23) record, and v0x01 shorter than 3038 B unless exactly 1134 B. Corpus v0x01 "
+        "sizes are 1134 B (102,563) and 3038 B (177,144) plus two one-off records (204 B, "
+        "2749 B) that are rejected; v0x01 payloads longer than 3038 B are accepted. The 814 B "
+        "v0x00 form of the AirCard 791L (MDM9x35; header 00 a3 0d, 1,023 records) is a different, "
+        "undecoded layout and is rejected loudly."
     ),
     source_url="",
     field_invariants={
@@ -398,8 +408,12 @@ def parse_0x1494(log_time: int, data: bytes) -> Diag0x1494 | None:
     if version not in (0x00, 0x01):
         return None
     if version == 0x00:
-        # v0x00 is a fixed 558 B record; a shorter one is truncated — return None (registry WARN), not a slot-less record.
-        if len(data) < _PAYLOAD_SIZE_V0:
+        # v0x00 is the fixed 558 B MC7700 record with header pair (0x29, 0x23).
+        # Anything else under byte-0 = 0x00 is not that layout: a shorter
+        # record is truncated, and the 814 B AirCard 791L (MDM9x35) form
+        # carries the v0x01 (0xa3, 0x0d) pair with an undecoded body. Return
+        # None (registry WARN) instead of a slot-less "MC7700" record.
+        if len(data) != _PAYLOAD_SIZE_V0 or data[1:3] != _HEADER_PAIR_V0:
             return None
         return _parse_v0x00(log_time, data)
     # v0x01 has two body classes, 1134 B and the 3038 B slot-table body (47 B
@@ -462,28 +476,26 @@ def _parse_v0x00(log_time: int, data: bytes) -> Diag0x1494:
     skips None fields). Grounded against 0x1477 — see `Slot1494V0`.
     """
     slots: list[Slot1494 | Slot1494V0] = []
-    # Slot decoding is gated on the fixed v0x00 size (558B). A truncated
-    # record never reaches here (parse_0x1494 returns None); on an
-    # oversized v0x00 record the table is simply skipped rather than mis-walked.
-    if len(data) == _PAYLOAD_SIZE_V0:
-        start = _SLOT_TABLE_OFFSET_V0
-        idx = 0
-        while start + _SLOT_STRIDE_V0 <= len(data):
-            s = data[start:start + _SLOT_STRIDE_V0]
-            slots.append(Slot1494V0(
-                slot_index=idx,
-                prn=s[14],
-                sig_type=s[13],
-                prev_az_deg=unpack_from('<H', s, 5)[0],
-                prev_el_deg=unpack_from('<H', s, 9)[0],
-                field_1_5=unpack_from('<i', s, 1)[0],
-                reserved_7_9=unpack_from('<H', s, 7)[0],
-                reserved_11_13=unpack_from('<H', s, 11)[0],
-                trailing_15=s[15],
-                flag_0=s[0],
-            ))
-            start += _SLOT_STRIDE_V0
-            idx += 1
+    # parse_0x1494 hands over only the exact 558 B record (48 B header +
+    # 31 x 16 B slots + 14 B tail); any other length returned None there.
+    start = _SLOT_TABLE_OFFSET_V0
+    idx = 0
+    while start + _SLOT_STRIDE_V0 <= len(data):
+        s = data[start:start + _SLOT_STRIDE_V0]
+        slots.append(Slot1494V0(
+            slot_index=idx,
+            prn=s[14],
+            sig_type=s[13],
+            prev_az_deg=unpack_from('<H', s, 5)[0],
+            prev_el_deg=unpack_from('<H', s, 9)[0],
+            field_1_5=unpack_from('<i', s, 1)[0],
+            reserved_7_9=unpack_from('<H', s, 7)[0],
+            reserved_11_13=unpack_from('<H', s, 11)[0],
+            trailing_15=s[15],
+            flag_0=s[0],
+        ))
+        start += _SLOT_STRIDE_V0
+        idx += 1
     return Diag0x1494(
         log_time=log_time,
         version=data[0],

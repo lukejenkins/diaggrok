@@ -49,7 +49,7 @@ from diaggrok.registry import register
         "request/PDN type; Attach Complete's Activate-default-bearer accept "
         "0xC2) decoded via the ESM L3 decoder"
     ),
-    version=12,
+    version=13,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -67,7 +67,7 @@ from diaggrok.registry import register
         "container (Attach Request's PDN connectivity request 0xD0, Attach "
         "Complete's Activate-default-bearer accept 0xC2) is inner-decoded via "
         "decode_esm_message (request/PDN type); PCO/ePCO are surfaced as "
-        "presence + length. Validation: Detach type against RM520N-GL / LV55 "
+        "hex plus their TS 24.008 §10.5.6.3 container walk. Validation: Detach type against RM520N-GL / LV55 "
         "outgoing records (switch_off true/false, detach_type=1 'EPS "
         "detach'); Inseego M2000 0x53 RES len 8 and 0x5E IMEISV; RM520N-GL "
         "(SDX62) msg_type/sec_hdr_type/prot_disc on a driven forced-LTE "

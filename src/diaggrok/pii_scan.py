@@ -283,8 +283,10 @@ _CELL_ID_LABEL_RE = re.compile(
     r"serving_cell_?id|global_cell_?id|henb[_ ]?name)(?:_[a-z0-9]+)?"
     # ``TAC=<digits>``, ``TAC: <HEX>`` (bare hex as the firmware prints it),
     # ``TAC 0x<hex>`` (prose, no separator). The all-F word is the firmware's
-    # "no cell" sentinel, not an identity.
-    r"\s*[:=]?\s*(?!0xf+\b)(0x[0-9a-f]{3,}|\d{4,}|(?-i:[0-9A-F]{4,8}))\b")
+    # "no cell" sentinel, not an identity; FFFE is the 3GPP "TAC deleted" value
+    # (TS 31.102 EF_EPSLOCI), reserved, so it never names a real paging area.
+    r"\s*[:=]?\s*(?!0xf+\b)(?!(?:0x)?fffe\b)"
+    r"(0x[0-9a-f]{3,}|\d{4,}|(?-i:[0-9A-F]{4,8}))\b")
 _HENB_NAME_RE = re.compile(
     r"(?i)\b([a-z]{2,4}-(?:\d{1,4}-)?(?:outdoor-|indoor-)?cbs\d{1,2}(?:-[a-z])?)\b")
 # LTE ``EARFCN … PCI`` and NR ``NR-ARFCN … NRPCI`` alike (an NR PCI runs to
