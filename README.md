@@ -85,7 +85,7 @@ cd diaggrok/apps/diagreplay
 python -m diagreplay capture.dlf.zst --code 0x1526 --json
 ```
 
-If diaggrok refuses a record because its wire version is new to it, you can help add that version without sharing your capture. [`apps/diagcensus/`](https://github.com/lukejenkins/diaggrok/tree/main/apps/diagcensus) prints counts only (header-length fit, channel-byte counts, optional QCSuper and tshark cross-checks) with no cell identities, so you can paste its output into an issue. Its README walks through the steps.
+If diaggrok refuses a record because its wire version is new to it, see [Helping add a wire version](#helping-add-a-wire-version-diagcensus) below.
 
 ### What's supported
 
@@ -103,6 +103,48 @@ You don't have to fork to extend it. Drop a `.py` file that calls `@register(...
 ```python
 diaggrok.load_plugins()
 ```
+
+### Helping add a wire version (`diagcensus`)
+
+When diaggrok returns `None` for a record because its wire version is new, we
+need two facts to add it: where the header ends, and what its channel or type
+byte means. A raw capture would answer both, but it holds real cell
+identities, so please don't post one. The `diagcensus` command, installed with
+diaggrok, answers them with **counts only**, which you can paste into an issue:
+
+```sh
+diagcensus capture.dlf --code 0xB0C0 --self-check
+```
+
+For each wire version it prints a length histogram, how many records fit each
+known header layout (`len - header == u16 at the length slot`), an open search
+over every length offset, how many distinct values each header byte takes, and
+records per channel byte once a layout fits. It prints a byte's value only at
+offsets that carry no identity, and never payload bytes, PCI, EARFCN, TAC, cell
+ID, PLMN, IMSI or IMEI. Every line passes an identity gate; `--self-check` also
+holds back any line with a count equal to a PCI or EARFCN in your capture.
+
+Two optional cross-checks make the answer much stronger. `--qcsuper-pcap`
+joins each record to [QCSuper](https://github.com/P1sec/QCSuper)'s GSMTAP
+output of the same capture, and `--tshark` dissects each channel's messages
+with stock Wireshark. QCSuper reads flat DLF records, so convert a raw HDLC
+capture (such as [diaggulp](https://pypi.org/project/diaggulp/)'s) first:
+
+```sh
+python -c "import sys; from diaggrok.dlf import iter_records, pack_records; \
+open(sys.argv[2], 'wb').write(pack_records(iter_records(open(sys.argv[1], 'rb').read())))" \
+    capture.dlf capture.flat.dlf
+qcsuper --dlf-read capture.flat.dlf --pcap-dump capture.qcsuper.pcap
+diagcensus capture.dlf --code 0xB0C0 --qcsuper-pcap capture.qcsuper.pcap --tshark --self-check
+```
+
+Read the output before you paste it: it should hold only counts (`n=`), shares
+(`pct=`), offsets (`@10`), one-byte tags (`ct=0x04`) and message names. Never
+post the capture, a converted file, a pcap or any hex. A layout is pinned when
+one row of the fit table reads `pct=100.0`; a channel byte is pinned when
+QCSuper maps it to one channel and tshark decodes it with coherent names (all
+`Paging`, or all `SystemInformation…`). A clean decode alone proves little,
+because RRC's packed encoding also decodes under the wrong channel.
 
 ## A note on privacy
 

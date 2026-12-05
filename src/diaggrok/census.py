@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Luke Jenkins
 """Identity-free census of DIAG log records, for pinning an unknown wire version.
 
 When a modem emits a DIAG log record at a wire version the decoder has never
@@ -27,14 +29,18 @@ an offset, an allowlisted header-byte value or a message-type name; see
 :func:`gate_line`. ``--self-check`` adds a stricter pass that also withholds a
 line holding any number equal to an identity-field value from the capture.
 
-Usage::
+Usage (installed with diaggrok as the ``diagcensus`` command)::
 
-    python diagcensus.py capture.dlf.zst --code 0xB0C0 [--version 0x06]
+    diagcensus capture.dlf.zst --code 0xB0C0 [--version 0x06]
         [--qcsuper-pcap capture.qcsuper.pcap] [--tshark] [--self-check]
+    python -m diaggrok.census ...          # the same, without the entry point
 
-Dependency contract: standard library plus ``diaggrok`` (``dlf`` for record
-framing, through ``diagreplay``'s reader when it is importable). ``tshark`` is
-needed only for ``--tshark``.
+    from diaggrok import census
+    c = census.census("capture.dlf", 0xB0C0)
+    lines, withheld = census.gated(census.render(c))
+
+Dependency contract: the standard library plus ``diaggrok.dlf`` for record
+framing. ``tshark`` is needed only for ``--tshark``.
 """
 from __future__ import annotations
 

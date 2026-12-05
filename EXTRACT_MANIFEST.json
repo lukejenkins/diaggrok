@@ -4,10 +4,6 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
-    "apps/diagcensus/README.md",
-    "apps/diagcensus/diagcensus.py",
-    "apps/diagcensus/tests/conftest.py",
-    "apps/diagcensus/tests/test_diagcensus.py",
     "apps/diagreplay/README.md",
     "apps/diagreplay/diagreplay.py",
     "apps/diagreplay/tests/conftest.py",
@@ -16,6 +12,7 @@
     "src/diaggrok/__init__.py",
     "src/diaggrok/_version.py",
     "src/diaggrok/capture_stats.py",
+    "src/diaggrok/census.py",
     "src/diaggrok/codes.py",
     "src/diaggrok/coverage.py",
     "src/diaggrok/diag_serv_file.py",
@@ -283,6 +280,7 @@
     "tests/public_corpus/support/synthetic.py",
     "tests/public_corpus/support/test_synthetic.py",
     "tests/public_corpus/test_capture_stats.py",
+    "tests/public_corpus/test_census.py",
     "tests/public_corpus/test_coverage.py",
     "tests/public_corpus/test_diag_0x117e.py",
     "tests/public_corpus/test_diag_0x1375.py",
@@ -554,7 +552,7 @@
     "modem": null,
     "modem_mode": "intersect"
   },
-  "footprint_bytes": 5421920,
+  "footprint_bytes": 5419770,
   "generated_by": "diaggrok-extract 0.1.0",
   "modules": [
     "diaggrok._version",
@@ -1206,6 +1204,6 @@
   ],
   "schema_version": 1,
   "upstream": {
-    "diaggrok_version": "2026.12.5"
+    "diaggrok_version": "2026.12.5.1"
   }
 }

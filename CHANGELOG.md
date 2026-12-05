@@ -9,6 +9,19 @@ zero-padded, `vYYYY.MM.DD`), so a tag reads exactly like the version PyPI
 shows. Releases before this file existed (`v2026.08.05`, `v2026.08.23`) carry
 no entries.
 
+## v2026.12.5.1
+
+A same-day follow-up to `v2026.12.5`: no parser changes, the same 197 log codes.
+
+- **New module and command: `diaggrok.census` / `diagcensus`.** The census tool
+  that `v2026.12.5` shipped as `apps/diagcensus` (in the repository only) is now
+  part of the package, so `pip install diaggrok` provides the `diagcensus`
+  command and `python -m diaggrok.census`. It prints identity-free counts over
+  one log code, to help add a wire version diaggrok refuses without sharing the
+  capture. See "Helping add a wire version" in the README.
+- `apps/diagcensus/` is removed from the repository; its tests are now
+  `tests/public_corpus/test_census.py`.
+
 ## v2026.12.5
 
 197 log codes, the same set as `v2026.11.28`: no parser was added or removed.

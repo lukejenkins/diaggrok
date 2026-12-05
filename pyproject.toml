@@ -27,6 +27,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+# Identity-free census of one log code, for an outside reporter pinning a wire
+# version diaggrok refuses without sharing the capture.
+diagcensus = "diaggrok.census:main"
+
 [project.urls]
 Homepage = "https://github.com/lukejenkins/diaggrok"
 Source = "https://github.com/lukejenkins/diaggrok"

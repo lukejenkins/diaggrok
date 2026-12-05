@@ -1,4 +1,4 @@
-"""Unit tests for ``diagcensus`` on synthetic records.
+"""Public zero-PII tests for diaggrok.census (the diagcensus command).
 
 Every identity value here is synthetic (see the constants below). The records are
 packed with :func:`diaggrok.dlf.pack_records`, so the flat-DLF framing lives in
@@ -11,7 +11,7 @@ import struct
 import pytest
 
 from diaggrok.dlf import pack_records
-from diagcensus import (
+from diaggrok.census import (
     GSMTAP_LTE_RRC_SUBTYPES,
     census,
     gate_line,
