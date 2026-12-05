@@ -1046,8 +1046,8 @@ class Diag0x1544:
     #     (882/7,556 on EG18-NA SDX20 V2; 916/4,320 on RM500Q-AE SDX55).
     #
     # Both are None only when the body is too short to contain them (body_len
-    # < 1 and < 3 respectively) — mirroring the Kaitai layout's
-    # `if: body_len >= 3` gate (diag_0x1544.ksy).
+    # < 1 and < 3 respectively) — the Kaitai layout (diag_0x1544.ksy) gates
+    # the two fields the same way.
     body_tag_raw: int | None = None
     body_word1: int | None = None
     # QMI framing.  The body is a QMI message payload; `tlvs` is its TLV chain

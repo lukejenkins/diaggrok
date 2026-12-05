@@ -61,6 +61,20 @@ LOG_GNSS_PDSM_EXT_STATUS_BEST_AVAILABLE_INFO = 0x15B2
 LOG_GNSS_RARE_15BD                  = 0x15BD
 LOG_GNSS_CONFIG_1596                = 0x1596
 
+# HDR (1xEV-DO) RF / searcher records, MDM9625 / MDM9x35
+LOG_HDR_RF_WARMUP                   = 0x15BF
+LOG_HDR_RF_RX_QUALITY               = 0x15C9
+LOG_HDR_AGC                         = 0x15CE
+LOG_HDR_AFC                         = 0x15CF
+LOG_HDR_DLNA                        = 0x15D1
+
+# CDMA 1X firmware searcher records, MDM9625 / MDM9x35.
+# Names from the 2025 item-type list; 0x1608 / 0x1609 corroborated by record span
+# (16 vs 8 power-control groups per record at the same 97 samples).
+LOG_FW_CDMA1X_DEMFRONT_FINGER_CONFIGURATION = 0x1605
+LOG_FW_CDMA1X_RXAGC_1_6_PCG         = 0x1608
+LOG_FW_CDMA1X_RXAGC_1_12_PCG        = 0x1609
+
 # Thermal monitor log codes
 # 0x14D8 is the modem thermal monitor's per-sensor temperature reading, NOT a
 # GNSS "ME Position Fix". The canonical log name is LOG_TEMPERATURE_MONITOR_LOG:
@@ -317,6 +331,11 @@ LOG_NR5G_ML1_ACQ_TIMELINE_B9A6      = 0xB9A6  # NR cell acq timeline: config_id 
 LOG_NR5G_ML1_HANDOVER_B952          = 0xB952  # PSCell add/change: target C-RNTI+ARFCN+PCI / target cell config, v6/v9, SDX55/65
 LOG_NR5G_ML1_ACQ_REQ_B9BE           = 0xB9BE  # NR cell acq request: SSB ARFCN+PCI+band, 32B v1/v2/v4, SDX55/65/72
 LOG_NR5G_ML1_ACQ_CONFIRM_B9BF       = 0xB9BF  # NR cell acq confirm: ARFCN+PCI+RSRP/RSRQ, 48B v5/v6, SDX55/65
+LOG_NR5G_RX_IU_BINS_B8E6            = 0xB8E6  # RX-IU per-frame: SFN@4 + prev_frame bit15 + 384xu16 bins, 792B v0, SDX62/65
+LOG_NR5G_RX_IU_SLAM_CFG_B8C2        = 0xB8C2  # RX-IU slam config snapshot: seq u8@4 + static cfg, 320B v0, SDX62/65
+LOG_NR5G_RX_IU_B8B1                 = 0xB8B1  # RX-IU 48B v0: SFN in u16@10 bits 0..9, SDX62/65
+LOG_NR5G_RX_IU_SYSTIME_B99B         = 0xB99B  # RX-IU 24B: NR sys_time u32@4 + ref SFN|subframe u16@8, SDX62/65
+LOG_NR5G_RX_IU_HISTORY_B87C         = 0xB87C  # RX-IU 15-deep history: 12B hdr + 15x40B + 15x16B, 852B v0, SDX62/65
 LOG_NR5G_RRC_OTA_MSG                = 0xB821
 LOG_LTE_NR5G_SIGNALLING_ARRAY_B8E5  = 0xB8E5  # 16B hdr + Nx32B block array, v=0x02, SDX55
 LOG_LTE_NR5G_SIGNALLING_B8E2        = 0xB8E2  # fixed 232B, v=0x06, seq+marker+tail, SDX55

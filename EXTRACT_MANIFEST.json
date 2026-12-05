@@ -4,6 +4,10 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
+    "apps/diagcensus/README.md",
+    "apps/diagcensus/diagcensus.py",
+    "apps/diagcensus/tests/conftest.py",
+    "apps/diagcensus/tests/test_diagcensus.py",
     "apps/diagreplay/README.md",
     "apps/diagreplay/diagreplay.py",
     "apps/diagreplay/tests/conftest.py",
@@ -550,7 +554,7 @@
     "modem": null,
     "modem_mode": "intersect"
   },
-  "footprint_bytes": 5371922,
+  "footprint_bytes": 5421920,
   "generated_by": "diaggrok-extract 0.1.0",
   "modules": [
     "diaggrok._version",
@@ -1202,6 +1206,6 @@
   ],
   "schema_version": 1,
   "upstream": {
-    "diaggrok_version": "2026.11.28"
+    "diaggrok_version": "2026.12.5"
   }
 }

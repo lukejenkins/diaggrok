@@ -59,6 +59,27 @@ surfaces:
 * `arrays`   — indexed `<arg ... index="N"/>` elements regrouped by name,
 * `plmns`    — every 3-octet `*plmn_id` array decoded as "MCC-MNC".
 
+`text_bytes` (a property, not a `to_dict` key) is the same body as raw bytes.
+
+Malformed and truncated tags
+----------------------------
+A 31,021-record audit (160 captures) found three wire irregularities:
+
+* **Missing close.** 290 records carry a tag whose `/>` was never written,
+  e.g. `<arg n="apn_string_len" v="8"<arg n="is_ipv4_throttled" .. />`. Each
+  element therefore ends at its `>` *or* just before the next `<`. Before v6
+  the two args merged and the first was lost.
+* **Text cap.** 333 records are exactly 515 B (4 + 511 B of text) and end
+  mid-tag. The cut tag is not decoded as an element; its bytes stay in `text`.
+* **`nam=`.** One throttle arg spells the name attribute `nam`; it is read as
+  `name`.
+
+Values may carry raw non-ASCII bytes (`value="\x01\x0f\xda"`), which is why
+the body is decoded latin-1 rather than ASCII. Bracketed `index="[N]"` (with
+`sub_index`) and indexed `<rp>` returns are not regrouped into `arrays`: in the
+corpus they carry one element per record, already exposed in `args` /
+`returns`.
+
 Cross-generation: SDX55 (rm500q/sim8202/lv55/em9190/fn980), SDX62 (em9291/
 rm520ngl), MDM (inseego m2000) — same prefix+text shape. Every byte of the
 record is decoded (prefix + text), with no `raw` field; the per-arg *value*
@@ -184,12 +205,24 @@ _ATTR_RE = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
 # field-bearing elements: <arg> = input; <rv>/<rp> = return value/param (inside
 # a <res> response block); <info> = standalone metadata. Terse `n`/`v` or full
 # `name`/`value` attrs. All are part of the self-documenting field vocabulary.
-_ARG_RE = re.compile(r"<arg\b([^>]*?)/?>")
-_RET_RE = re.compile(r"<(?:rv|rp)\b([^>]*?)/?>")
-_INFO_RE = re.compile(r"<info\b([^>]*?)/?>")
+#
+# An element ends at its `>` OR just before the next `<`: about 1 % of records
+# carry a tag whose "/>" the firmware never wrote
+# (`<arg n="apn_string_len" v="8"<arg n=.. />`). A `[^>]*` body would run on
+# into the next tag and merge both into one attr dict, losing the first. A tag
+# cut by the end of the record (the 511-byte text cap) has neither and is not
+# matched; its bytes stay in `text`.
+_END = r"(?:/?>|(?=<))"
+_ARG_RE = re.compile(r"<arg\b([^<>]*?)" + _END)
+_RET_RE = re.compile(r"<(?:rv|rp)\b([^<>]*?)" + _END)
+_INFO_RE = re.compile(r"<info\b([^<>]*?)" + _END)
 # an opening event element. Full: <event type="inject"|"expect" ...>; terse:
 # <in ...> (inject) / <ex ...> (expect). All carry mod/cmd/sub.
-_OPEN_RE = re.compile(r"<(event|in|ex)\b([^>]*?)/?>")
+_OPEN_RE = re.compile(r"<(event|in|ex)\b([^<>]*?)" + _END)
+# The element-name attribute: full `name`, terse `n`, and `nam`, a firmware
+# misspelling carried by one throttle arg (`<arg nam="remaining_ipv4_..."`).
+_NAME_KEYS = ("name", "n", "nam")
+_VALUE_KEYS = ("value", "v")
 # inject/expect category for terse opens (full opens carry it in type=).
 _TERSE_CATEGORY = {"in": "inject", "ex": "expect"}
 # A C array is serialized one element per <arg>, each carrying index="N"
@@ -214,6 +247,16 @@ class Diag0x1C6C:
     # every 3-octet *plmn_id array decoded as TS 24.008 BCD "MCC-MNC".
     arrays: dict[str, list[str]] = field(default_factory=dict)
     plmns: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def text_bytes(self) -> bytes:
+        """The record body after the prefix, exactly as on the wire.
+
+        `text` is a latin-1 decode, which maps every byte to one code point,
+        so this round-trips losslessly (values can carry raw non-ASCII bytes).
+        Not a separate field, so `to_dict` is unchanged.
+        """
+        return self.text.encode("latin1")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -245,13 +288,19 @@ def _parse_open(text: str) -> tuple[dict[str, str], str]:
     return attrs, category
 
 
+def _first(attrs: dict[str, str], keys: tuple[str, ...]) -> str:
+    for k in keys:
+        if k in attrs:
+            return attrs[k]
+    return ""
+
+
 def _pairs(regex: re.Pattern[str], text: str) -> list[tuple[str, str]]:
     """Normalize `<x name=.. value=.. />` and terse `<x n=.. v=.. />` to (n, v)."""
     out: list[tuple[str, str]] = []
     for inner in regex.findall(text):
         attrs = dict(_ATTR_RE.findall(inner))
-        out.append((attrs.get("name", attrs.get("n", "")),
-                    attrs.get("value", attrs.get("v", ""))))
+        out.append((_first(attrs, _NAME_KEYS), _first(attrs, _VALUE_KEYS)))
     return out
 
 
@@ -264,8 +313,8 @@ def _arrays(text: str) -> dict[str, list[str]]:
         idx = attrs.get("index")
         if idx is None or not idx.isdigit():
             continue
-        name = attrs.get("name", attrs.get("n", ""))
-        acc.setdefault(name, {})[int(idx)] = attrs.get("value", attrs.get("v", ""))
+        name = _first(attrs, _NAME_KEYS)
+        acc.setdefault(name, {})[int(idx)] = _first(attrs, _VALUE_KEYS)
     return {n: [d[i] for i in sorted(d)] for n, d in acc.items()}
 
 
@@ -315,7 +364,7 @@ def _plmns(arrays: dict[str, list[str]]) -> dict[str, str]:
     0x1C6C,
     name="0x1C6C",
     description="0x1C6C — injected-event XML trace (multi-subsystem), text decode",
-    version=5,
+    version=6,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -332,7 +381,10 @@ def _plmns(arrays: dict[str, list[str]]) -> dict[str, str]:
         "serving PLMN, 52/52 vs F3, SDX62-class); irsrp/irsrq are F3- and "
         "AT-grounded LTE serving RSRP/RSRQ. Cross-vendor/cross-gen: lv55 SDX55, "
         "rm500q/sim8202 SDX55, em9291/rm520ngl SDX62, fn980m Telit, em9190, "
-        "inseego m2000. Open: cell_tac (CANDIDATE), tac_5g and sys_id kept raw."
+        "inseego m2000. v6: an element ends at its '>' or before the next '<' "
+        "(firmware-dropped '/>' no longer merges two args), and the 'nam=' "
+        "misspelling is read as the name. Open: cell_tac (CANDIDATE), tac_5g "
+        "and sys_id kept raw."
     ),
     source_url="",
     ascii_kinds=("xml-event",),

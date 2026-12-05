@@ -188,7 +188,7 @@ _MDM9607_HDR_B2 = 0x46
 # SDX55 variable-length variant, header (b1,b2)=(6,5) — the 71-byte slot is the
 # SAME struct as the MDM9607 variant above.
 # ---------------------------------------------------------------------------
-# Grounded on an SDX55 FWA gateway (FX2000-3, 527 B records = 30 + 7*71, N=7)
+# Grounded on an SDX55 FWA gateway (FX2000, 527 B records = 30 + 7*71, N=7)
 # against two independent plaintext F3 sites in the same capture:
 #
 #   per slot: [0]  u8   sv_id_raw — PRN = sv_id_raw − 44.  420/420 slots pair

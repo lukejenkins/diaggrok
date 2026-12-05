@@ -85,8 +85,11 @@ LOG_GNSS_RF_STATS = 0x158C
 #                                  (semantics TBD — likely a legacy second metric
 #                                  quartet).
 #   u8   flags             @ 41    state-dependent: {0x01, 0x02, 0x03}
-#   u8   zeros[7]          @ 42
-_RF_STATS_FMT = '<BBBBBBBBBiiII16sB7s'
+#   u8   zeros[3]          @ 42
+#   u8   aux_b45_raw       @ 45    exposed raw: equals flags & 1 in every walked
+#                                  record, F3 silent on it
+#   u8   zeros[3]          @ 46
+_RF_STATS_FMT = '<BBBBBBBBBiiII16sB3sB3s'
 _RF_STATS_SZ = calcsize(_RF_STATS_FMT)
 assert _RF_STATS_SZ == 49, f"Expected 49, got {_RF_STATS_SZ}"
 
@@ -137,6 +140,7 @@ class Diag0x158C:
                         #   4 live LE u32 on MC7455/MDM9x30 (semantics TBD)
     flags: int          # u8 — state-dependent: {0x01, 0x02, 0x03}
     active: bool        # True if not an inactive sentinel
+    aux_b45_raw: int = 0  # u8 @45 — raw, live: equals flags & 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -153,6 +157,7 @@ class Diag0x158C:
             'reserved2': self.reserved2.hex(),
             'flags': self.flags,
             'active': self.active,
+            'aux_b45_raw': self.aux_b45_raw,
         }
 
 
@@ -170,15 +175,16 @@ class Diag0x158C:
     description="Per-constellation RF signal statistics (0x158C)",
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
-    version=6,
+    version=7,
     source_type="re",
     source_detail="Clean-room RE from FN980m SDX55 + EG18-NA SDX20 V2 + RM520N-GL SDX62 captures; v=0x01 + c/b=28.611 / d/b=0.441 ratios confirmed on T99W640 SDX72 (seq 10-16 unmapped). F3 identifies (metric_a..d) as VAdcLog.c PMIC VADC conversion results (nPhysical, uPercent, uMicrovolts, uCode) on 41,342 records and seq_num as the ADC channel; the constellation labels are legacy.",
     source_url="",
     # version, sub_version, seq_num, constellation, metric_a, metric_b,
-    # metric_c, metric_d, reserved2, flags, active — 11 named fields covering
-    # EVERY byte of the 49B record, including reserved2 [25:41].
-    fields_identified=11,
-    fields_parsed=11,
+    # metric_c, metric_d, reserved2, flags, active, aux_b45_raw — 12 named
+    # fields; the remaining reserved runs ([2:5], [6:9], [42:45], [46:49]) are
+    # zero corpus-wide.
+    fields_identified=12,
+    fields_parsed=12,
     # version=0x01 / sub_version=0x01 confirmed across 1.09 M records,
     # 235 captures, 16 chipsets (offset 0/1 distribution shows no
     # other value). flags @ +41 is state-dependent and NOT invariant
@@ -211,7 +217,7 @@ def parse_0x158c(log_time: int, data: bytes) -> Diag0x158C | None:
      seq_num,
      _r3, _r4, _r5,
      metric_a, metric_b, metric_c, metric_d,
-     reserved2, flags, _trail) = unpack_from(_RF_STATS_FMT, data)
+     reserved2, flags, _trail_a, aux_b45_raw, _trail_b) = unpack_from(_RF_STATS_FMT, data)
 
     constellation = _SEQ_CONSTELLATION.get(seq_num, f'unknown-{seq_num}')
 
@@ -231,4 +237,5 @@ def parse_0x158c(log_time: int, data: bytes) -> Diag0x158C | None:
         reserved2=reserved2,
         flags=flags,
         active=active,
+        aux_b45_raw=aux_b45_raw,
     )

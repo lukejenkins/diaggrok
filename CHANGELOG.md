@@ -9,6 +9,61 @@ zero-padded, `vYYYY.MM.DD`), so a tag reads exactly like the version PyPI
 shows. Releases before this file existed (`v2026.08.05`, `v2026.08.23`) carry
 no entries.
 
+## v2026.12.5
+
+197 log codes, the same set as `v2026.11.28`: no parser was added or removed.
+Six parsers change their decode. One record (`0x14DE`) changes shape in ways
+that can break code reading it (see Breaking); the other changes add a wire
+version, add fields or make the decode more tolerant. The repository also gains
+a second app, `apps/diagcensus` (see New app).
+
+### New wire versions decoded
+
+Each of these returned `None` before.
+
+| code | version | device / chipset | notes |
+|---|---|---|---|
+| `0x1855` | `v0x05` | Orbic R562L5 (SDX62) | IPA filter rules, layout B |
+| `0x1856` | `v0x05` | Orbic R562L5 (SDX62) | IPA routing rules, layout B |
+
+### Breaking: removed, renamed, re-typed or re-valued fields
+
+| record | change |
+|---|---|
+| `Diag0x14DE` | `gps_time_bias` and `gps_clock_time_unc` are `float` (they were `int`): the two slots are float32, like their GLONASS twins. `gps_time_bias` is in ms and `gps_clock_time_unc` in ns. As integers they read as values around 1e9. |
+| `OemdreSv` (`0x14DE` 112 B slots) | `direction_valid2` is removed. `reserved_v2` is `bytes \| None` (it was `int \| None`): the 3 raw bytes at +73..+75, which sit *before* `direction_valid`; `to_dict()` emits it as hex. `direction_valid` is now read from +76 (it was +73) and can read differently. 109 B slots are unchanged. |
+
+### Decode changes in existing parsers
+
+| record | change |
+|---|---|
+| `Diag0x1C6C` | A tag whose `/>` is missing now ends at the next `<`, so the following element is no longer swallowed (290 of 31,021 audited records). A tag cut off by the 511 B text cap is not decoded as an element. The `nam=` spelling of the name attribute is read as `name`. |
+
+### Fields added
+
+| record | added fields |
+|---|---|
+| `Diag0x158C` | `aux_b45_raw` (u8 at offset 45, raw; equals `flags & 1` on every record seen) |
+| `Diag0xB062` | `counter` (the envelope's u16 at [2:4], raw; the name the `0xB192` / `0xB195` siblings use) |
+| `Diag0x1C6C` | property `text_bytes` (the body as raw bytes; not a `to_dict()` key) |
+
+### Other changes
+
+- `diaggrok.codes` names more log codes: HDR (1xEV-DO) RF / searcher codes
+  `0x15BF`, `0x15C9`, `0x15CE`, `0x15CF`, `0x15D1`; CDMA 1X firmware searcher
+  codes `0x1605`, `0x1608`, `0x1609`; NR5G RX-IU codes `0xB87C`, `0xB8B1`,
+  `0xB8C2`, `0xB8E6`, `0xB99B`. Names only: none of them has a parser.
+- `diaggrok.pii_scan` treats the Luhn-valid synthetic IMEI `123456789012347` as a
+  placeholder, like `123456789012345` and `000000000000000`.
+
+### New app
+
+`apps/diagcensus` (in the repository, not the PyPI package) prints identity-free
+counts over one log code: header-length fit per candidate layout, channel-byte
+counts and optional QCSuper / tshark cross-checks. Its output can be pasted into
+a public issue to help add a wire version diaggrok refuses, without sharing the
+capture. See its README.
+
 ## v2026.11.28
 
 197 log codes, the same set as `v2026.11.8`: no parser was added or removed.

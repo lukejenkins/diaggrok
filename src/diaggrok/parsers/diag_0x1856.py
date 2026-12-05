@@ -63,6 +63,18 @@ count, the per-table walk and table 3 as the UL routing table are all F3-labelle
 ``num_dl_rtng`` (7-11) never equals a dumped {0, 2} total (1 rule), so the DL
 routing table is not grounded here.
 
+## v0x05 (Orbic R562L5, SDX62, v1.0.85/v1.0.90_BVZ) — table_id F3-labelled
+
+Admitted in v10. The 16-byte header and layout B are unchanged: 1,358 records on
+12 captures walk exactly, with 0 residual bits. Each dump is four tables in the
+order 3, 1, 2, 0 (13-16 / 2 / 0 / 1 rules); the UL tables route to pipe 21
+and DL table 0 to pipe 17. On this build ``ipa_ipfltr.c``
+``IPA_IPFLTRI_RTNG_TBL_TYPE_DL`` precedes a table-0 commit by 0-1.25 ms on
+108/111 commits, and ``IPA_IPFLTRI_RTNG_TBL_UL_BLK_HDR_UPDATE DONE`` precedes a
+table-3 commit on 110/111. The table-3 ``rule_count`` follows the
+``ipa_ipfltr.c:9811 LL_TUPLE … rule_type 75`` commit state: ``rule_stat 1`` ->
+14 rules (56 pairs), ``rule_stat 4`` -> 13 rules (53 pairs).
+
 ## Corpus (every capture < 50 MB with a sidecar, 464 of 643 — ~36% of indexed records)
 
 Every 0x1856 record walks to exactly ``body_len``: 4,601 records at
@@ -144,7 +156,7 @@ class Diag0x1856:
         "IPA hardware routing-rule table dump (log-mask-change triggered) — "
         "companion of 0x1855, fully walked"
     ),
-    version=9,
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -159,7 +171,9 @@ class Diag0x1856:
         "RTNG_TBL_TYPE_DL -> 0). A declared body_len that overruns the "
         "payload returns None. v0x0f (FX4200 SDX72): summed rule_count "
         "F3-labelled by ipa_log.c num_ul_rtng (1,232/1,233 bursts, tracks "
-        "every change); w2_bit5 named by position. table_sub and the pipe "
+        "every change); w2_bit5 named by position. v0x05 (Orbic R562L5 "
+        "SDX62): layout B, 1,358/1,358 exact; RTNG_TBL_TYPE_DL -> table 0 "
+        "108/111, UL_BLK_HDR_UPDATE -> table 3 110/111. table_sub and the pipe "
         "meaning stay CANDIDATE."
     ),
     source_url="",

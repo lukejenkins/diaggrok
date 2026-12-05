@@ -46,7 +46,8 @@ table_sub:u8, body_len:u16``.
   build**, not strictly the chipset: one RM520N-GL emits 0x04 on one
   firmware build and 0x03 on another. It still tracks platform era loosely
   (0x01 MDM9x30-9x40, 0x02 MDM9250/9655/SDX20, 0x03 SDX55, 0x04 SDX62/65,
-  0x06 SDX72), so it can look like a chipset-generation byte.
+  0x05 Orbic R562L5 SDX62, 0x06 SDX72), so it can look like a
+  chipset-generation byte.
 * ``timetick`` is NOT a boot-session id: it
   advances between bursts within one boot and is shared with 0x1851/0x1852
   and 0x1856 in the same burst. Its rate against DIAG timestamps is
@@ -140,6 +141,35 @@ it matches is the DL one. The build also prints the ``_DL_IPV4`` / ``_DL_IPV6``
 / ``_IPSEC_DL_*`` labels. Which label precedes which table set was not
 measured burst by burst, so the pairing above rests on the counts alone.
 
+## v0x05 (Orbic R562L5, SDX62, v1.0.85/v1.0.90_BVZ) — DL tables F3-labelled
+
+Admitted in v11. The 16-byte header and layout B are unchanged: 56 records on
+6 captures walk exactly (52 layout B + 4 empty tables), with 0 residual bits.
+The layout-B counters hold on all 236 rules: ``rule_id`` is strictly increasing
+in every table, ``priority == rule_id & 0xFF``, the base is 0x200, and
+``prio_bit8`` is never set. ``table_word`` is constant per table (0: 720,
+1: 936, 2: 4032). The timetick advances at 1.1714/ms over 3.3 s, the QTimer
+>> 14 rate named above.
+
+Burst by burst, ``ipa_ipfltr.c:17334`` ``IPA_IPFLTRI_FLTR_TBL_TYPE_DL_IPV4`` +
+``:17440`` ``_DL_IPV6`` (a run of 6 + 6 prints) precede a 0x1855 dump of tables
+{0, 2} x sub {0, 1} by 1.01-1.05 ms. That holds on **9/9** runs, and **9/10**
+dumps follow such a run (4 captures). The miss is a lone dump in
+``03_lte_airplane_cycle`` with no IPA F3 at all within 30 ms. The build's
+``FLTR_TBL_TYPE_UL_IPV4`` / ``FLTR_TBL_TYPE_IPV6`` prints never precede a 0x1855
+dump, so tables 0 and 2 are the **DL** filter tables, which is the same mapping
+as MDM9655 v0x02. Tables 1 (21 / 17 rules: the 192.0.0.0/27, TCP SYN/FIN/RST,
+ICMP-echo and fragment control rules, plus UDP dport 443 with an
+``ihl_meq32 @8`` 0xF0/0xC0 first-byte match, a CANDIDATE QUIC long-header
+classifier) and 3 (empty) appear
+only in the boot / log-mask snapshot, as on the other builds. Table 2 sub 0
+holds a UDP dport 7275 match (IANA ``oma-ulp``, the SUPL port), and table 2 sub 1 (IPv6)
+grows from 4 to 10 rules across a PDP cycle. The IPACM relay counts
+(``IPACM_Wan.cpp`` "Total number of WAN DL filtering rule …") do not equal
+any dumped table, so those count the apps-side tables, not these. The ``0x60``
+data-services events cluster at the bursts (``1682 EVENT_IPV6_SM_EVENT``,
+``2478``, ``1976``) and carry no table field.
+
 ## Corpus (every capture < 50 MB with a sidecar, 464 of 643 — ~55% of indexed records)
 
 Every 0x1855 record walks to exactly ``body_len`` with zero desyncs:
@@ -226,7 +256,7 @@ class Diag0x1855:
         "IPA hardware filter-rule table dump (log-mask-change triggered) — "
         "IPv4/IPv6 packet classifiers, fully walked"
     ),
-    version=10,
+    version=11,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -244,7 +274,9 @@ class Diag0x1855:
         "alignment SDX55<->SDX65, 0 residual bits on 16,894 records; table_id "
         "F3-labelled (FLTR_TBL_TYPE_DL -> table_id 2/0). v0x0f (FX4200 SDX72): "
         "summed rule_count F3-labelled by ipa_log.c num_dl_fltr (1,775/1,789 "
-        "+ 65/101 bursts); prio_bit8 named by position. A declared body_len "
+        "+ 65/101 bursts); prio_bit8 named by position. v0x05 (Orbic R562L5 "
+        "SDX62): layout B, 56/56 exact; FLTR_TBL_TYPE_DL_IPV4/IPV6 runs -> "
+        "table 0+2 dumps 9/9 runs, 9/10 dumps. A declared body_len "
         "that overruns the payload returns None. dump_word / table_word "
         "semantics remain open."
     ),

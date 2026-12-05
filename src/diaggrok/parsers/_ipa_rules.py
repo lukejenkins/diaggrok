@@ -46,7 +46,7 @@ themselves (``header_layout``). With ``u = word4 | word6 << 16``:
   Routing: ``word2`` = ``pipe:5 | 0:1 | hdr_index:9 | hdr_flag:1``,
   ``priority = word4 & 0x3FF``, ``rule_id = word6 & 0x3FF`` (equal to each
   other on every rule), ``w4_bit15``.
-* **layout B** (SDX62/65/72 v0x03/v0x04/v0x06/v0x0f) — filter: ``rt_tbl_idx =
+* **layout B** (SDX62/65/72 v0x03/v0x04/v0x05/v0x06/v0x0f) — filter: ``rt_tbl_idx =
   word2`` (bits 5-15 always 0), ``priority = u & 0xFF``, ``prio_bit8``,
   ``prio_bit9``, ``rule_id = (u >> 10) & 0x3FF`` (base 0x200 or 0x300 by
   build), ``action = (u >> 20) & 3``. ``prio_bit8`` is set only on the FX4200
@@ -379,8 +379,10 @@ def split_rule_headers(rules: list[dict[str, Any]], *, routing: bool,
 # IPA v2 rules; 0x02..0x06 and 0x0f = 16-byte header + IPA v3+ rules. 0x0f is
 # the Inseego FX4200 (SDX72, HLA-2.27.1): layout B, walked exactly on every
 # corpus record (0x1855 7,586 / 0x1856 2,552, 44 captures).
-# 0x05 (Orbic R562L5, 0x1856 only) is not admitted yet.
-SUPPORTED_VERSIONS = (0x01, 0x02, 0x03, 0x04, 0x06, 0x0F)
+# 0x05 is the Orbic R562L5 (SDX62, v1.0.85/v1.0.90_BVZ): 16-byte header and
+# layout B, walked exactly on every corpus record (0x1855 56 / 0x1856 1,358,
+# 12 captures, 0 residual bits).
+SUPPORTED_VERSIONS = (0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0F)
 
 
 def decode_dump(data: bytes, *, v1_len_at: int,

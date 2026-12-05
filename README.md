@@ -85,6 +85,8 @@ cd diaggrok/apps/diagreplay
 python -m diagreplay capture.dlf.zst --code 0x1526 --json
 ```
 
+If diaggrok refuses a record because its wire version is new to it, you can help add that version without sharing your capture. [`apps/diagcensus/`](https://github.com/lukejenkins/diaggrok/tree/main/apps/diagcensus) prints counts only (header-length fit, channel-byte counts, optional QCSuper and tshark cross-checks) with no cell identities, so you can paste its output into an issue. Its README walks through the steps.
+
 ### What's supported
 
 Want to see what's supported, or poke at a parser's metadata (where the decode came from, which payload versions it accepts, how many fields it identifies)?

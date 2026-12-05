@@ -75,7 +75,16 @@ from diaggrok.registry import register
 # ---------------------------------------------------------------------------
 
 # oemdre_measurement_report header (34 fields)
-_OEMDRE_MEAS_HDR_FMT = '<BBBBBHBIIQBBffHIIIBBBHIffffBIIIIIB'
+# gps_time_bias (+40) and gps_clock_time_unc (+44) are float32, like their
+# GLONASS twins (+57 / +61). Read as u32 they were ~1e9 integers. As floats
+# they equal the firmware's own Gps_MeasBlk print on an exact f_count join:
+# ClkBiasMs == gps_time_bias (ms), TMs == gps_clock_time_unc * 1e-6 (the slot
+# carries ns). MDM9607 EG25-G 10/10 GPS + Galileo blocks, SDX55 RM500Q-AE
+# 146/146; the adjacent-epoch control scores 26/145 on bias and 0 on unc.
+# Byte 1 (``reason``) is 0x00 on every 109 B-slot record and 0x01 on every
+# 112 B-slot record in the corpus; the parser still selects the slot layout by
+# record length.
+_OEMDRE_MEAS_HDR_FMT = '<BBBBBHBIIQBBffHIffBBBHIffffBIIIIIB'
 _OEMDRE_MEAS_HDR_SZ = calcsize(_OEMDRE_MEAS_HDR_FMT)
 _OEMDRE_MEAS_HDR_FIELDS = [
     'version', 'reason', 'sv_count', 'seq_num', 'seq_max',
@@ -119,9 +128,12 @@ _OEMDRE_SV_FIELDS = [
 ]
 assert len(_OEMDRE_SV_FIELDS) == 36
 
-# oemdre_measurement_report_sv v2 (38 fields, 112 bytes) — SDX55+
-# Inserted after `direction_valid`: `direction_valid2` (B) + `reserved_v2` (H)
-_OEMDRE_SV_V2_FMT = '<HbIBBBBBHIIHHhfIffffIfffBIBBHfffffQIHB'
+# oemdre_measurement_report_sv v2 (37 fields, 112 bytes) — SDX55+
+# The 3 v2-only bytes sit BEFORE `direction_valid` (+73..+75), which is the
+# byte immediately before azimuth in both layouts (+73 of 109, +76 of 112).
+# They read 00 00 00 on every populated slot seen; F3 names nothing per-SV
+# here, so they are kept raw as `reserved_v2`.
+_OEMDRE_SV_V2_FMT = '<HbIBBBBBHIIHHhfIffffIfffBI3sBfffffQIHB'
 _OEMDRE_SV_V2_SZ = calcsize(_OEMDRE_SV_V2_FMT)
 _OEMDRE_SV_V2_FIELDS = [
     'sv_id', 'glo_frequency_index',
@@ -136,14 +148,13 @@ _OEMDRE_SV_V2_FIELDS = [
     'unfiltered_meas_fraction', 'unfiltered_meas_integral',
     'unfiltered_time_unc', 'unfiltered_speed', 'unfiltered_speed_unc',
     'multipath_estimate_valid', 'multipath_estimate',
-    'direction_valid',
-    'direction_valid2', 'reserved_v2',
+    'reserved_v2', 'direction_valid',
     'azimuth', 'elevation', 'doppler_acceleration',
     'fine_speed', 'fine_speed_unc',
     'carrier_phase',
     'f_count', 'parity_error_count', 'good_parity',
 ]
-assert len(_OEMDRE_SV_V2_FIELDS) == 38
+assert len(_OEMDRE_SV_V2_FIELDS) == 37
 _OEMDRE_V2_FIXED_SZ = 2783  # 95 header + 24 * 112
 _OEMDRE_V2_MAX_SVS = 24
 
@@ -268,8 +279,8 @@ class OemdreSv:
     """Per-SV OEM DRE measurement record (internal helper for 0x14DE).
 
     Holds every field from both v1 (109-byte) and v2 (112-byte) struct layouts.
-    The two v2-only fields (``direction_valid2``, ``reserved_v2``) are
-    ``None`` for v1 records.
+    The v2-only ``reserved_v2`` (3 raw bytes before ``direction_valid``) is
+    ``None`` for 109-byte slots.
 
     ``cno_divisor`` carries the parser's CNR scale (0.01 dB-Hz on all
     validated v2 firmwares; the 0.1 dB-Hz v1 scale from an external
@@ -295,7 +306,7 @@ class OemdreSv:
     measurement_status2: int
     # Signal quality
     carrier_noise: int             # raw uint16 — scale depends on version
-    rf_loss: int                   # signed int16 — RF front-end loss
+    rf_loss: int                   # u16 raw — RF front-end loss (0 on every captured slot)
     latency: int                   # signed int16 — ms latency of measurement
     # Filtered pseudorange + velocity
     filtered_meas_fraction: float  # fractional ms
@@ -326,9 +337,8 @@ class OemdreSv:
     f_count: int                   # u32 — measurement frame count
     parity_error_count: int        # u16 — GROUNDED: 0 at C/No≥30 dB, peaks in 10-25 dB marginal band
     good_parity: int               # u8 boolean — GROUNDED: True mean C/No 24.2 dB vs False 15.7 dB
-    # v2-only extras
-    direction_valid2: Optional[int] = None
-    reserved_v2: Optional[int] = None
+    # v2-only extra: the 3 raw bytes at +73..+75 of the 112-byte slot
+    reserved_v2: Optional[bytes] = None
     # Parser state (not on the wire)
     cno_divisor: float = 0.01      # dB-Hz per raw count
 
@@ -404,9 +414,8 @@ class OemdreSv:
             'parity_error_count': self.parity_error_count,
             'good_parity': bool(self.good_parity),
         }
-        if self.direction_valid2 is not None:
-            d['direction_valid2'] = bool(self.direction_valid2)
-            d['reserved_v2'] = self.reserved_v2
+        if self.reserved_v2 is not None:
+            d['reserved_v2'] = self.reserved_v2.hex()
         return d
 
 
@@ -438,8 +447,8 @@ class Diag0x14DE:
     gps_to_glo_bias_ms_unc: float
     gps_week: int
     gps_milliseconds: int
-    gps_time_bias: int
-    gps_clock_time_unc: int
+    gps_time_bias: float           # ms — receiver clock bias (F3 ClkBiasMs)
+    gps_clock_time_unc: float      # ns — clock time uncertainty (F3 TMs is this * 1e-6 ms)
     gps_clock_source: int
     glo_clock_source: int
     glo_year: int
@@ -556,7 +565,6 @@ def _build_oemdre_sv(d: dict, cno_divisor: float) -> OemdreSv:
         f_count=d['f_count'],
         parity_error_count=d['parity_error_count'],
         good_parity=d['good_parity'],
-        direction_valid2=d.get('direction_valid2'),
         reserved_v2=d.get('reserved_v2'),
         cno_divisor=cno_divisor,
     )
@@ -616,7 +624,7 @@ def _parse_oemdre_sv(sv_fmt, sv_fields, sv_sz, sv_data, sv_count, cno_divisor):
 @register(LOG_GNSS_OEMDRE_MEASUREMENT_REPORT, domain="gnss",
     name="0x14DE",
     description="Multi-constellation raw measurements via OEM DRE; full v2 header + per-SV struct coverage",
-    version=7,
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -624,11 +632,11 @@ def _parse_oemdre_sv(sv_fmt, sv_fields, sv_sz, sv_data, sv_count, cno_divisor):
     issues=(),
     primary_issue=None,
     # Header: 34 fields per _OEMDRE_MEAS_HDR_FIELDS (all unpacked, all exposed).
-    # Per-SV: 37 binary fields (38 v2 fields − reserved_v2 padding); all
+    # Per-SV: 36 named fields (37 v2 fields − the raw reserved_v2 run); all
     # exposed via OemdreSv.to_dict() inside the parent svs list.
-    # 71 = 34 + 37; constellation/band/prn are derived, not counted.
-    fields_identified=71,
-    fields_parsed=71,
+    # 70 = 34 + 36; constellation/band/prn are derived, not counted.
+    fields_identified=70,
+    fields_parsed=70,
     supported_versions=[0x02],
     # v0x01 is not declared. No capture has ever carried it — 450,900
     # records, byte0 = 0x02 on every one — so it cannot be F3-grounded. Its

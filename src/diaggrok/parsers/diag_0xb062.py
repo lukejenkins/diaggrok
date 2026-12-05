@@ -14,7 +14,9 @@ observed record):
 
     [0]    u8   version          (== 0x01; outer DIAG log version, L1-gated)
     [1]    u8   num_subpackets    (== 0x01 on every observed record)
-    [2:4]  u16  hdr_counter       (per-capture config/instance marker; NOT an SFN)
+    [2:4]  u16  counter           (config/instance marker, NOT an SFN; live,
+                                    exposed raw since v6 under the name the
+                                    0xB192 / 0xB195 siblings use)
     [4]    u8   subpacket_id      (== 0x06)
     [5]    u8   subpacket_version (THE structural discriminator — see below)
     [6:8]  u16  subpacket_length  (== len(data) - 4; INCLUSIVE of these 4 header
@@ -231,6 +233,7 @@ class Diag0xB062:
     log_time: int
     version: int
     num_subpackets: int
+    counter: int             # [2:4] u16 envelope marker (raw)
     subpacket_id: int
     subpacket_version: int
     subpacket_length: int
@@ -259,6 +262,7 @@ class Diag0xB062:
             "log_time": self.log_time,
             "version": self.version,
             "num_subpackets": self.num_subpackets,
+            "counter": self.counter,
             "subpacket_id": self.subpacket_id,
             "subpacket_version": self.subpacket_version,
             "subpacket_length": self.subpacket_length,
@@ -411,13 +415,13 @@ def _parse_msg3_mac_pdu(pdu: bytes) -> list[tuple[int, bytes]] | None:
     0xB062,
     name="0xB062",
     description="0xB062 — LTE MAC RACH Attempt: subpacket container + RACH preamble/power, RAR TA/TC-RNTI, Msg3 MAC PDU",
-    version=5,
+    version=6,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
         "Reverse-engineered from DLF/HDLC captures. Container envelope "
-        "(version/num_subpackets/hdr_counter + subpacket id=0x06/version/length) "
+        "(version/num_subpackets/counter + subpacket id=0x06/version/length) "
         "is byte-identical to the 0xB192 subpacket family. All four subpacket "
         "versions now decode attempt_result + the 11-bit RAR timing advance: "
         "ver-0x02 (40 B, MDM9x07/9x30), ver-0x03 (44 B, MDM9x50), ver-0x31 (56 B, "
@@ -432,13 +436,15 @@ def _parse_msg3_mac_pdu(pdu: bytes) -> list[tuple[int, bytes]] | None:
         "msg3_grant_bytes and the Msg3 UL-SCH MAC PDU (CCCH SDU decoded as "
         "UL-CCCH per TS 36.331; C-RNTI MAC CE) on all four layouts, F3-named by "
         "lte_mac_rach.c rach_send_preamble / rach_preamble_resp / trblk_size and "
-        "the CCCH SDU byte-matched to co-captured 0xB0C0 UL-CCCH PDUs."
+        "the CCCH SDU byte-matched to co-captured 0xB0C0 UL-CCCH PDUs. "
+        "v6 exposes the envelope's [2:4] u16 as counter (raw; live on 5 of "
+        "6 fixtures), which earlier versions dropped."
     ),
     source_url="",
     issues=(),
     primary_issue=None,
-    fields_identified=16,
-    fields_parsed=16,
+    fields_identified=17,
+    fields_parsed=17,
     field_invariants={
         "version": {"enum": [_B062_VERSION_OBSERVED]},
         "subpacket_id": {"enum": [_B062_SUBPKT_ID]},
@@ -459,6 +465,7 @@ def parse_0xb062(log_time: int, data: bytes) -> Diag0xB062 | None:
     if version != _B062_VERSION_OBSERVED:
         return None
     num_subpackets = data[1]
+    counter = unpack_from("<H", data, 2)[0]
     subpacket_id = data[4]
     subpacket_version = data[5]
     subpacket_length = unpack_from("<H", data, 6)[0]
@@ -505,6 +512,7 @@ def parse_0xb062(log_time: int, data: bytes) -> Diag0xB062 | None:
         log_time=log_time,
         version=version,
         num_subpackets=num_subpackets,
+        counter=counter,
         subpacket_id=subpacket_id,
         subpacket_version=subpacket_version,
         subpacket_length=subpacket_length,

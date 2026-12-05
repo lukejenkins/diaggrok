@@ -26,6 +26,25 @@ matched; fixtures carry synthetic altitudes by convention.
 """
 import re
 
+#: The synthetic IMEIs fixtures standardise on. ``123456789012345`` is
+#: not Luhn-valid so it would pass the checksum anyway; ``000000000000000`` IS
+#: Luhn-valid, so for that one this allowlist is genuinely load-bearing.
+#:
+#: ``123456789012347`` is the first one's **Luhn-valid twin** (same 14 digits,
+#: correct check digit) — what a fixture reaches for when the code under test
+#: validates the IMEI, so the canonical placeholder cannot be used.
+IMEI_PLACEHOLDERS = frozenset({"123456789012345", "123456789012347",
+                               "000000000000000"})
+
+# A placeholder is synthetic by definition, so the LABELED rule must skip it
+# too: ``LEAK_RES`` is the redacting set, and before this the carve
+# rewrote ``imei 123456789012345`` in a fixture to ``<redacted-pii>``,
+# changing the value the test expected. ``(?!\d)`` keeps a longer run that
+# merely starts with a placeholder's digits in scope.
+_IMEI_PLACEHOLDER_LOOKAHEAD = (
+    "(?!(?:" + "|".join(sorted(IMEI_PLACEHOLDERS)) + r")(?!\d))")
+
+
 LEAK_RES: list[re.Pattern] = [
     # capture / dump / home filesystem paths
     re.compile(r"~?/?(?:Users/[\w.-]+/)?cell-captures/[\w./-]+"),
@@ -76,7 +95,8 @@ LEAK_RES: list[re.Pattern] = [
     # ``_unlabeled_imeis`` — because a bare digit run is also a legal integer
     # literal and MUST NOT be rewritten by the carve redactor.)
     re.compile(r"\b\d{8}T\d{6}Z-[\w.-]+"),
-    re.compile(r"\bIMEI(?:SV)?\b[:\s=-]*\d{14,16}", re.I),
+    re.compile(r"\bIMEI(?:SV)?\b[:\s=-]*" + _IMEI_PLACEHOLDER_LOOKAHEAD
+               + r"\d{14,16}", re.I),
     # capture-artifact PATH FRAGMENTS. The rules above anchor on *absolute*
     # roots (``/root``/``cell-captures``/…); a bare RELATIVE capture path, e.g.
     # ``wardriving/<date>_<modem>_<carrier>/capture.dlf.zst``, needs its own
@@ -160,15 +180,6 @@ def _luhn_ok(digits: str) -> bool:
 # Exactly-15-digit runs (canonical IMEI length), not part of a longer number.
 _IMEI15_RE = re.compile(r"(?<!\d)\d{15}(?!\d)")
 
-#: The synthetic IMEIs fixtures standardise on. ``123456789012345`` is
-#: not Luhn-valid so it would pass the checksum anyway; ``000000000000000`` IS
-#: Luhn-valid, so for that one this allowlist is genuinely load-bearing.
-#:
-#: ``123456789012347`` is the first one's **Luhn-valid twin** (same 14 digits,
-#: correct check digit) — what a fixture reaches for when the code under test
-#: validates the IMEI, so the canonical placeholder cannot be used.
-IMEI_PLACEHOLDERS = frozenset({"123456789012345", "123456789012347",
-                               "000000000000000"})
 
 
 def _embedded_in_hex_run(text: str, start: int, end: int) -> bool:
