@@ -15,11 +15,11 @@ record, MDM9200 and MDM9207 alike) is the only format guard.
 
 ### Grounding
 
-* **Black-box oracle (SCAT 2.0.0, output only).** SCAT prints ``GSM FCCH
+* **Black-box oracle (output only).** An independent decoder prints ``GSM FCCH
   acquistion: ARFCN: <n>/Band: <b>`` for this code. On the four captures
   that carry it (two EG25-G F3 captures, an EG25-G survey, an EC25 drive)
   every printed pair equals ``arfcn``/``band`` decoded
-  here: 685/10, 683/10, 637/10, 639/10, 223/11, **983/8**. SCAT drops some
+  here: 685/10, 683/10, 637/10, 639/10, 223/11, **983/8**. The oracle drops some
   records to a framer gap, so the join is by value, not by count.
 * **Band enum: band-legal on 88/88 records.** 8 holds ARFCNs 27 and 983
   (E-GSM 900: 0–124, 975–1023), 9 holds 537 (DCS 1800), 10 holds 512–809
@@ -40,7 +40,7 @@ record, MDM9200 and MDM9207 alike) is the only format guard.
 offset  type   field              ground
 ======  =====  =================  ==============================================
 +0      u16    arfcn_raw          bits 0–11 ``arfcn``, bits 12–15 ``band``
-                                  (SCAT A/B, band-legal 88/88)
+                                  (black-box A/B, band-legal 88/88)
 +2      u16    attempt            1-based search attempt on this ARFCN: runs
                                   1, 2, 3, … across retries (16 retries on an
                                   unlockable 223); copied into the 0x5066 that
@@ -137,7 +137,7 @@ class Diag0x5065:
     name="0x5065",
     description=(
         "0x5065 — LOG_GSM_L1_FCCH_ACQUISITION: one FCCH search attempt — packed "
-        "ARFCN+band (SCAT A/B), attempt counter, burst position (QS), frequency-"
+        "ARFCN+band (black-box A/B), attempt counter, burst position (QS), frequency-"
         "offset pair and detection metric; no version byte"
     ),
     version=3,
@@ -146,7 +146,7 @@ class Diag0x5065:
     source_type="re",
     source_detail=(
         "Full 16-byte layout. ARFCN/band match "
-        "SCAT's 'GSM FCCH acquistion: ARFCN/Band' on every printed line "
+        "the black-box oracle's 'GSM FCCH acquistion: ARFCN/Band' on every printed line "
         "(685/683/637/639 band 10, 223 band 11, 983 band 8) and are band-legal on "
         "88/88; attempt is copied into the following 0x5066 (55/55); FCCH->SCH "
         "pairs are joined to F3 MPH_FCCH_SCH_DECODE_IND / SC init Fn via 0x5066. "

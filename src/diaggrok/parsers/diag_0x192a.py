@@ -84,8 +84,7 @@ F3 (in-capture oracle): the only RX-AGC F3 sites co-emitted with v0x02 are
 notch/spur-frequency prints: ``freq_khz``, ``spur_freq_khz``) and
 ``rflm_cmn_rxagc*.c`` on LM960 (task-skip / API-fail prints). Both confirm the
 SUBSYSTEM and are SILENT on the chain values, so the dB semantics stay
-CANDIDATE and the raw int32 ships alongside. QCSuper and SCAT do not decode
-0x192A.
+CANDIDATE and the raw int32 ships alongside.
 
 Naming: the fixed 3016/3036 B size and periodic cadence rule out a
 variable-length RRC OTA container (the legacy ``LteRrcReconfig192A`` name);

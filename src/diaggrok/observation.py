@@ -211,7 +211,7 @@ def result_to_observations(log_type, result, imei, sib1_map, captured_at,
         # rsrp/rsrq/rssi in the same record, for serving AND neighbour cells.
         # This is the DIAG path's NEIGHBOUR-cell `rssi` source -- 0xB193
         # forwards rssi only on single-cell records (its serving cell). rssi is
-        # SCAT-oracle grounded (MAE 0.46 dB) and AT+QENG-cross-checked across
+        # black-box-oracle grounded (MAE 0.46 dB) and AT+QENG-cross-checked across
         # three chipset generations (EG25-G / CFW-3212 / MC7411), so it is
         # forwarded as decoded -- no cross-mapping. Same-record emit: never a
         # cross-record join.
@@ -321,7 +321,7 @@ def result_to_observations(log_type, result, imei, sib1_map, captured_at,
                 # cell-configuration constant, so it rides on the serving
                 # observation -- but INDEPENDENTLY of serving_ssb_index (a record
                 # can carry a valid period while the SSB index is the 0xF NA
-                # sentinel). SCAT-grounded 801/801 records over v0x07/v0x09
+                # sentinel). Oracle-grounded 801/801 records over v0x07/v0x09
                 # (0x1402 -> 20 ms). 0 means the field was not set in this record's
                 # config word -> omit rather than emit a spurious 0 ms period.
                 if cell.is_serving and result.ssb_periodicity_ms:
@@ -631,7 +631,7 @@ def add_lte_cell_config(obs, sib1_map):
     """Attach the 0xB197 serving-cell config to an LTE observation.
 
     0xB197 (LTE ML1 Serving Cell Information) decodes the cell's DL bandwidth
-    (RB count, SCAT-grounded) and Tx antenna port count (SCAT 237/237).
+    (RB count, oracle-grounded) and Tx antenna port count (oracle 237/237).
     Both are per-cell CONFIGURATION constants, not measurements, so a cached
     value attached to a later observation of the SAME cell is grounded -- the
     NR ``scs`` footing (:func:`add_nr_scs`), not the stale-measurement join the
@@ -743,7 +743,7 @@ def add_nr_cell_config(obs, sib1_map):
 
 # Contract-relevant per-beam keys: the SSB index and the RSRP/RSRQ a/b
 # pairs. beam_id_a/b, filtered_* and word*_raw are grounded-NAME but
-# no-grounded-SEMANTIC -- their names come from SCAT output but no observed
+# no-grounded-SEMANTIC -- their names come from black-box oracle output but no observed
 # capture exercises them -- so they are deliberately kept
 # OUT of the observation contract, not forwarded as plausible-but-meaningless.
 def _beam_contract(beam):

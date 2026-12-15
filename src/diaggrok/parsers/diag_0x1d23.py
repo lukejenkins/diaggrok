@@ -62,9 +62,6 @@ median 273 units against 283 ms of DIAG time, which is not a plain 32 kHz
 SCLK. On non-DPO chipsets the tail holds unrelated magnitudes (and is all
 zero on T99W640), so it is CANDIDATE only.
 
-Neither QCSuper nor SCAT decodes 0x1D23 (silent on the
-M3100 captures).
-
 Invariants: ``version`` (byte 0) and ``payload_size`` are pinned. The
 body is **not** pinned — size invariance ≠ format invariance; ``reserved_1``
 and ``pwrprf_u32_27`` are 0 on every record today but a populated capture

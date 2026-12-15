@@ -121,7 +121,7 @@ empty entries::
 * ``ssb_arfcn``: the target's equals the following 0xB9BE's ``nr_arfcn`` (which
   is grounded against the RRC reconfiguration) on 101/101 records.
 * ``ul_centre_arfcn``: equals ``frequencyInfoUL.absoluteFrequencyPointA +
-  carrierBandwidth * 12 * SCS / 2`` in raster units, per QCSuper's decode of
+  carrierBandwidth * 12 * SCS / 2`` in raster units, per the black-box oracle's decode of
   the co-timed RRC reconfiguration. This holds on FX2000 n41 (521310 -> 528186,
   501390 -> 509250), M2000 n41 (-> 528144 / 509202, following M2000's different
   pointA), R500L5 n77 (653952 -> 655320) and M2000 n71 (125530 -> 135600 =
@@ -353,7 +353,7 @@ class Diag0xB9A6:
         "'NRFW Tune: config id'), 7 stage slots of frame-time + 19.2 MHz USTMR "
         "stamps (total ends 0.5 ms before the record; end sfn = NRFW sysframe), "
         "and a cell list whose last entry is the target: SSB NR-ARFCN (= 0xB9BE, "
-        "0x60 NR5G RRC HO events) + UL carrier-centre NR-ARFCN (QCSuper RRC + F3)"
+        "0x60 NR5G RRC HO events) + UL carrier-centre NR-ARFCN (black-box oracle RRC + F3)"
     ),
     version=1,
     author="Luke Jenkins",
@@ -369,7 +369,7 @@ class Diag0xB9A6:
         "v0x02 header time word 44/44. Slot arithmetic: ticks = u32(end-start), "
         "duration = i16 frame delta. Target ssb_arfcn = 0xB9BE nr_arfcn 101/101 "
         "and the 0x60 EVENT_NR5G_RRC_HO_STARTED_V2 / NEW_CELL_IND_V2 payload "
-        "10/10; ul_centre_arfcn = UL pointA + BW/2 per QCSuper RRC on n41 / "
+        "10/10; ul_centre_arfcn = UL pointA + BW/2 per black-box oracle RRC on n41 / "
         "n77 / n71 (FDD), and F3 mc_msgr.c:3301."
     ),
     source_url="",

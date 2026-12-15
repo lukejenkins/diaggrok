@@ -30,7 +30,6 @@ which fire next to none of the 44 flag-0 records. So the flag tracks an
 RR reselection-evaluation path. CANDIDATE only: those sites have no
 format string, so the field keeps a neutral name.
 
-QCSuper and SCAT do not decode this code.
 ``0x60`` events: none in any capture that carries this code.
 
 Log name: LOG_GSM_L1_SERVING_AUXILIARY_MEASURMENTS

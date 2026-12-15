@@ -64,7 +64,7 @@ Grounding (three chipsets, two PLMNs):
     3 NO_CELL_AVAILABLE. The check took the last DEREGISTERED record, not
     the immediately preceding one, so a direct NO_CELL → REG_INIT hop would
     land there; this is not verified.
-  * Black-box A/B: qcsuper + tshark on an EM7511 (MDM9x50) capture decode
+  * Black-box A/B: an oracle pcap + tshark on an EM7511 (MDM9x50) capture decode
     the Detach Request from RRC ULInformationTransfer (an independent path,
     not this code). Its GUTI IE and the RRCConnectionRequest s-TMSI
     (MMEC + M-TMSI) equal the GUTI of all 3 0xB0EE records in that capture,
@@ -211,7 +211,7 @@ class Diag0xB0EE:
         "0xB0EC Attach Accept / 0xB0ED TAU + Detach Request EPS mobile "
         "identity, 4/4 on RM500Q-AE (SDX55, 310-260) and LV55 (SDX55, "
         "311-480), with MMEGI/M-TMSI stored little-endian; black-box A/B "
-        "3/3 on EM7511 (MDM9x50): qcsuper's RRC-carried Detach Request GUTI "
+        "3/3 on EM7511 (MDM9x50): the black-box oracle's RRC-carried Detach Request GUTI "
         "and s-TMSI equal it. plmn == F3 "
         "emm_update_lib.c:1708 Attach Request PLMN octets; emm_state 2 == F3 "
         "emm_esm_handler.c:2434 (2/2) + EVENT_NAS_ATTACH co-emission; states "

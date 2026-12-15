@@ -16,7 +16,8 @@ covering 100% of the observed corpus:
     0x29     608 (fixed)            4,442 ( 2.8%) 40B hdr + 17 × 32B cell-slots
     0x01     168 (fixed)              654 ( 0.4%) 40B hdr + 16 × 8B SSS-peaks
 
-A sixth value, 0x18 (296B, all-zero), is admitted separately (see below).
+A sixth value, 0x18 (296B, all-zero), is admitted separately (see below), and
+a seventh, 0x02 (488B = 40B hdr + 16 × 28B SSS peaks), on the EM7355 / MDM9615.
 
 Chipset coverage: 0x7a/0x79 on SDX62 (em9291) / SDX55 (fn980, em9190) /
 MDM9628 (m2000) / Casa CFW3212; 0x29 on EP06A (MDM9240) + MC7455 (MDM9230); 0x16 on
@@ -150,6 +151,41 @@ candidate/neighbour peaks — the same superset-detector behaviour seen on
 v=0x16/v=0x29 — and are surfaced but not individually oracle-matched. EARFCN
 is not carried on v=0x01, so only `pci` is grounded here.
 
+## v=0x02 — Sierra EM7355 / MDM9615 SSS-peak table (488B fixed, structured)
+
+A fixed 488B buffer = 40B header + 16 × 28B entries, exclusive to the EM7355
+(SWI9X15C_05.05.58.01, MDM9615; 1,148 records / 19 captures, all 488B). The
+stride is measured, not assumed: 488 also factors as 40 + 14 × 32 (the v=0x16
+slot size), but EARFCN values drift through every 32B slot offset, while on a
+28B stride they sit at +6 in every entry (4,466 of 4,475 gaps between EARFCN
+words are 28B). Populated entries form a strict prefix on 1,148/1,148 records,
+and every byte after them is zero. The entry is the v=0x16/0x29 slot's first
+28 bytes; it shares that slot's identity prefix:
+
+    +0  u16  a            (unidentified)
+    +2  u16  pci_raw      pci = pci_raw & 0x1FF; pci_flag = pci_raw >> 9 ({0,2,3})
+    +4  u16  (zero)
+    +6  u16  earfcn       E-UTRA channel of this peak (per entry: 288 records
+                          span more than one EARFCN)
+    +8..+27               raw (in body_raw)
+
+Header bytes [1:40] are not idle-zero (u16@4/@6/@8 carry PCI-shaped values and
+byte 39 is a multiple of 8), but no reading of them is grounded; they stay in
+body_raw. Top-level `earfcn` (u32@4) is NOT the channel on v=0x02.
+
+### F3 verdict v0x02: grounded — F3 ML1 cell-DB co-emission + cross-log RRC
+
+On the EM7355 09_pdp_cycle capture, the plaintext F3 site lte_ml1_cdb.c:1766
+"CDB get status [ LTE: pci %d fcn %d ]" names 5 (pci, earfcn) pairs; when a
+v=0x02 record lies within 1 s of the print, it holds that exact pair among its
+entries on 318/386. 171/372 entries of that capture are cell-DB pairs (a
+random-pci null is ~1%). Two of the matched pcis are > 255, so the 9-bit mask is
+F3-confirmed on this silicon. Across all 22 EM7355 captures, the cell each 0xB0C0
+RRC OTA message names (pci, earfcn) is among the entries of the nearest same-EARFCN
+record within 2 s on 492/553 (entry 0 on 374). Extra entries are SSS-detected
+peaks the RRC never names (the v=0x16/0x29 superset behaviour). The entry
+EARFCNs take exactly the four channels 0xB0C0 reports in these captures.
+
 ## v=0x18 — Quectel SC200E (QCM2290) empty SSS buffer (296B)
 
 Every observed record is 0x18 + 295 zero bytes, co-temporal with the F3
@@ -218,8 +254,16 @@ _V01_ENTRY = 8
 _V18_FORMAT = 0x18
 _V18_LEN = 296
 
-# All six format-discriminator bytes observed across the corpus.
-_KNOWN_FORMATS = (0x01, 0x16, 0x18, 0x29, 0x79, 0x7A)
+# v=0x02 — Sierra EM7355 (SWI9X15C / MDM9615), 488B fixed = 40B header +
+# 16 x 28B SSS-peak entries {a u16@+0, pci=(u16@+2)&0x1FF, 0 u16@+4, earfcn u16@+6}
+#. See the v=0x02 section of the module docstring.
+_V02_FORMAT = 0x02
+_V02_LEN = 488
+_V02_HEADER = 40
+_V02_ENTRY = 28
+
+# All seven format-discriminator bytes observed across the corpus.
+_KNOWN_FORMATS = (0x01, 0x02, 0x16, 0x18, 0x29, 0x79, 0x7A)
 
 
 @dataclass
@@ -371,6 +415,29 @@ def _decode_v01_entries(data: bytes) -> list[dict[str, int]]:
             "b": b,
             "pci": pci_raw & _PCI_MASK,
             "pci_flag": pci_raw >> 9,
+        })
+    return entries
+
+
+def _decode_v02_entries(data: bytes) -> list[dict[str, int]]:
+    """SSS-peak decode for v=0x02 (Sierra EM7355 / MDM9615, 488B fixed buffer).
+
+    40B header + 16 x 28B entries; an entry is populated iff its first 8 bytes
+    are non-zero (populated entries are a strict prefix on every corpus record).
+    Per entry: a = u16@+0, pci = (u16@+2) & 0x1FF, pci_flag = u16@+2 >> 9,
+    earfcn = u16@+6. Bytes +8..+27 are unidentified and stay in body_raw.
+    """
+    entries: list[dict[str, int]] = []
+    for s in range((len(data) - _V02_HEADER) // _V02_ENTRY):
+        off = _V02_HEADER + s * _V02_ENTRY
+        if not any(data[off:off + 8]):
+            continue
+        a, pci_raw, _zero, earfcn = unpack_from('<HHHH', data, off)
+        entries.append({
+            "earfcn": earfcn,
+            "pci": pci_raw & _PCI_MASK,
+            "pci_flag": pci_raw >> 9,
+            "a": a,
         })
     return entries
 
@@ -617,9 +684,10 @@ _VERSIONS_B115_4918: tuple[int, ...] = _KNOWN_FORMATS
         "0xB115 -- LTE LL1 SSS detection results (LOG_LTE_LL1_SSS_RESULTS); v0x7a/0x79 = "
         "8B header (N = u16@1 >> 5, low 5 bits = header_low5) + N x 16B SSS-peak entries; v0x16 = 40B header + 8 x 32B "
         "cell-slots (earfcn@+6, pci=(u16@+2)&0x1FF); v0x29 = 40B header + 17 x 32B cell-slots (same layout); "
-        "v0x18 = 296B empty SSS buffer only (SC200E/QCM2290, F3 '0 cells found')"
+        "v0x18 = 296B empty SSS buffer only (SC200E/QCM2290, F3 '0 cells found'); "
+        "v0x02 = 40B header + 16 x 28B SSS-peak entries (EM7355/MDM9615; pci=(u16@+2)&0x1FF, earfcn@+6)"
     ),
-    version=21,
+    version=22,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -648,6 +716,13 @@ _VERSIONS_B115_4918: tuple[int, ...] = _KNOWN_FORMATS
         "serving PCI that 0xB0C0 and 0xB196 report; pci corpus max is exactly 503 "
         "and the high bits are 0 on all 1924 populated slots. v=0x01 carries no "
         "EARFCN. "
+        "v=0x02 (488B, Sierra EM7355 / MDM9615): 40B header + 16 x 28B SSS-peak "
+        "entries {a u16@+0, pci=(u16@+2)&0x1FF, zero u16@+4, earfcn u16@+6}; the 28B "
+        "stride is measured (EARFCN words 28B apart, 4,466/4,475), the 14 x 32B "
+        "reading is refuted. Entry (pci, earfcn) == the F3 lte_ml1_cdb.c:1766 ML1 "
+        "cell-DB pair within 1 s on 318/386 prints (two pcis > 255, so the 9-bit "
+        "mask holds); the cell each 0xB0C0 RRC OTA names is among the entries "
+        "492/553. Header bytes [1:40] stay raw. "
         "v=0x18 (296B, Quectel SC200E / QCM2290): only the all-zero empty SSS "
         "buffer is admitted (decoded as num_entries=0), co-temporal (287/288, "
         "time-shifted controls 0/288) with F3 'Acq search results for bin 0: 0 "
@@ -688,6 +763,11 @@ def parse_0xb115(log_time: int, data: bytes) -> Diag0xB115 | None:
             return None
         # Sierra MC7700 / MDM9200 SSS-peak buffer (40B header + 16 × 8B slots).
         entries = _decode_v01_entries(data)
+    elif version == _V02_FORMAT:
+        if len(data) != _V02_LEN:
+            return None
+        # Sierra EM7355 / MDM9615 SSS-peak buffer (40B header + 16 x 28B entries).
+        entries = _decode_v02_entries(data)
     elif version in _SLOT_FORMATS:
         if len(data) != _SLOT_FORMATS[version]:
             return None

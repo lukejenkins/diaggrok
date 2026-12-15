@@ -59,20 +59,20 @@ small-integer enum from the legacy byte[2]-era _CHANNEL_NAMES (see
 _V20_CHANNEL_NAMES below).
 
 v20 channel_type enum at byte[12]. The observed enum {2,5,6,7,8,9} is both
-content-verified across the capture corpus and confirmed by a QCSuper
+content-verified across the capture corpus and confirmed by a black-box oracle
 byte-join; only the never-observed values 1/3/4 (incl. BCCH-BCH) are unmapped.
 The byte-join (an EG25-G connected-mode capture) matched 56/56 v20 PDUs to
-QCSuper's GSMTAP frames by raw RRC-PDU bytes, with 0 disagreements; the enum
+the black-box oracle's GSMTAP frames by raw RRC-PDU bytes, with 0 disagreements; the enum
 mapping is cross-checked against tshark's independent GSMTAP dissection:
     2  BCCH-DL-SCH  - System Information / SIB1 (content-verified: only ch==2
                       records decode as SIB1 cell-access info; byte-join 18/18)
-    5  PCCH         - Paging (QCSuper byte-join 19/19 + idle-camp frequency)
+    5  PCCH         - Paging (oracle byte-join 19/19 + idle-camp frequency)
     6  DL-CCCH      - RRCConnectionSetup (content-verified: 30/30 ch==6 PDUs
                       decode as rrcConnectionSetup, a DL-CCCH-exclusive message;
-                      QCSuper byte-join 2/2)
+                      oracle byte-join 2/2)
     7  DL-DCCH      - Reconfig/Release/SMC/dlInfoXfer (content-verified: all 68
                       ch==7 PDUs decode as DL-DCCH-exclusive messages; byte-join 6/6)
-    8  UL-CCCH      - RRC Connection Request (QCSuper byte-join 2/2)
+    8  UL-CCCH      - RRC Connection Request (oracle byte-join 2/2)
     9  UL-DCCH      - SetupComplete/measReport/ulInfoXfer (content-verified: all
                       54 ch==9 PDUs decode as UL-DCCH-exclusive messages; byte-join 9/9)
 
@@ -80,8 +80,10 @@ Legacy byte[2]-era channel constants (LTE_RRC_CHANNEL_*) are retained. The
 non-v20 multi-version path reads its channel from byte[12]/[14] and names it
 through the per-version _NONV20_CHANNEL_NAMES_BY_VERSION table.
 
-Layout derived from SDX20 (LM960) and MDM9607 (EG25-G) captures and
-cross-referenced with the QCSuper and SCAT open-source DIAG parsers.
+Layout derived from SDX20 (LM960) and MDM9607 (EG25-G) captures; every
+version's header was re-derived from record bytes in a clean room:
+header_len + msg_length == record_len on
+all 14 wire versions.
 
 Field names follow the public Techplayon log-packet field reference:
     0xB0C0 - LTE RRC OTA Packet
@@ -129,7 +131,7 @@ _CHANNEL_NAMES = {
 # guessed name.
 #
 # The observed enum {2,5,6,7,8,9} is content-verified across 5.4K v20 records
-# from 720 captures. 2/5/8 are also pinned by SIB1 content and QCSuper output;
+# from 720 captures. 2/5/8 are also pinned by SIB1 content and oracle output;
 # 6/7/9 come from 152 dedicated-channel records in connected-mode captures (LTE
 # attach, per-channel sweeps, SIM power-cycle/reboot). Every record's RRC PDU
 # decodes (UperReader, TS 36.331 Rel-8 c1 CHOICE order) as a message exclusive
@@ -145,12 +147,12 @@ _CHANNEL_NAMES = {
 # v15 byte[12] enum below, so v20 and v15 share the contiguous enum. Values 1/3/4
 # (incl. BCCH-BCH) remain unobserved and fall back to hex.
 #
-# QCSuper cross-check: a byte-join on an EG25-G connected-mode capture matched
-# 56/56 v20 PDUs to QCSuper's GSMTAP frames by raw RRC-PDU bytes, with 0
+# Oracle cross-check: a byte-join on an EG25-G connected-mode capture matched
+# 56/56 v20 PDUs to the black-box oracle's GSMTAP frames by raw RRC-PDU bytes, with 0
 # disagreements and full enum coverage, including 6->DL-CCCH (2/2), 7->DL-DCCH
 # (6/6), 9->UL-DCCH (9/9) and 8->UL-CCCH (2/2). The GSMTAP sub-type->channel
-# mapping is the osmocom enum, cross-checked against tshark's independent
-# dissection of the same pcap.
+# numbering is the one tshark's GSMTAP dissector names, applied to the
+# same pcap.
 LTE_RRC_V20_CHANNEL_OFFSET = 12
 LTE_RRC_V20_CHANNEL_BCCH_DL_SCH = 2
 LTE_RRC_V20_CHANNEL_PCCH = 5
@@ -169,7 +171,7 @@ _V20_CHANNEL_NAMES = {
 }
 
 # Per-wire-version channel enums for the non-v20 parse path, each pinned by a
-# byte-identical join of the parsed RRC PDUs against QCSuper's GSMTAP output.
+# byte-identical join of the parsed RRC PDUs against the black-box oracle's GSMTAP output.
 # The channel enum is per-version; there is no single non-v20 map:
 #   * v15 (MDM9x50) uses the SAME small-int enum as v20's byte[12] enum.
 #   * v26/v27 (SDX55/SDX62) use a DIFFERENT enum (DL-CCCH..UL-DCCH at 8..11).
@@ -190,8 +192,35 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     # same serving location seen in an EG95-NA v12 capture.
     # PCCH stays ct=4 (unique to the MDM9200-era enum; not the v9/v15 numbering).
     2: {2: "BCCH-DL-SCH", 4: "PCCH"},
+    # Pantech UML290 (MDM9600, L0290VWB522F.242 / L0290VWBB12F.248).
+    # Same narrow layout as v2, but its own enum: the firmware's
+    # canonical RRC channel number (the 0x60 EVENT_LTE_RRC_DL_MSG / UL_MSG
+    # channel byte) plus one. Same-tick event channel == ct - 1 on 138/138
+    # records, 0 contradicted; stock tshark clean and coherent on each cohort
+    # (2 SIB1/SI 60/60, 3 Paging 89/89, 4 RRCConnectionSetup, 5
+    # DLInformationTransfer / RRCConnectionRelease, 6 the 6-byte
+    # RRCConnectionRequest, 7 SetupComplete + Attach request), order
+    # 6 -> 4 -> 7 -> 5 -> 5, radio_bearer_id 1 only on 5 / 7. the oracle matches
+    # the PDU bytes 151/154 but names ct 3..7 with v2's table (3 = MCCH ...),
+    # one off: do not take channel names from it for v1.
+    1: {2: "BCCH-DL-SCH", 3: "PCCH", 4: "DL-CCCH", 5: "DL-DCCH",
+        6: "UL-CCCH", 7: "UL-DCCH"},
+    # Sierra EM7305 / EM7355 (MDM9x15, SWI9X15C). Layout narrow_rb
+    # (len - 17 == u16@15): EM7305 reporter census 504/504 and our EM7355
+    # capture 410/410; 13 B narrow 0 on both. The enum is v7's. 2/4 were first
+    # pinned by the reporter census (oracle 4/4 + 500/500). All six from our
+    # EM7355, SIM attached, three forced re-attaches, 410 records:
+    # oracle GSMTAP join 410/410, 0 unmatched, and four agreeing
+    # tests: stock tshark clean and coherent per channel (2 SIB1/SI 67/67,
+    # 4 Paging 160/160, 5 RRCConnectionSetup 12/12, 6 SecurityModeCommand/
+    # Reconfiguration/DLInformationTransfer 66/68, 7 RRCConnectionRequest
+    # 12/12, 8 SetupComplete/SecurityModeComplete/ReconfigurationComplete
+    # 91/91); every 7 PDU is 6 bytes; 7 -> 5 -> 8 on 12/12; radio_bearer_id
+    # 0 on 2/4/5/7 and 1/2 on 6/8.
+    6: {2: "BCCH-DL-SCH", 4: "PCCH", 5: "DL-CCCH", 6: "DL-DCCH",
+        7: "UL-CCCH", 8: "UL-DCCH"},
     # MDM9230 / MDM9x35 (EM7455, MC7455, AC791L). The v7 enum shifted by +7
-    #: 9/11 by QCSuper byte-join; 12-15 pinned from the corpus by four
+    #: 9/11 by oracle byte-join; 12-15 pinned from the corpus by four
     # agreeing tests: stock tshark lte-rrc decodes each cohort clean as that
     # channel with coherent content (12 RRCConnectionSetup 11/11, 13
     # Release/DLInformationTransfer/Reconfiguration 28/28, 14
@@ -202,13 +231,17 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     9: {9: "BCCH-DL-SCH", 11: "PCCH", 12: "DL-CCCH", 13: "DL-DCCH",
         14: "UL-CCCH", 15: "UL-DCCH"},
     # Quectel EG95-NA (MDM9207), 490 records / 20 captures. Shares v9's
-    # contiguous small-int enum at byte[12]. A QCSuper byte-join on an EG95-NA
+    # contiguous small-int enum at byte[12]. An oracle byte-join on an EG95-NA
     # idle capture matched 38/38 PDUs by raw RRC bytes: ct=9->BCCH-DL-SCH (17/17,
     # also content-verified: 59 SIB1 + 72 SI decode via UperReader) and
-    # ct=11->PCCH (21/21). Rare byte[12] values 12/13/14/15 (2..4 records each,
-    # never oracle-decoded) stay unmapped and render as hex.
-    12: {9: "BCCH-DL-SCH", 11: "PCCH"},
-    # MDM9x40 (EP06-A, T77W676). The same enum as v7: 4 by QCSuper
+    # ct=11->PCCH (21/21).
+    # Clean-room re-derivation pins the rare byte[12] values 12/13/14/15
+    # by byte-identical oracle joins and unique strict-UPER round trips
+    # (12 rrcConnectionSetup, 14 rrcConnectionRequest, 15 SetupComplete): the
+    # same 9..15 numbering as v9.
+    12: {9: "BCCH-DL-SCH", 11: "PCCH", 12: "DL-CCCH", 13: "DL-DCCH",
+         14: "UL-CCCH", 15: "UL-DCCH"},
+    # MDM9x40 (EP06-A, T77W676). The same enum as v7: 4 by oracle
     # byte-join (65/65); the rest pinned from the corpus by four agreeing tests:
     # stock tshark lte-rrc decodes each cohort clean as that channel with
     # coherent content (2 SIB1 + SystemInformation 300/300, 5
@@ -222,8 +255,8 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     # Foxconn T77W595 (MDM9625, F0.0.0.6.5.VZ.017): v7 (0x07), 93 records / 7
     # captures, all ct=4, idle-camped on two Band-4 cells. The v<8 narrow header
     # (pci u16@4, earfcn u16@6, sfn_subfn@8, ct@10, sib_mask@11, msg_length@15,
-    # PDU@17; len-17 == msg_length 93/93). QCSuper byte-join 93/93 positional, all
-    # GSMTAP sub_type=6 (PCCH); SCAT 92/93 byte-identical; stock tshark 93/93
+    # PDU@17; len-17 == msg_length 93/93). oracle byte-join 93/93 positional, all
+    # GSMTAP sub_type=6 (PCCH); a second oracle 92/93 byte-identical; stock tshark 93/93
     # clean Paging. The firmware's own F3 lte_rrc_osys_asn1util.c "pdu_num = 4,
     # decoded_length = N" fires for every record (pdu_num == ct 93/93), followed
     # by LTE_MAC_RRC_PCCH_DL_DATA_IND 93/93. Only PCCH is observed in the idle
@@ -232,17 +265,19 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     # (QMI UIM power-cycle → RRCConnectionRequest/Setup/SetupComplete+Attach
     # request → auth → SMC → Reconfiguration → Release) completes the enum,
     # 84 records / 2 captures, three oracles agreeing with no contradiction:
-    # qcsuper byte-join 84/84 positional (ct 2/4/5/6/7/8 → GSMTAP sub_type
+    # oracle byte-join 84/84 positional (ct 2/4/5/6/7/8 → GSMTAP sub_type
     # 5/6/0/1/2/3), stock tshark message content per channel, and the firmware's
     # own same-tick 0x60 EVENT_LTE_RRC_DL_MSG/UL_MSG channel byte (ct 2→1 BCCH
     # 12/15 (the rest are same-SI repeats logged without a second event), 4→2
     # PCCH 45/46, 5→3 DL-CCCH 2/2, 6→4 DL-DCCH 11/11, 7→5 UL-CCCH 2/2, 8→6
     # UL-DCCH 8/8). F3 "pdu_num" (downlink decodes only) == ct 44/44 on ct
-    # 2/4/5/6. UL records carry sfn_subfn = 0.
+    # 2/4/5/6. UL records carry sfn_subfn = 0. Confirmed by the clean-room
+    # re-derivation over all 15 v7 captures: length rule 577/577, 2 decodes
+    # 49/49, 5/7 round-trip uniquely 6/6, 6 11/15, 8 12/15; no other id occurs.
     7: {2: "BCCH-DL-SCH", 4: "PCCH", 5: "DL-CCCH", 6: "DL-DCCH",
         7: "UL-CCCH", 8: "UL-DCCH"},
     # MikroTik R11e-LTE-US (MDM9207-class LTE Cat-4): 18 records, all ct=5, from
-    # a single serving-cell capture on one unit. A QCSuper byte-join on that
+    # a single serving-cell capture on one unit. An oracle byte-join on that
     # capture emits 18 GSMTAP LTE-RRC frames, all sub_type=6 (PCCH), each RRC PDU
     # matching msg_data byte-for-byte (18/18 positional), so ct=5 = PCCH. v14
     # puts PCCH at ct=5 (like v15), not ct=4 like v13 (EP06-A): the small-int
@@ -256,9 +291,9 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     15: {2: "BCCH-DL-SCH", 5: "PCCH", 6: "DL-CCCH", 7: "DL-DCCH",
          8: "UL-CCCH", 9: "UL-DCCH"},
     # v24 (0x18, Quectel EM120R-GL / EM160R-GL, SDX24), 189 records / 8
-    # captures. Same enum as v15. A QCSuper byte-join on an EM120R-GL capture
+    # captures. Same enum as v15. An oracle byte-join on an EM120R-GL capture
     # (PLMN scan + attach) matched 118/118 PDUs, each ct to exactly one sub_type;
-    # SCAT agrees on every PDU it emits; stock tshark decodes 189/189 clean.
+    # a second oracle agrees on every PDU it emits; stock tshark decodes 189/189 clean.
     # Independently re-derived from the firmware's own 0x60 EVENT_LTE_RRC_DL_MSG /
     # UL_MSG channel byte (1=BCCH 2=PCCH 3=DL-CCCH 4=DL-DCCH 5=UL-CCCH 6=UL-DCCH),
     # same tick: BCCH 9/9 (msg byte == the SIB tshark decodes), PCCH 68/68, DL-CCCH
@@ -274,7 +309,7 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
          10: "UL-CCCH", 11: "UL-DCCH"},
     # v30 (0x1E, Foxconn T99W640 / SDX72). {3,7} like v26/v27, with the PDU at
     # [24] (24-byte header, see the parse path): stock tshark 34/34 BCCH SIB set
-    # == sib_mask and 689/689 PCCH with their paging records; SCAT 23/23 byte-identical; F3
+    # == sib_mask and 689/689 PCCH with their paging records; a second oracle 23/23 byte-identical; F3
     # lte_rrc_stm.c LTE_MAC_RRC_PCCH_DL_DATA_IND 30/30 on ct=7; 0x60
     # EVENT_LTE_RRC_DL_MSG (ch 1=BCCH with the SIB number / ch 2=PCCH) on
     # ct=3 / ct=7.
@@ -523,6 +558,15 @@ class Diag0xB0C0:
     # must be decoded in place: the container walk has no way to skip an
     # undecoded SIB9 and reach the SIBs after it.
     sib9_hnb: Any | None = None
+    # SIB10 / SIB11: the ETWS primary / secondary notification, decoded since
+    # and surfaced on the record. LteSIB10 / LteSIB11 from
+    # lte_rrc_etws, harvested by the same fused decode_si_sibs walk. Present-only. No corpus cell has broadcast
+    # either (0 of 3,336 F3 scheduling-mask reads), so these are wired for the
+    # first real ETWS capture, and for spotting a fake ETWS broadcast from a
+    # cell-site simulator. One SIB11 is ONE segment of a secondary
+    # notification; reassembly across records is the consumer's job.
+    sib10_etws: Any | None = None
+    sib11_etws: Any | None = None
     # SIB16 auto-decode - populated when a BCCH-DL-SCH record carries a
     # SystemInformation container with SIB16 (UTC/GPS network time). Decoded by
     # lte_rrc_sib_time.decode_si_sib16 in the same fused container walk. Full
@@ -557,7 +601,7 @@ class Diag0xB0C0:
             'pdu_number': self.pdu_number,
             'msg_length': self.msg_length,
             # The raw ASN.1 PER-encoded RRC message - the main content of an RRC
-            # OTA log: downstream ASN.1 decode / pcap export (QCSuper-style)
+            # OTA log: downstream ASN.1 decode / pcap export
             # needs the PDU bytes, not just its length. Hex like dedicated_info_nas.
             'msg_data': self.msg_data.hex() if self.msg_data else '',
         }
@@ -643,6 +687,11 @@ class Diag0xB0C0:
         # SIB9 / SIB16 - present-only, mirroring the SIB2 pattern.
         if self.sib9_hnb is not None:
             d['sib9_hnb'] = self.sib9_hnb.to_dict()
+        # SIB10 / SIB11 ETWS - present-only.
+        if self.sib10_etws is not None:
+            d['sib10_etws'] = self.sib10_etws.to_dict()
+        if self.sib11_etws is not None:
+            d['sib11_etws'] = self.sib11_etws.to_dict()
         if self.sib16_time is not None:
             d['sib16_time'] = self.sib16_time.to_dict()
         # SIB24 NR cell reselection - present-only, mirroring the pattern.
@@ -660,21 +709,21 @@ class Diag0xB0C0:
 # EM120R-GL/EM160R-GL SDX24; 206 records / 10 captures, see the v24 channel
 # map). Any other version returns None so the registry dispatch warning fires
 # instead of a silent record.
-_VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E)
+_VERSIONS_B0C0_4918: tuple[int, ...] = (0x01, 0x02, 0x06, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E)
 
 
 @register(LOG_LTE_RRC_OTA_MSG, domain="rrc",
     name="0xB0C0",
     description="Standard LTE RRC Over-The-Air message with ASN.1 PER-encoded content",
-    version=38,
+    version=43,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Reverse-engineered from captures across twelve wire versions (0x02, 0x07, "
+        "Reverse-engineered from captures across thirteen wire versions (0x02, 0x06, 0x07, "
         "0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E) on MDM9600, MDM9625, "
         "MDM9230, MDM9207, MDM9x40, MDM9x50, MDM9607, SDX20, SDX24, SDX55, SDX62 "
-        "and SDX72 modules, cross-referenced with the QCSuper and SCAT parsers. "
+        "and SDX72 modules; headers re-derived from record bytes in a clean room. "
         "Every header byte is accounted for: version, rrc_release and the "
         "packed LTE RRC version nibbles (rrc_ver_major/minor, byte[2]), "
         "radio_bearer_id (byte[3] below v25, byte[5] from v25; 0=common/SRB0, "
@@ -686,9 +735,9 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F
         "msg_length; v30 (0x1E, T99W640) has a 24-byte header with a 3-byte "
         "zero pad before the PDU (723/723 records). Truncated payloads return "
         "None. The channel_type enum is per wire version and each mapping is "
-        "pinned by a byte-identical join of the RRC PDUs against QCSuper's "
+        "pinned by a byte-identical join of the RRC PDUs against a black-box oracle's "
         "GSMTAP output, cross-checked with stock tshark lte_rrc dissection, "
-        "SCAT, decoded-message content (each channel carries only messages "
+        "a second oracle, decoded-message content (each channel carries only messages "
         "exclusive to it) and, where present, the firmware's 0x60 "
         "EVENT_LTE_RRC_DL_MSG/UL_MSG channel byte and F3 PCCH_DL_DATA_IND "
         "messages. pci and earfcn are verified by identity against serving-cell "
@@ -730,7 +779,7 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F
     # measConfig, MeasurementReport).
     fields_identified=23,
     fields_parsed=23,
-    field_invariants={"version": {"enum": [0x02, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E]}},
+    field_invariants={"version": {"enum": [0x01, 0x02, 0x06, 0x07, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x14, 0x18, 0x1A, 0x1B, 0x1E]}},
 )
 def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
     """Parse 0xB0C0 - LTE RRC OTA Message.
@@ -738,9 +787,8 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
     Version 20 (primary, SDX20/MDM9607/SDX55):
         Fixed 19-byte header with u32 EARFCN at offset 6.
 
-    Other versions (2, 7, 9, 12, 13, 14, 15, 24, 26, 27, 30):
+    Other versions (1, 2, 7, 9, 12, 13, 14, 15, 24, 26, 27, 30):
         Variable header with version-dependent EARFCN width and SIB mask.
-        Based on QCSuper's multi-version approach.
     """
     if not data or data[0] not in _VERSIONS_B0C0_4918:  # unknown version -> None (warned)
         return None
@@ -761,12 +809,12 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
         pci = unpack_from('<H', data, 4)[0]
         # earfcn is a u32 at [6:10], NOT a u16 at [6:8]. A u16 read truncates
         # any EARFCN > 65535 (band-66 66786 decodes as 1250) and misplaces
-        # sfn_subfn. Confirmed on an LM960A18 camped on T-Mobile B66: SCAT's independent 0xB193 ML1 stream
+        # sfn_subfn. Confirmed on an LM960A18 camped on T-Mobile B66: a second oracle's independent 0xB193 ML1 stream
         # reports EARFCN 66786 / PCI <pci> for the same cell, matching u32@[6:10].
         earfcn = unpack_from('<I', data, 6)[0]
         # sfn_subfn is the u16 at [10:12], NOT [8:10]; [8:10] is the earfcn high
         # half. On the same B66 capture every 0xB0C0 v20 SFN computed from
-        # [10:12] (812, 1004, 364, 236, 300) appears in SCAT's independent 0xB193
+        # [10:12] (812, 1004, 364, 236, 300) appears in a second oracle's independent 0xB193
         # ML1 SFN set, and subfn is a constant 9 in both (the paging occasion).
         # For any EARFCN <= 65535, [8:10] is 00 00, so a misaligned read yields
         # sfn=0/subfn=0 rather than an obvious error.
@@ -775,7 +823,7 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
         # 10-bit by definition (TS 36.211: 0..1023), so mask off the top 2 bits.
         # Confirmed on TWO carriers: T-Mobile B66 (top bits 0, sfn 812) AND
         # Verizon B66 (top bits 0b11 - masking maps [10:12]>>4 {3871,3103,...} to
-        # SCAT ML1's {799,31,...}, an exact match on all 8 distinct SFNs). Without
+        # the second oracle's ML1 {799,31,...}, an exact match on all 8 distinct SFNs). Without
         # the mask a Verizon paging SFN decodes as 3871, impossible for a 10-bit field.
         sfn = (sfn_subfn >> 4) & 0x3FF
         subfn = sfn_subfn & 0xF
@@ -804,7 +852,7 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
                              sib_mask=sib_mask,
                              sfn_subfn_raw=sfn_subfn)
 
-    # Other versions: QCSuper-style multi-version parsing.
+    # Other versions: Multi-version parsing.
     # byte[2] is the packed LTE RRC ASN.1 version on every version.
     rrc_ver_major = data[2] >> 4
     rrc_ver_minor = data[2] & 0x0F
@@ -850,6 +898,8 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
     # sib_mask by VERSION since v35: the 4 bytes at len_offset are the u32-LE
     # sib_mask on every non-v20 version but v2, and msg_length follows it. v2
     # (MDM9600 MC7700) has no mask: msg_length sits at len_offset directly.
+    # v1 (Pantech UML290, also MDM9600) is the same: len - 13 == msg_length on
+    # 154/154 records.
     # Measured over every 0xB0C0 record in the corpus (v2: msg_length ==
     # remaining on every record; every other version: the mask on every
     # record). The old length probe (mask iff the u16 here != the remaining
@@ -858,7 +908,7 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
     # 4 + msg_length) it read the mask as the length, and a record truncated
     # right after channel_type + two zero bytes passed it as an empty PDU.
     sib_mask: int | None = None
-    if version != 2:
+    if version not in (1, 2):  # v1 (UML290 MDM9600) is v2's narrow layout
         if len_offset + 4 > len(data):
             return None
         sib_mask = unpack_from('<I', data, len_offset)[0]
@@ -876,7 +926,7 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
     # pad: PCCH then dissects as an empty Paging (689/689 lose their records)
     # and BCCH decodes fail (0/12 SIB1 ECGI). Oracles for [24:]: stock tshark
     # 723/723 clean,
-    # SIB set == sib_mask 34/34; SCAT 23/23 byte-identical; F3
+    # SIB set == sib_mask 34/34; a second oracle 23/23 byte-identical; F3
     # LTE_MAC_RRC_PCCH_DL_DATA_IND 30/30; 0x60 EVENT_LTE_RRC_DL_MSG labels.
     if version == 30:
         header_size += 3
@@ -1044,6 +1094,7 @@ def _build_result(
     sib2_access = sib3_resel = sib4_neighbors = None
     sib5_inter_freq = sib6_neighbors = sib7_neighbors = sib16_time = None
     sib8_cdma_time = sib24_nr_resel = sib9_hnb = None
+    sib10_etws = sib11_etws = None
     if channel_name == "BCCH-DL-SCH" and msg_data:
         from diaggrok.parsers.lte_rrc_sib import decode_sib1_cell_access
         sib1 = decode_sib1_cell_access(msg_data)
@@ -1060,8 +1111,8 @@ def _build_result(
             sib1_plmn_list = [{"mcc": p.mcc, "mnc": p.mnc} for p in sib1.plmn_list]
         else:
             # Not a SIB1 → walk the SystemInformation container ONCE for
-            # SIB2 + SIB3 + SIB4 + SIB5 + SIB6 + SIB7 + SIB8 + SIB9 + SIB16 +
-            # SIB24. decode_si_sibs self-gates
+            # SIB2 + SIB3 + SIB4 + SIB5 + SIB6 + SIB7 + SIB8 + SIB9 + SIB10 +
+            # SIB11 + SIB16 + SIB24. decode_si_sibs self-gates
             # (returns None unless it's an SI message carrying a target SIB),
             # so this never mis-fires on SIB1 / other SIBs.
             from diaggrok.parsers.lte_rrc_sib_time import decode_si_sibs
@@ -1075,6 +1126,8 @@ def _build_result(
                 sib7_neighbors = sibs.sib7
                 sib8_cdma_time = sibs.sib8
                 sib9_hnb = sibs.sib9
+                sib10_etws = sibs.sib10
+                sib11_etws = sibs.sib11
                 sib16_time = sibs.sib16
                 sib24_nr_resel = sibs.sib24
 
@@ -1162,6 +1215,8 @@ def _build_result(
         sib5_inter_freq=sib5_inter_freq,
         sib6_neighbors=sib6_neighbors,
         sib9_hnb=sib9_hnb,
+        sib10_etws=sib10_etws,
+        sib11_etws=sib11_etws,
         sib7_neighbors=sib7_neighbors,
         sib8_cdma_time=sib8_cdma_time,
         sib16_time=sib16_time,

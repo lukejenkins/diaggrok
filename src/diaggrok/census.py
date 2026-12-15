@@ -17,7 +17,7 @@ issue:
    at offsets known to carry no identity (version, RRC release / version,
    radio bearer, channel type);
 4. records per **channel-type byte**, at the offset of the layout that fits;
-5. optional ``--qcsuper-pcap``: join each record's PDU to a QCSuper GSMTAP
+5. optional ``--oracle-pcap``: join each record's PDU to a black-box oracle's GSMTAP
    pcap of the same capture and count ``(channel byte, GSMTAP subtype)``;
 6. optional ``--tshark``: per channel byte, dissect the PDUs as each candidate
    stock ``lte-rrc`` channel and count clean / malformed decodes and message
@@ -32,7 +32,8 @@ line holding any number equal to an identity-field value from the capture.
 Usage (installed with diaggrok as the ``diagcensus`` command)::
 
     diagcensus capture.dlf.zst --code 0xB0C0 [--version 0x06]
-        [--qcsuper-pcap capture.qcsuper.pcap] [--tshark] [--self-check]
+        [--oracle-pcap capture.gsmtap.pcap] [--tshark] [--self-check]
+    diagcensus oracles status | setup [--only NAME ...]
     python -m diaggrok.census ...          # the same, without the entry point
 
     from diaggrok import census
@@ -218,9 +219,9 @@ class Census:
     code: int
     total: int
     versions: dict[int, VersionCensus]
-    qcsuper: dict[int, Counter] | None = None        # version -> (ct, st) -> n
-    qcsuper_unmatched: dict[int, int] | None = None  # version -> records
-    qcsuper_frames: int = 0
+    oracle_join: dict[int, Counter] | None = None        # version -> (ct, st) -> n
+    oracle_unmatched: dict[int, int] | None = None  # version -> records
+    oracle_frames: int = 0
     tshark: dict[int, dict] | None = None            # version -> ct -> chan -> stats
     tshark_error: str | None = None
 
@@ -289,7 +290,7 @@ def _census_version(code: int, version: int, payloads: list[bytes]) -> VersionCe
 
 
 def census(path: str | Path, code: int, versions: Iterable[int] | None = None,
-           qcsuper_pcap: str | Path | None = None,
+           oracle_pcap: str | Path | None = None,
            tshark: bool = False) -> Census:
     """Build a :class:`Census` of every ``code`` record in ``path``."""
     want = set(versions) if versions else None
@@ -302,15 +303,15 @@ def census(path: str | Path, code: int, versions: Iterable[int] | None = None,
 
     c = Census(code, total, {v: _census_version(code, v, ps)
                              for v, ps in sorted(by_ver.items())})
-    if qcsuper_pcap is not None:
-        _join_qcsuper(c, by_ver, qcsuper_pcap)
+    if oracle_pcap is not None:
+        _join_oracle(c, by_ver, oracle_pcap)
     if tshark:
         _tshark_pass(c, by_ver)
     return c
 
 
 # ---------------------------------------------------------------------------
-# QCSuper join (output-only oracle: its GSMTAP pcap, never its code)
+# Oracle pcap join (output-only oracle: its GSMTAP pcap, never its code)
 # ---------------------------------------------------------------------------
 
 
@@ -389,13 +390,13 @@ def read_gsmtap_lte_rrc(pcap: str | Path) -> Iterator[tuple[int, bytes]]:
         yield g[12], g[hlen:]
 
 
-def _join_qcsuper(c: Census, by_ver: dict[int, list[bytes]], pcap) -> None:
+def _join_oracle(c: Census, by_ver: dict[int, list[bytes]], pcap) -> None:
     frames = Counter(read_gsmtap_lte_rrc(pcap))   # (subtype, pdu) -> n
-    c.qcsuper_frames = sum(frames.values())
+    c.oracle_frames = sum(frames.values())
     st_by_pdu: dict[bytes, Counter] = defaultdict(Counter)
     for (st, pdu), k in frames.items():
         st_by_pdu[pdu][st] += k
-    c.qcsuper, c.qcsuper_unmatched = {}, {}
+    c.oracle_join, c.oracle_unmatched = {}, {}
     for v, vc in c.versions.items():
         joined, unmatched = Counter(), 0
         if vc.winner is not None:
@@ -409,8 +410,8 @@ def _join_qcsuper(c: Census, by_ver: dict[int, list[bytes]], pcap) -> None:
                     joined[(p[vc.winner.ct_off], -1)] += 1   # ambiguous
                 else:
                     joined[(p[vc.winner.ct_off], next(iter(sts)))] += 1
-        c.qcsuper[v] = joined
-        c.qcsuper_unmatched[v] = unmatched
+        c.oracle_join[v] = joined
+        c.oracle_unmatched[v] = unmatched
 
 
 # ---------------------------------------------------------------------------
@@ -562,12 +563,12 @@ def render(c: Census) -> list[str]:
         else:
             L.append("channel-type byte: not reported (no layout fits)")
 
-        if c.qcsuper is not None:
-            L.append(f"qcsuper join (GSMTAP LTE RRC frames n={c.qcsuper_frames}):")
-            for (ct, st), k in sorted(c.qcsuper.get(v, Counter()).items()):
+        if c.oracle_join is not None:
+            L.append(f"oracle join (GSMTAP LTE RRC frames n={c.oracle_frames}):")
+            for (ct, st), k in sorted(c.oracle_join.get(v, Counter()).items()):
                 name = GSMTAP_LTE_RRC_SUBTYPES.get(st, "ambiguous" if st == -1 else "other")
                 L.append(f"  ct=0x{ct:02X} st={st if -1 <= st <= 9 else -1} {name} n={k}")
-            L.append(f"  unmatched n={c.qcsuper_unmatched.get(v, 0)}")
+            L.append(f"  unmatched n={c.oracle_unmatched.get(v, 0)}")
 
         if c.tshark is not None and v in c.tshark:
             L.append("tshark (stock lte-rrc, per channel byte x dissector):")
@@ -599,8 +600,19 @@ def gated(lines: Iterable[str], id_values: set[int] | None = None) -> tuple[list
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args[:1] == ["oracles"]:
+        try:
+            from diaggrok import oracles
+        except ImportError:
+            print("diagcensus oracles: not included in this build of diaggrok",
+                  file=sys.stderr)
+            return 2
+        return oracles.main(args[1:])
     ap = argparse.ArgumentParser(
         prog="diagcensus",
+        epilog="diagcensus oracles status|setup: show or set up the "
+               "black-box oracles (see diaggrok.oracles).",
         description="Identity-free counts over one DIAG log code, for pinning "
                     "an unknown wire version without sharing the capture.")
     ap.add_argument("capture", help="flat-DLF / HDLC / QMDL2 capture, optionally .zst/.gz")
@@ -608,15 +620,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="DIAG log code, e.g. 0xB0C0")
     ap.add_argument("--version", action="append", type=lambda s: int(s, 0),
                     help="only this wire version byte (repeatable); default all")
-    ap.add_argument("--qcsuper-pcap", help="QCSuper --pcap-dump output of the same capture")
+    ap.add_argument("--oracle-pcap", help="black-box oracle GSMTAP pcap of the same capture")
     ap.add_argument("--tshark", action="store_true",
                     help="dissect each channel's PDUs with stock tshark lte-rrc")
     ap.add_argument("--self-check", action="store_true",
                     help="also withhold any line holding a number equal to an "
                          "identity-field value in the capture")
-    ns = ap.parse_args(argv)
+    ns = ap.parse_args(args)
 
-    c = census(ns.capture, ns.code, ns.version, ns.qcsuper_pcap, ns.tshark)
+    c = census(ns.capture, ns.code, ns.version, ns.oracle_pcap, ns.tshark)
     ids = None
     if ns.self_check:
         ids = set()

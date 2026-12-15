@@ -68,7 +68,7 @@ plaintext 0x79 F3:
 * **sfn / sfn_tti_start**: the MIB-word sfn is the full 10-bit decode SFN. It
   is 4-aligned + {0,1} (945, 113, 993). u16@12 is that SFN rounded down to the
   40 ms PBCH TTI. It equals 0xB0C1 v0x01 ``sfn`` on 11/11 sibling records, and
-  that is the OTA MIB systemFrameNumber x 4 (SCAT pcap BCCH-BCH, 7/7 joinable).
+  that is the OTA MIB systemFrameNumber x 4 (black-box oracle pcap BCCH-BCH, 7/7 joinable).
   ``sfn_tti_start`` is exposed on v0x01 only: the other layouts' tail was never
   checked for it.
 * **Failed decodes**: the C505's two EARFCN-5780 records carry an all-zero MIB
@@ -130,9 +130,8 @@ in the exact narrow F3 window cannot be a coincidental u32 misalignment (only
 `earfcn`-labelled prints count; bare-number hits such as flags, fractional
 values, address substrings and RTC counters are excluded). The 6 non-swept values
 are all valid LTE EARFCNs on bands the sweep did not enumerate (Band 2:
-800/900/975/1100; Band 14: 5330 — also in SCAT's LTE output for a capture on the
-same firmware; Band 43: the 43690 singleton, n=1). QCSuper also decodes the same
-capture's LTE RRC/NAS.
+800/900/975/1100; Band 14: 5330 — also in an independent decoder's LTE output for a capture on the
+same firmware; Band 43: the 43690 singleton, n=1).
 
 ### EARFCN grounding, v0x18: in-capture labelled 0x99 F3 exact co-emission
 

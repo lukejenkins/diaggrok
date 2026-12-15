@@ -83,8 +83,8 @@ forward by Lat::
 
 In-capture oracle verdicts: F3 labelled (above). ``0x60`` present (345 frames
 on the reboot capture) but silent for this code - only GNSS session/fix-level
-events fire, none carries a per-SV E5a quantity. Black-box (qcsuper/SCAT):
-not applicable - neither tool decodes GNSS measurement reports.
+events fire, none carries a per-SV E5a quantity. Black-box oracle:
+not applicable for GNSS measurement reports.
 
 v0x02: SDX72, Inseego FX4200 ``HLA-2.27.1_App-1.079.6``
 ---------------------------------------------------------------------

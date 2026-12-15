@@ -50,8 +50,8 @@ Further evidence:
   (`secsslalp.c:168 "ALP rcvd alert level %d alert id %d"`,
   `qpdpltls.c "Secssl alert level[%d]"`) never fire — no capture has a
   received alert.
-* **0x60 events: absent** (the capture has no 0x60 frames). **QCSuper / SCAT /
-  rayhunter: silent** (0x10BA is in none of their decode tables).
+* **0x60 events: absent** (the capture has no 0x60 frames). **Black-box
+  oracle: silent** (0x10BA is in none of its decode tables).
 * **Direction = TX.** Each 0x10BA is logged 258–416 ticks after a 0x10AD
   TX-stats record with record_len=64 (10/10; the only 10 len=64 TX records)
   and F3 `dss_write_dsm_chain ret = 69` (5 hdr + 16 IV + 48 = 2-byte alert +

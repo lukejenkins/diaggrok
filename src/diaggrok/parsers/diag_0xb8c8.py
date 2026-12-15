@@ -71,9 +71,6 @@ from diaggrok.registry import register
 #     rfmeas_mdsp.c, lte_LL1_meas_ncell.c) label RF-measurement execution (IRAT
 #     tune-away, script build, RF handles, source/target tech), never the ML1
 #     trigger values this code snapshots. No 1:1 co-emission site.
-#   • QCSuper / SCAT: no decode — this is proprietary NR5G L1, not an RRC/NAS
-#     OTA message (QCSuper emits only GSMTAP RRC/NAS frames; SCAT does not
-#     handle this code).
 #   • 0x60 events: absent in the F3-mask captures; events report state
 #     transitions, not per-slot L1 trigger values — not a source for these fields.
 #   • AT-side (T0→T2 correlation, RM500Q-AE v0x02): trigger_config vs rsrp_prx
@@ -126,7 +123,7 @@ class Diag0xB8C8:
         "record) returns None (registry WARN). Sizes 16B (sentinel) to 68B; "
         "8-byte trigger entries follow the 16B header. Cross-modem fixtures "
         "from RM500Q + RM520N-GL. F3 is present but silent on the trigger "
-        "fields, and QCSuper/SCAT do not decode this code; the "
+        "fields; the "
         "trigger_config↔rsrp_prx correlation is a candidate only, and "
         "num_triggers is size-derived."
     ),

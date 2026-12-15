@@ -617,17 +617,21 @@ _V1_SUBTYPES = (0x01, 0x03)
 _V1_ST1_SOURCES = (0x0a, 0x0b, _V7_ST1_SRC_GNSS_ME)
 
 
-def _parse_fest_window(data: bytes) -> dict[str, Any]:
-    """Decode the v6 / v1 st3 FEST window at @2..@26 (shared layout)."""
-    start_ts, end_ts, est = unpack_from('<QQi', data, 2)
+def _parse_fest_window(data: bytes, base: int = 2) -> dict[str, Any]:
+    """Decode a FEST window: start_ts u64, end_ts u64, est i32, unc f32, cal u8.
+
+    v6 / v1 st3 carry it at base 2 (@2..@26). v8 st2 carries a source byte at
+    @2 and the window at base 3 (@3..@27), the v9 sub=0x03 offsets.
+    """
+    start_ts, end_ts, est = unpack_from('<QQi', data, base)
     return {
         'start_ts': start_ts,
         'end_ts': end_ts,
         'window_ms': (end_ts - start_ts) / 19_200.0,
         'est': est,
         'est_ppm': est / 2**20,
-        'unc': unpack_from('<f', data, 22)[0],
-        'cal': data[26],
+        'unc': unpack_from('<f', data, base + 20)[0],
+        'cal': data[base + 24],
     }
 
 
@@ -640,15 +644,78 @@ def _parse_v1(data: bytes, subtype: int) -> list[dict[str, Any]]:
     return [entry]
 
 
-_OBSERVED_VERSIONS = (0x01, 0x05, 0x06, 0x07, 0x09)
+# ---------------------------------------------------------------------------
+# Version 8 (Quectel BG95-M1 / MDM9205) — GTS FEST records
+# ---------------------------------------------------------------------------
+# v0x08 is a fixed 210 B record (the v9 size). Every record seen (897, two
+# BG95-M1 captures, build BG95M1LAR02A04_01.006.01.006) has subtype byte 1 =
+# 0x02 and source byte 2 = 0x03 (FEST). The body is the v9 sub=0x03 FEST
+# layout at the same offsets, under subtype 0x02 rather than v9's 0x01:
+#   @2  u8  source    0x03 FEST
+#   @3  u64 start_ts  19.2 MHz Qtimer; rec[N+1].start == rec[N].end (449/449,
+#                     446/446); end > start 897/897; windows 99.2-101.0 ms
+#   @11 u64 end_ts    slope vs DIAG ts == 19.2/52.4288 MHz (0.36621)
+#   @19 i32 est       Q20 ppm (-0.53 .. -0.93 ppm across the two captures)
+#   @23 f32 unc       constant within a capture (about 1.1e-3)
+#   @27 u8  cal       8 on every record
+# Bytes 28-209 are stale buffer contents (repeating 20 B pool blocks with
+# 0xdead guards, or zeros), as on v1. Left undecoded.
+#
+# Subtype 0x02 means cell identity on v5/v7/v9. v8 is dispatched separately
+# so the v7 earfcn/pci offsets never run on a v8 FEST record.
+#
+# F3 evidence, v0x08: CORROBORATES, approximate. Two F3-bearing
+# captures at dbgctl 0: capture A (45 s, 450 records) and capture B (600 s,
+# GNSS on, 5,995 records). Both read 0x99 through qdb f71ec062, a BG95-M2
+# 01.007 cross-build qdb that resolves 100%. The NAND dump of this build holds
+# no \x7fQDB container, so no build-matched qdb exists yet. Neither
+# capture has a "Processing FEST Msg" print, and no print carries est
+# value-exact. Two sites tie to the record:
+#   tcxomgr_data.c:3477 "Retrieve aging RGS: rot: %d, unc: %d, type: %d, ..."
+#       is co-emitted with the records (449/449 and 6,064 prints over 5,995
+#       records within 2 ms, median lag 0.01 ms). Its arg1 (labelled "unc")
+#       is the XO rotation in Q10 ppm and follows est record by record:
+#       level r >= 0.999 on both; first-difference r = +0.52 / +0.48 at shift
+#       0 against ~0 at +/-10 and +/-100; std(est/1024) = std(arg1) to 0.3%.
+#       It is NOT a literal echo of est: arg1 - (est >> 10) is 0 +/- 2 when
+#       arg2 ("type") is 8 (capture A, exact 52%) and +58 +/- 3 when type is 15
+#       (capture B, exact 0%). The offset depends on the RGS type. type == cal on
+#       capture A was a coincidence: cal stays 8 while type is 15 on B.
+#   gts.c:5944 "GTS: CalcUstmrAtFCount - FCount:%u,Qtime:%llu,Bias:%f"
+#       Qtime lies on the record end_ts line at a fixed offset: -503.6 ms
+#       (45 prints) and -504.0 ms (600 prints, range -504.1 .. -502.8), so
+#       start_ts/end_ts are the same Qtimer counter.
+# unc and cal have no F3 check. Capture dbgctl1 has no 0x99 frames and no
+# gts/tcxomgr plaintext, so it is
+# F3-silent; the structural checks above hold on it. 0x60: only
+# EVENT_GNSS_SPECTRUM_ANALYZER_STATUS (no FEST payload). Black-box oracle:
+# 0x18AB is not in its tables.
+_V8_VERSION = 0x08
+_V8_SUBTYPES = (0x02,)
+_V8_SRC_FEST = 0x03
+
+
+def _parse_v8(data: bytes) -> list[dict[str, Any]]:
+    """Parse version=0x08 (Quectel BG95-M1 / MDM9205) GTS FEST records.
+
+    See the block above. A record whose source byte is not 0x03 has never
+    been seen; it gets only its source byte, not a guessed decode.
+    """
+    if data[2] != _V8_SRC_FEST:
+        return [{'format': 'v8_st2_gts', 'source_byte': data[2]}]
+    return [{'format': 'v8_st2_fest', 'source_byte': _V8_SRC_FEST,
+             'source': 'fest', **_parse_fest_window(data, base=3)}]
+
+
+_OBSERVED_VERSIONS = (0x01, 0x05, 0x06, 0x07, 0x08, 0x09)
 
 # Fixed record sizes. Every corpus record is one of these per-version
-# sizes (v1 140 B / 7,642 records on the T77W676; v5 466 B / 42,909 records; v7 209 B; v9 210 B / 1.2M; v6 209 B for
+# sizes (v1 140 B / 7,642 records on the T77W676; v8 210 B / 897 records on the BG95-M1; v5 466 B / 42,909 records; v7 209 B; v9 210 B / 1.2M; v6 209 B for
 # subtypes 0x00/0x01 and a 49 B subtype-0x03 timing record on an MDM9250
 # unit). The body fields carry no length field, so a payload shorter than
 # its (version, subtype) size is a truncated record and returns None (registry
 # WARN). Longer payloads are still accepted.
-_MIN_RECORD_LEN = {0x01: 140, 0x05: 466, 0x07: 209, 0x09: 210}
+_MIN_RECORD_LEN = {0x01: 140, 0x05: 466, 0x07: 209, 0x08: 210, 0x09: 210}
 _MIN_V6_RECORD_LEN = {0x00: 209, 0x01: 209, 0x03: 49}
 # v6 subtype 0x03 is mostly 209 B; the 49 B form is the short one above. A
 # length between them is a cut 209 B record.
@@ -668,8 +735,8 @@ _OBSERVED_SUBTYPES = (0x01, 0x02, 0x03)  # legacy (v5/v7/v9); v6 uses _V6_SUBTYP
 
 @register(LOG_LTE_ML1_INTRA_FREQ_MEAS,
     name="0x18AB",
-    description="Cell detection on serving frequency — EARFCN, PCI, timing fields, raw measurement words; v9/st1 GTS source records: sub=0x02 LTE EARFCN+PCI, sub=0x16 NR5G NR-ARFCN+PCI+Qtimer, sub=0x03 FEST est/unc/cal + Qtimer window, v7/st1 GTS GNSS-ME time (GPS week/ms/bias/tunc + RefFC/Qtimer), v5 (MDM9x50, 466-byte) subtype-2 cell identity at EARFCN u32@128 / PCI u16@132, v6 (MDM9150/MDM9250 C-V2X units) GTS records: st3 FEST Qtimer window + est/unc/cal, st1 GNSS-ME time, st0 GTS latch RTC/USTMR/Qtime, and v1 (T77W676/MDM9240, 140 B) GTS records: st3 FEST, st1 GNSS-ME time (sources 0x14/0x0a/0x0b)",
-    version=25,
+    description="Cell detection on serving frequency — EARFCN, PCI, timing fields, raw measurement words; v9/st1 GTS source records: sub=0x02 LTE EARFCN+PCI, sub=0x16 NR5G NR-ARFCN+PCI+Qtimer, sub=0x03 FEST est/unc/cal + Qtimer window, v7/st1 GTS GNSS-ME time (GPS week/ms/bias/tunc + RefFC/Qtimer), v5 (MDM9x50, 466-byte) subtype-2 cell identity at EARFCN u32@128 / PCI u16@132, v6 (MDM9150/MDM9250 C-V2X units) GTS records: st3 FEST Qtimer window + est/unc/cal, st1 GNSS-ME time, st0 GTS latch RTC/USTMR/Qtime, and v1 (T77W676/MDM9240, 140 B) GTS records: st3 FEST, st1 GNSS-ME time (sources 0x14/0x0a/0x0b), and v8 (BG95-M1/MDM9205, 210 B) st2 FEST est/unc/cal + Qtimer window",
+    version=26,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -735,7 +802,18 @@ _OBSERVED_SUBTYPES = (0x01, 0x02, 0x03)  # legacy (v5/v7/v9); v6 uses _V6_SUBTYP
         "at legacy-QSR 0x92 hash-only sites, located by the matched build's "
         "on-device QShrink INDEX: st1 week/ms == 0x92:1383724b and == 0x60 "
         "EVENT_GNSS_TLE_TIME_UPDATE_C on two captures; st3 est/cal == "
-        "0x92:e7259259."
+        "0x92:e7259259. "
+        "v8 (Quectel BG95-M1 / MDM9205, 210 B) is a FEST record under "
+        "subtype 0x02 at the v9 sub=0x03 offsets (source 0x03 @2, start_ts "
+        "u64@3, end_ts u64@11, est i32@19, unc f32@23, cal u8@27). The build "
+        "has no FEST print and no print of est. F3 evidence is approximate, "
+        "from two dbgctl-0 captures through a cross-build qdb: "
+        "tcxomgr_data.c 'Retrieve aging RGS' is co-emitted with the records "
+        "and its Q10 rotation follows est >> 10 record by record (level r "
+        "1.000, first-difference r ~0.5 at shift 0 against ~0 at +/-10), with "
+        "an offset that depends on the RGS type (0 at type 8, +58 at type "
+        "15); gts.c CalcUstmrAtFCount Qtime sits on the end_ts line at a "
+        "fixed -503.6 / -504.0 ms."
     ),
     source_url="",
     issues=(),
@@ -766,7 +844,7 @@ def parse_0x18ab(
     """Parse 0x18AB -- LTE ML1 Intra-Frequency Measurement.
 
     Header layout:
-        [0]    u8   version (corpus-observed: 0x01 / 0x05 / 0x06 / 0x07 / 0x09)
+        [0]    u8   version (corpus-observed: 0x01 / 0x05 / 0x06 / 0x07 / 0x08 / 0x09)
         [1]    u8   subtype (corpus-observed: 0x01 / 0x02 / 0x03; v6 0x00)
         [2:6]  u32  EARFCN   (v7; not part of a u64 timestamp)
         [6:10] u32  PCI      (v7; not part of a u64 timestamp)
@@ -778,13 +856,14 @@ def parse_0x18ab(
 
     Version/subtype gate (per-version): v5/v7/v9 accept subtypes
     {0x01, 0x02, 0x03}; v6 (MDM9150, C-V2X) accepts {0x00, 0x01, 0x03}; v1
-    (T77W676 / MDM9240) accepts {0x01, 0x03}. Any
+    (T77W676 / MDM9240) accepts {0x01, 0x03}; v8 (BG95-M1 / MDM9205) accepts
+    {0x02} (a FEST record, not cell identity). Any
     other (version, subtype) is a future-firmware/uncharacterized variant and
     is rejected rather than mis-parsed against the wrong body layout (the
     same size does not imply the same format).
 
     Returns None if the payload is shorter than its fixed per-(version,
-    subtype) record size (v1 140 / v5 466 / v6 209, st3 49 / v7 209 / v9 210 B — a
+    subtype) record size (v1 140 / v5 466 / v6 209, st3 49 / v7 209 / v8 210 / v9 210 B — a
     truncated record) or the (version, subtype) pair is outside the
     corpus-grounded enums.
     """
@@ -797,6 +876,7 @@ def parse_0x18ab(
         return None
     allowed_subtypes = (_V6_SUBTYPES if version == _V6_VERSION
                         else _V1_SUBTYPES if version == _V1_VERSION
+                        else _V8_SUBTYPES if version == _V8_VERSION
                         else _OBSERVED_SUBTYPES)
     if subtype not in allowed_subtypes:
         return None
@@ -816,6 +896,10 @@ def parse_0x18ab(
     elif version == _V1_VERSION:
         # T77W676 / MDM9240: GTS records at the v6 st3 / v7 st1 offsets.
         entries = _parse_v1(data, subtype)
+    elif version == _V8_VERSION:
+        # BG95-M1 / MDM9205: FEST at the v9 sub=0x03 offsets, under subtype
+        # 0x02. Must precede the subtype-2 cell-identity branch.
+        entries = _parse_v8(data)
     elif subtype == 2 and len(data) >= _MIN_TYPE2_LEN:
         entries = _parse_subtype2(data, version)
     elif subtype == 3 and len(data) >= _MIN_TYPE3_LEN:

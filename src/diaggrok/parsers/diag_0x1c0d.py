@@ -91,10 +91,8 @@ background)". Both answers are no on the captures held:
     values (the only "value matches" are the version byte and the entry
     count, at near-control rates).
 
-QCSuper and SCAT: N/A for 0x1C0D. Both run cleanly on an SDX62 capture and
-emit only the air-interface planes (RRC/NAS/L1/GNSS-geo into GSMTAP/PCAP);
-LOG_NR5G_SDRIU_INFO is a modem-INTERNAL SDR/RF-front-end info log, not an
-over-the-air message, so neither tool has a decoder for it — no independent
+Black-box oracle: N/A for 0x1C0D. LOG_NR5G_SDRIU_INFO is a modem-INTERNAL
+SDR/RF-front-end info log, not an over-the-air message — no independent
 A/B cross-check is available for the entry-body semantics.
 
 Log name: LOG_NR5G_SDRIU_INFO

@@ -66,7 +66,7 @@ from diaggrok.registry import register
         "each) and 0x5D EEA2/EIA2; RM520N-GL (SDX62) msg_type/sec_hdr_type/"
         "prot_disc on a driven forced-LTE attach (Auth/SecMode/AttachAccept/"
         "EMMInfo) with an F3 emm_security.c witness; the ESM container "
-        "field-for-field against QCSuper/tshark on an LV55 attach capture "
+        "field-for-field against black-box oracle/tshark on an LV55 attach capture "
         "(QCI 5, IMS APN, IPv6 PDN, AMBR 3968/3968 kbps). TAU Accept tests "
         "are spec-derived (no captured 0x49 fixture yet). The NAS PDU has no "
         "wrapper length, so the plain EMM/ESM message's own TS 24.301 "

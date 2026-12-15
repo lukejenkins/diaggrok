@@ -39,7 +39,7 @@ from diaggrok.registry import register
         "the corpus, 14 sec_hdr=1 outgoing records are Registration request "
         "(10) + Service request (4), validated on real RM520N-GL records; a "
         "sec_hdr=2/4 (ciphered) inner message stays opaque. Security header "
-        "types from §9.3.1. SCAT output is used as a cross-check only. Test "
+        "types from §9.3.1. Test "
         "fixtures use the 0xFFFFFFFF identity sentinel, not real identities."
     ),
     source_url="",

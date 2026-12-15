@@ -42,7 +42,7 @@ the parser dispatches on subpacket_version (not the modem). "size invariance !=
 format invariance" still holds (byte-0 is a constant 0x01 across every size).
 
 RACH-attempt body — reverse-engineered from DLF/HDLC captures, clean-room
-(no Rayhunter/SCAT source read; SCAT stdout used only as an A/B output check).
+(black-box oracle stdout used only as an A/B output check).
 The ver 0x03 body is the ver 0x02 body shifted +2 (a 2-byte `00 00` prefix). The
 SDX bodies share the same field grammar with longer
 trailers: **ver 0x31 (56 B) uses the ver-0x03 offsets byte-for-byte**; ver 0x32
@@ -65,7 +65,7 @@ bounded [4,563]) but the SDX6x captures are success-heavy (a single failed RACH)
 attempt_result@11 there is corroborated by only that one fail — lower confidence.
 
 `attempt_result` observed enum {0, 1, 2, 3, 4} (Techplayon: 0 = success). Grounded
-against the SCAT black-box oracle, which flagged the non-success values {1, 4}
+against the black-box oracle, which flagged the non-success values {1, 4}
 on the same MC7455 capture (and {1, 3, 4} on the EP06A RACH-storm capture).
 Value **1 is the failed / no-RAR outcome**: across
 2,344 ver-2 records, every record with `attempt_result == 1` (2,234 of them)
@@ -201,12 +201,12 @@ Per-layout grounding (whole corpus, 122 captures, 0 parse failures):
     `rach_preamble_resp_state_handler tmp_rnti` == tc_rnti 15/15;
     `trblk_size` == msg3_grant_bytes 15/15; the RRC `Preamble Initial power`
     print == the attempt-1 power 29/30. The Msg3 SDU equals the 0xB0C0 UL-CCCH
-    record 8,906 times over the corpus. On the EP06A capture, qcsuper decodes
+    record 8,906 times over the corpus. On the EP06A capture, an independent decoder decodes
     the same RRCConnectionRequest with the same establishmentCause.
   * sp.v2 (MDM9x07 — MC7455, EG25G): no MAC RACH F3 site is enabled on these
     builds, so record identity rests on the MSG1 event lock above. The fields
     are grounded by three things: the Msg3 SDU matches 0xB0C0 (MC7455 452/452);
-    the power ramp fits −100 dBm / 2 dB on 452/452; and qcsuper + SCAT decode
+    the power ramp fits −100 dBm / 2 dB on 452/452; and two independent decoders decode
     SIB2 on the same capture with exactly `dBm-100` / `dB2`.
   * sp.v49 / sp.v50 (SDX55 / SDX6x): QSR4 builds print no MAC RACH site at the
     captured mask. Identity rests on the MSG1_SCHED_IND lock (SDX62 46/46). The
@@ -430,8 +430,8 @@ def _parse_msg3_mac_pdu(pdu: bytes) -> list[tuple[int, bytes]] | None:
         "over all captured 0xB062 records (cross-vendor: Sierra, Quectel, "
         "SIMCom, Telit, Inseego, Wistron). Record identity is F3-grounded "
         "against the RACH state-machine prints. A payload shorter than the "
-        "subpacket_length its header declares returns None. SCAT stdout used "
-        "only as an A/B output check (clean-room; no Rayhunter/SCAT source read). "
+        "subpacket_length its header declares returns None. Black-box oracle stdout used "
+        "only as an A/B output check (clean-room). "
         "v5 adds preamble_index, preamble_target_power_dbm, tc_rnti, "
         "msg3_grant_bytes and the Msg3 UL-SCH MAC PDU (CCCH SDU decoded as "
         "UL-CCCH per TS 36.331; C-RNTI MAC CE) on all four layouts, F3-named by "

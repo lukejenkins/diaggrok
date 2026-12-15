@@ -239,6 +239,7 @@
     "src/diaggrok/parsers/diag_0xb9b9.py",
     "src/diaggrok/parsers/gnss_helpers.py",
     "src/diaggrok/parsers/lte_nas_emm.py",
+    "src/diaggrok/parsers/lte_rrc_etws.py",
     "src/diaggrok/parsers/lte_rrc_meas_report.py",
     "src/diaggrok/parsers/lte_rrc_reconfig.py",
     "src/diaggrok/parsers/lte_rrc_sib.py",
@@ -552,7 +553,7 @@
     "modem": null,
     "modem_mode": "intersect"
   },
-  "footprint_bytes": 5419770,
+  "footprint_bytes": 5499907,
   "generated_by": "diaggrok-extract 0.1.0",
   "modules": [
     "diaggrok._version",
@@ -772,6 +773,7 @@
     "diaggrok.parsers.diag_0xb9b9",
     "diaggrok.parsers.gnss_helpers",
     "diaggrok.parsers.lte_nas_emm",
+    "diaggrok.parsers.lte_rrc_etws",
     "diaggrok.parsers.lte_rrc_meas_report",
     "diaggrok.parsers.lte_rrc_reconfig",
     "diaggrok.parsers.lte_rrc_sib",

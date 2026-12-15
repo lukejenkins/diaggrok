@@ -7,18 +7,18 @@ up to four downlink bursts, each with its frame number, ARFCN, raw energy,
 received power in dBm×16, and per-burst receiver metrics. An older name
 table lists ``LOG_GSM_L1_FCCH_ACQUISITION``, which duplicates 0x5065's name
 and does not fit this layout. The alias ``LOG_GSM_L1_NEW_BURST_METRICS``
-matches what SCAT prints for it (``GSM Serving Cell New Burst Metric``).
+fits it.
 
 ### Grounding
 
-* **Black-box oracle (SCAT, output only).** SCAT prints ``GSM Serving Cell New
-  Burst Metric: ARFCN: <a>/BC: <b>, RSSI: <r>, RxPwr: <p>`` once per burst.
+* **Black-box oracle (output only).** An independent decoder prints one line
+  per burst with its ARFCN, band, RSSI and received power.
   The join is by value, on all 9 captures that carry the code (EG25-G ×6 on
   one firmware build, EG25-G ×1 on a second build, an EG25-G survey, and an
   EC25 drive). Every one of
-  SCAT's **930 lines** equals ``arfcn``/``band``/``rssi``/
+  its **930 lines** equals ``arfcn``/``band``/``rssi``/
   ``rx_power_dbm_x16 / 16`` of some burst decoded here, with 0 unmatched.
-  SCAT prints fewer lines than there are bursts because of a framer gap.
+  It prints fewer lines than there are bursts because of a framer gap.
 * **F3 (two EG25-G captures, A and B, 0x79 plaintext).**
   - ``gl1_arbitrator_cxm.c:502 GARB -> CXM : MCS_CXM_COEX_POWER_IND … DL=<n>dBm10``
     is co-emitted (Δt = 0 ms). As a signed value it equals the record's
@@ -41,16 +41,16 @@ matches what SCAT prints for it (``GSM Serving Cell New Burst Metric``).
   - +12 .. +21 are five consecutive 16-bit words of the receiver's
     burst-metrics buffer, copied in order. Nothing in the image prints them,
     so the five names stay candidates.
-  - ``rx_power_dbm_x16`` and ``gain_state`` come out of one conversion: the
+  - ``rx_power_dbm_x16`` and ``gain_range_index`` come out of one conversion: the
     burst energy in dB minus the gain of the selected receive-gain entry,
     and that entry's range index. The corpus agrees: ``rx_power_dbm_x16 -
-    160*log10(rssi)`` is constant for each ``gain_state`` (near -2250 at 2
+    160*log10(rssi)`` is constant for each ``gain_range_index`` (near -2250 at 2
     and near -1980 at 3, a 17 dB step) on 1329/1329 bursts.
   - ``field_23`` is bits 3:2 of the buffer's flags word.
-  - **+24 .. +27 is one u32**, copied whole. ``word_24``, ``snr_coarse`` and
+  - **+24 .. +27 is one u32**, copied whole. ``word_24``, ``field_26`` and
     ``reserved`` are its low word, third byte and top byte. On 1329/1329
-    bursts it equals ``snr * 384`` within one ``snr`` step, so it is the same
-    quantity as ``snr`` at a finer scale.
+    bursts it equals ``word_20 * 384`` within one ``word_20`` step, so it is the same
+    quantity as ``word_20`` at a finer scale.
   - ``field_28`` is the low byte of the upper half of another buffer word.
   - ``tail_raw`` is four fields: +29 u8 (a per-subscription state byte),
     +30 i16 (a buffer word), +32 u32 (written as constant 0) and +36 u8.
@@ -84,18 +84,18 @@ Burst slot (37 B):
 +0      u32    frame_number        GSM TDMA FN (< 2715648). F3 ``SC leave_idle
                                    Fn`` = last FN + 1/2 (64/66)
 +4      u16    arfcn_raw           bits 0–11 ``arfcn``, bits 12–15 ``band``
-                                   (the 0x5065 packed word; SCAT A/B 930/930)
-+6      u32    rssi                linear energy; SCAT ``RSSI`` 930/930
-+10     i16    rx_power_dbm_x16    SCAT ``RxPwr`` ×16 930/930; F3 CXM
+                                   (the 0x5065 packed word; oracle 930/930)
++6      u32    rssi                linear energy; oracle 930/930
++10     i16    rx_power_dbm_x16    oracle power ×16 930/930; F3 CXM
                                    ``DL dBm10`` and ``sc_pwr`` (above)
-+12     i16    dc_offset_i         CANDIDATE: a signed I/Q pair, range
-+14     i16    dc_offset_q         about ±2400. No F3 label
-+16     i16    freq_offset         CANDIDATE: clamped to [-200, 200] (0 on
++12     i16    word_12             CANDIDATE: two signed words, range
++14     i16    word_14             about ±2400. No F3 label
++16     i16    word_16             CANDIDATE: clamped to [-200, 200] (0 on
                                    546/1329). No label
-+18     i16    timing_offset       CANDIDATE: a multiple of 4 on 1294/1329,
++18     i16    word_18             CANDIDATE: a multiple of 4 on 1294/1329,
                                    range -8..16. No label
-+20     u16    snr                 CANDIDATE: 148–27212. No label
-+22     u8     gain_state          range index of the receive-gain entry used
++20     u16    word_20             CANDIDATE: 148–27212. No label
++22     u8     gain_range_index    range index of the receive-gain entry used
                                    for ``rx_power_dbm_x16`` (see Firmware):
                                    2 (1212) / 3 (117)
 +23     u8     field_23            0 / 1 / 2. Two flag bits of the metrics
@@ -103,8 +103,8 @@ Burst slot (37 B):
                                    1 and 2 only on the EC25 drive, the survey
                                    and the second EG25-G build
 +24     u16    word_24             low word of the u32 at +24 (see Firmware)
-+26     u8     snr_coarse          third byte of that u32: tracks
-                                   ``snr / 170.67`` within +1 (1328/1329 exact)
++26     u8     field_26            third byte of that u32: tracks
+                                   ``word_20 / 170.67`` within +1 (1328/1329 exact)
 +27     u8     reserved            top byte of that u32: 0 on 1329/1329
 +28     u8     field_28            0 / 1 (114/1329, mostly the EC25 drive).
                                    One byte of a buffer word; meaning not known
@@ -150,15 +150,15 @@ class Burst0x506A:
     rssi: int
     rx_power_dbm_x16: int
     rx_power_dbm: float
-    dc_offset_i: int
-    dc_offset_q: int
-    freq_offset: int
-    timing_offset: int
-    snr: int
-    gain_state: int
+    word_12: int
+    word_14: int
+    word_16: int
+    word_18: int
+    word_20: int
+    gain_range_index: int
     field_23: int
     word_24: int
-    snr_coarse: int
+    field_26: int
     reserved: int
     field_28: int
     tail_raw: bytes
@@ -174,15 +174,15 @@ class Burst0x506A:
             "rssi": self.rssi,
             "rx_power_dbm_x16": self.rx_power_dbm_x16,
             "rx_power_dbm": self.rx_power_dbm,
-            "dc_offset_i": self.dc_offset_i,
-            "dc_offset_q": self.dc_offset_q,
-            "freq_offset": self.freq_offset,
-            "timing_offset": self.timing_offset,
-            "snr": self.snr,
-            "gain_state": self.gain_state,
+            "word_12": self.word_12,
+            "word_14": self.word_14,
+            "word_16": self.word_16,
+            "word_18": self.word_18,
+            "word_20": self.word_20,
+            "gain_range_index": self.gain_range_index,
             "field_23": self.field_23,
             "word_24": self.word_24,
-            "snr_coarse": self.snr_coarse,
+            "field_26": self.field_26,
             "reserved": self.reserved,
             "field_28": self.field_28,
             "tail_raw": self.tail_raw.hex(),  # JSON-safe (v4; 0x1c8f precedent)
@@ -212,7 +212,7 @@ class Diag0x506A:
 
 
 def _parse_slot(index: int, s: bytes) -> Burst0x506A:
-    (fn, raw, rssi, pwr, dci, dcq, fo, to, snr, gain, f23, w24, coarse,
+    (fn, raw, rssi, pwr, dci, dcq, fo, to, word_20, gain, f23, w24, coarse,
      rsv, f28) = unpack_from(_SLOT_FMT, s, 0)
     arfcn, band = split_arfcn(raw)
     return Burst0x506A(
@@ -225,15 +225,15 @@ def _parse_slot(index: int, s: bytes) -> Burst0x506A:
         rssi=rssi,
         rx_power_dbm_x16=pwr,
         rx_power_dbm=pwr / 16,
-        dc_offset_i=dci,
-        dc_offset_q=dcq,
-        freq_offset=fo,
-        timing_offset=to,
-        snr=snr,
-        gain_state=gain,
+        word_12=dci,
+        word_14=dcq,
+        word_16=fo,
+        word_18=to,
+        word_20=word_20,
+        gain_range_index=gain,
         field_23=f23,
         word_24=w24,
-        snr_coarse=coarse,
+        field_26=coarse,
         reserved=rsv,
         field_28=f28,
         tail_raw=bytes(s[29:SLOT]),
@@ -245,21 +245,21 @@ def _parse_slot(index: int, s: bytes) -> Burst0x506A:
     name="0x506A",
     description=(
         "0x506A — LOG_GSM_L1_NEW_BURST_METRICS: serving-cell GSM burst metrics, "
-        "up to 4 bursts — FN, packed ARFCN+band, RSSI, RxPwr dBm×16 (SCAT A/B "
-        "930/930, F3 CXM DL dBm10), DC I/Q, freq/timing offset, SNR"
+        "up to 4 bursts — FN, packed ARFCN+band, RSSI, RxPwr dBm×16 (oracle A/B "
+        "930/930, F3 CXM DL dBm10), five raw receiver words, gain range index"
     ),
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
         "Full 150-byte layout, a 2-byte header "
-        "plus 4 × 37-byte burst slots. ARFCN/band/RSSI/RxPwr match all 930 of "
-        "SCAT's 'GSM Serving Cell New Burst Metric' lines over the 9 captures "
+        "plus 4 × 37-byte burst slots. ARFCN/band/RSSI/RxPwr match all 930 "
+        "black-box oracle burst lines over the 9 captures "
         "that carry the code (EG25-G MDM9207, EC25); RxPwr agrees with the co-emitted F3 GARB->CXM 'DL=<n>dBm10' "
         "(±1 on 142/191) and with RR 'sc_pwr'; FN agrees with F3 'SC leave_idle "
-        "Fn' (+1/+2 on 64/66). DC I/Q, freq/timing offset, SNR and gain are "
-        "CANDIDATE (F3-silent)."
+        "Fn' (+1/+2 on 64/66). The five receiver words at +12..+21 are "
+        "CANDIDATE (F3-silent, named by offset)."
     ),
     issues=(),
     primary_issue=None,

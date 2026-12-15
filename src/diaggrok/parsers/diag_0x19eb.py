@@ -129,7 +129,7 @@ Sources that do NOT label this record:
 ``sv_count`` (FC-joined 63/192 SDX65 M3100, 1/107 SDX62).
 ``0x60`` events: absent on the SDX55 / SDX65 M3100 captures; present on SDX62
 (GPS PD/LM session + fix lifecycle, multipath-env, spectrum analyser) but
-silent on every 0x19EB field. QCSuper and SCAT do not decode 0x19EB.
+silent on every 0x19EB field.
 No 0x19EB instance of ``mc_gnssmeasreport.c 'Log packet id|SvCnt'`` exists
 in the corpus. CFW-3212: no build-matched message database, so no F3.
 
@@ -177,7 +177,7 @@ stale tail:
   ``gnss_19eb_fx4200_sdx72_v02_tailtrap.bin``). ``in_report`` rejects them.
   In two FX4200 cold / warm captures ``sv_count`` is 0 on every record
   (409 / 409, 117 / 117) and slot 0 is tail garbage.
-* Black-box (QCSuper / SCAT): no 0x19EB decoder.
+* Black-box oracles: no 0x19EB decoder.
 
 Log name: LOG_GNSS_GPS_L5_MEASUREMENT_REPORT_C
 """

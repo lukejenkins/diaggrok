@@ -371,8 +371,29 @@ _NAVDB147D_V08_RESERVED = slice(8, 15)
 # within 300 ms of a 0x1477 v0 epoch), but a per-record F3 time lock is not
 # measurable: that capture's plaintext F3 timestamps are not a usable clock.
 # The lat/lon are not yet exposed as fields on v=0x07 (body stays raw).
-_NAVDB147D_VAR_SIZE_MOD = {0x07: 33, _NAVDB147D_V08_VERSION: _NAVDB147D_V08_SIZE_MOD}
-_NAVDB147D_VAR_SIZE_CLASS = {0x07: "sdx65_v07_var", _NAVDB147D_V08_VERSION: "sdx62_v08_var"}
+# v=0x09: Inseego FX4200 (SDX72, HLA-2.27.1), 109 records / 6 captures,
+# 773..3855 B — the same 46B-stride variable form, len % 46 == 37 on 109/109,
+# reserved [8:15] zero on 109/109 ([15] is 0x00/0x03, as on v=0x08). The
+# v=0x04 header time fields carry over, F3-grounded on this firmware's own
+# prints within ~1 ms of each record (1 Hz sim-power-cycle capture, 90/90,
+# 90 distinct values each): [1:5] == the Fcount of `nf_kfiface.c:9761 HzUnc
+# … [Fcount=%d` / `nf_navsolution.c:8091 Clock Adj: FC=%lu`; [18:22] == the
+# msec of `nf_sensors_api.c:248 … week = %d, msec = %d`; and
+# `nf_navsolution.c:13703 UpdEnvDetector: [Fcount=%lu, GpsMsec=%lu` renders
+# both in one print. [16:18] is that print's week, and equals the GPS week of
+# the capture date on all six captures (2444/2445/2446/2448). f64 lat/lon at
+# [51:67] (the v=0x07 offsets) are bit-exact equal to the co-emitted 0x1476
+# with the same f_count on 105/105 joinable records (8-byte-shifted null
+# 0/105).
+_NAVDB147D_V09_VERSION = 0x09
+_NAVDB147D_VAR_SIZE_MOD = {
+    0x07: 33, _NAVDB147D_V08_VERSION: _NAVDB147D_V08_SIZE_MOD,
+    _NAVDB147D_V09_VERSION: 37,
+}
+_NAVDB147D_VAR_SIZE_CLASS = {
+    0x07: "sdx65_v07_var", _NAVDB147D_V08_VERSION: "sdx62_v08_var",
+    _NAVDB147D_V09_VERSION: "sdx72_v09_var",
+}
 
 
 # --- v=0x04 (MC7455 / EM7455, MDM9x30) --------------------------------------
@@ -521,23 +542,23 @@ _NAVDB147D_V00_SIZE = 1957
 #   the position / velocity / HEPE payload — Sierra's gpstask.c prints lat/lon
 #   as whole degrees (too coarse to match) and lm_mgp's hepe matched no f32/f64
 #   body offset. The 0x60 plane was not armed (outer opcodes are 0x10/0x79/0x92
-#   only). QCSuper and SCAT do not decode 0x147D (not in their tables).
+#   only).
 
 @register(
     0x147D, domain="gnss",
     name="0x147D",
     description="GNSS nav DB 147D — companion to 0x147C, size-variant",
-    version=16,
+    version=17,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
         "Decodes the per-fix GNSS Position Engine Kalman-filter position "
         "report (canonical log name LOG_GNSS_PE_KF_POSITION_REPORT_C) across six "
-        "record forms: v=0x00/1957B (Sierra MC7700), v=0x04/3185B (MC7455/EM7455, "
+        "record forms (seven versions): v=0x00/1957B (Sierra MC7700), v=0x04/3185B (MC7455/EM7455, "
         "MDM9x30), v=0x05/3665B (MDM9x07, SDX20, MDM9650, MDM9607), v=0x06/4717B "
-        "(SDX55), and the variable 46-byte-stride v=0x07 (SDX65, len%46==33) and "
-        "v=0x08 (SDX55/SDX62, len%46==35) forms. Identity is grounded against the "
+        "(SDX55), and the variable 46-byte-stride v=0x07 (SDX65, len%46==33), "
+        "v=0x08 (SDX55/SDX62, len%46==35) and v=0x09 (SDX72, len%46==37) forms. Identity is grounded against the "
         "firmware's own F3 debug prints on v=0x04 (EM7455), v=0x05 (EG25-G), "
         "v=0x06 (RM500Q-AE) and v=0x08 (RM520N-GL): records co-emit 1:1 with the "
         "per-fix lm_mgp.c FIX-REPORT and nf_navsolution.c KF prints at a constant "
@@ -549,7 +570,14 @@ _NAVDB147D_V00_SIZE = 1957
         "records and agree with the modem's NMEA and AT!GPSLOC? output and an "
         "independent LG290P receiver (p50 0.94 m); its gps_week is emitted raw, "
         "one 1024-week rollover behind. v=0x07 is grounded by bit-exact lat/lon "
-        "against a co-emitted 0x1476 (913/925 records). Header structure "
+        "against a co-emitted 0x1476 (913/925 records). v=0x09 (Inseego FX4200, "
+        "109 records / 6 captures): fcount_ms [1:5], gps_week [16:18] and "
+        "gps_msec [18:22] equal the Fcount / week / msec of the firmware's own "
+        "nf_kfiface.c:9761, nf_navsolution.c:8091/13703 and nf_sensors_api.c:248 "
+        "prints within ~1 ms of each record on 90/90 (90 distinct values), the "
+        "week also equals the capture date's GPS week on all six captures, and "
+        "lat_rad/lon_rad [51:67] are bit-exact against the co-emitted 0x1476 on "
+        "105/105 joinable records. Header structure "
         "(scope_id, the header-state word marker_bytes_5_7 — it varies with "
         "session state and is not a constant 0x1091 — the size_flag "
         "bitfield, reserved-zero bytes) and the SDX55 slot-0 markers and f32 "
@@ -557,8 +585,7 @@ _NAVDB147D_V00_SIZE = 1957
         "the v=0x08 gate (len%46==35, data[8:15]==0) holds on all 15,351 corpus "
         "records. Known gaps: the per-SV body slots stay raw on every form, the "
         "position/velocity/HEPE payload is not decoded on v=0x04 through v=0x08, "
-        "and the time fields are F3-grounded only on v=0x04. QCSuper and SCAT do "
-        "not decode 0x147D."
+        "and the time fields are F3-grounded only on v=0x04 and v=0x09."
     ),
     source_url="",
     issues=(),
@@ -577,7 +604,7 @@ _NAVDB147D_V00_SIZE = 1957
         # is enforced in the parser body (exact-size gates for the fixed
         # forms; the (len % 46) residue + reserved-zero gate for v7/v8) rather
         # than via an exploding/incorrect payload_size enum here.
-        "version": {"enum": [0x00, 0x04, 0x05, 0x06, 0x07, 0x08]},
+        "version": {"enum": [0x00, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09]},
     },
 )
 def parse_0x147d(log_time: int, data: bytes) -> Diag0x147D | None:
@@ -593,7 +620,7 @@ def parse_0x147d(log_time: int, data: bytes) -> Diag0x147D | None:
     # Explicit Layer-1 version gate. The joint (size, version) constraint
     # below is the tighter invariant; this looser `data[0] not in {…}` form
     # keeps the accepted version set visible in one place.
-    if data[0] not in (0x00, 0x04, 0x05, 0x06, 0x07, 0x08):
+    if data[0] not in (0x00, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09):
         return None
     # v=0x00 is the MC7700 1957B form with its own header layout (GPS time at
     # [10:16], GLONASS time at [16:23]) — its own path, gated on its exact
@@ -698,11 +725,11 @@ def parse_0x147d(log_time: int, data: bytes) -> Diag0x147D | None:
 
 
 def _parse_0x147d_v08(log_time: int, data: bytes) -> Diag0x147D | None:
-    """v=0x07 / v=0x08 variable-size 46B-stride form.
+    """v=0x07 / v=0x08 / v=0x09 variable-size 46B-stride form.
 
     Structural recognition (see the module constants for the corpus
     evidence). Gate: ``len(data) % 46`` equals the per-version residue (35 for
-    v=0x08, 33 for v=0x07) plus the corpus-attested reserved region
+    v=0x08, 33 for v=0x07, 37 for v=0x09) plus the corpus-attested reserved region
     ``data[8:15] == 0`` (bytes 8..14 zero on all 15,351 corpus v=0x08 records).
     A record failing either is rejected so a format drift surfaces as a
     no-parse miss instead of a plausible-but-garbage decode. Header bytes [4],
@@ -720,6 +747,14 @@ def _parse_0x147d_v08(log_time: int, data: bytes) -> Diag0x147D | None:
         return None
     scope_id = data[1] | (data[2] << 8) | (data[3] << 16)
     marker_bytes_5_7 = unpack_from('<H', data, 5)[0]
+    # v=0x09 only: header time + position, F3/0x1476-grounded (module note).
+    fcount_ms = gps_week = gps_msec = None
+    lat_rad = lon_rad = None
+    if data[0] == _NAVDB147D_V09_VERSION:
+        fcount_ms = unpack_from('<I', data, 1)[0]
+        gps_week = unpack_from('<H', data, 16)[0]
+        gps_msec = unpack_from('<I', data, 18)[0]
+        lat_rad, lon_rad = unpack_from('<2d', data, 51)
     return Diag0x147D(
         log_time=log_time,
         version=data[0],
@@ -745,6 +780,11 @@ def _parse_0x147d_v08(log_time: int, data: bytes) -> Diag0x147D | None:
         counter_hi=data[1],
         counter_lo=data[2],
         sub_counter=data[5],
+        fcount_ms=fcount_ms,
+        gps_week=gps_week,
+        gps_msec=gps_msec,
+        lat_rad=lat_rad,
+        lon_rad=lon_rad,
     )
 
 

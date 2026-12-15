@@ -84,8 +84,7 @@ GROUNDING (all measured on the capture corpus):
 NOT decoded (raw, never invented-named): the meaning of entry_type values, the
 ``tag`` values (they behave like message ids: 0x17/0x18/0x69 always carry a
 cell, while 0x40/0x43 never do), the 4-byte word at @8 of 36-byte entries, and
-the whole body of the type-0x13 snapshot. QCSuper emits nothing for this
-code (it produces RRC/NAS PCAP frames only).
+the whole body of the type-0x13 snapshot.
 
 Size invariance ≠ format invariance: the entry-size families above are
 the ones in the corpus today. A new firmware can ship a new per-entry layout

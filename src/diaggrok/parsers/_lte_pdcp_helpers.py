@@ -21,9 +21,8 @@ from typing import Any
 # that varies per firmware/record ({1, 3, 24} DL / {1, 3, 26, 40} UL — corpus
 # offset +5). A ``type:u16`` model that packs id+version into one LE word
 # matches only the version==3 minority (0x03C3) and mislabels every other
-# version (0x01C3, 0x18C3, …) as ``unknown_0x…`` — 156/168 DL records. The
-# MobileInsight name ``LTE_PDCP_Cipher_Data_PDU = 0x03C3`` is exactly id 0xC3
-# with version 3, confirming the split.
+# version (0x01C3, 0x18C3, …) as ``unknown_0x…`` — 156/168 DL records
+#.
 _SUBPKT_ID_PDCP_CIPHER_DATA = 0xC3
 
 

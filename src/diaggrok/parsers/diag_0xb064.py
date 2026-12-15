@@ -46,7 +46,7 @@ an L field, or with no L as the last subheader (the CE fills the rest). Then
     tbs == mac_hdr_len + sum(SDU L) + last SDU, padding 0  (SDU last)
 
 The initial-access Msg3 (a CCCH SDU) is never logged here: 0 LCID-0 subheaders
-in any capture. That Msg3 is in 0xB062, which SCAT reads it from.
+in any capture. That Msg3 is in 0xB062.
 
 ### Grounding
 
@@ -71,10 +71,10 @@ in any capture. That Msg3 is in 0xB062, which SCAT reads it from.
   cancelled TB (cancel 1, at tag_l1 = tag_mac - 1) is never logged (0/56), so
   this log holds transmitted TBs only. The two captures checked earlier
   (5govalidate-conn-f3 / -nr-f3) carry no MAC-UL print.
-* **Black-box, SCAT MAC-LTE UL (all three subpacket versions):** at every
-  SCAT frame whose sfn/subframe has a 0xB064 sample, the PDU == mac_hdr
+* **Black-box oracle MAC-LTE UL (all three subpacket versions):** at every
+  oracle frame whose sfn/subframe has a 0xB064 sample, the PDU == mac_hdr
   138/138 (EG25-G 26, M2000 92, RM520N-GL 20), and 129/129 more sver-3
-  frames on a second RM520N-GL capture. SCAT maps rnti_type 0 ->
+  frames on a second RM520N-GL capture. The oracle output maps rnti_type 0 ->
   C-RNTI 128/128 and 3 -> RA-RNTI 10/10, the 0xB063 enum.
 * **RACH, in-capture:** every rnti_type-3 sample (45) carries a C-RNTI CE, and
   the C-RNTI CE occurs on no other TB (45/45). Each follows a 0xB061 trigger,
@@ -310,7 +310,7 @@ def _parse_subpackets(data: bytes) -> tuple[list[dict[str, Any]], int] | None:
         "grnt) 5/5 + next TB 4/5, C-RNTI CE == lte_mac_ctrl.c:2776 new_rnti 5/5; "
         "EG25-G C-RNTI CE == lte_ml1_dlm_schd.c:375 C# 1/1; RM520N-GL SDX62 "
         "lte_mac_ul_data.c:6616 tag_mac == 10*sfn+sf, harq == harq_id 231/231 "
-        "(shifted-tag control 0); SCAT MAC-LTE UL PDU == "
+        "(shifted-tag control 0); black-box oracle MAC-LTE UL PDU == "
         "mac_hdr 138/138 + sver-3 129/129; Msg3 == 0xB168 RAR + 6 subframes 40/45; across 54,920 "
         "samples: tbs arithmetic, rlc_pdus == SDU subheaders, bsr_trig <-> BSR CE "
         "all exact. Truncated payloads return None (registry WARN): a subpacket "

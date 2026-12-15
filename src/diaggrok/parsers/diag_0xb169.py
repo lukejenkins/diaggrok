@@ -61,7 +61,7 @@ v0x18 = SDX20 / MDM9250 / SDX12 / MDM9240 (LM960, EM7511, MC7411, EM060K, EP06);
   801/823; no MAC oracle was available for v0x28.
 * **Raw, no oracle:** `modulation_raw` (1 on v0x01 / v0x18, 0 on v0x28; MSG3 is
   QPSK), `grant_flags_raw`, `spare_raw`, `hdr_raw` (firmware scratch).
-* **Black-box.** Not run for these fields: qcsuper and SCAT emit no MAC-LTE RAR
+* **Black-box.** Not run for these fields: the black-box oracle emits no MAC-LTE RAR
   PDU for these captures (see 0xB168), so the 0xB063 byte-join stands in.
 
 Log name: LTE UE Identification Message (MSG3) Report

@@ -40,7 +40,7 @@ tick_ms >= 2**24 ms (~4.7 h uptime). The [13:16] triplet is
 
 Despite the canonical log name ``LOG_EVENT_IPSEC_IKE_NAT_DETECTED``, this is
 a GNSS log: the co-temporal F3 prints come from ``sdp_core.c``, with zero
-IPsec/IKE prints, matching the alias ``LOG_GNSS_SAP_SDP_EVENTS``. Oracles: qcsuper/SCAT do not decode 0x1589
+IPsec/IKE prints, matching the alias ``LOG_GNSS_SAP_SDP_EVENTS``. Oracles: the black-box oracles do not decode 0x1589
 (``skipped_preflight``); no ``0x60`` event frames in the grounding captures.
 
 Log name: LOG_EVENT_IPSEC_IKE_NAT_DETECTED

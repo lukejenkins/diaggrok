@@ -114,7 +114,7 @@ The table above is **entirely v0x01** (SDX6x / MDM9x15). A separate silicon
 family (MC7455 MDM9x30, EM7565
 MDM9x50) emits the **same 8-byte framing** but a **different +2 payload_kind
 enum**, so a ``+2 == 0x41`` gate decodes **zero** of its records. The
-IP packets are nonetheless present — QCSuper and SCAT each emit ~one IP frame
+IP packets are nonetheless present — two independent decoders each emit ~one IP frame
 per record (54 / 58 frames from 53 records on an MC7455 GNSS capture),
 independently confirming *one DPL record == one IP datagram* (they wrap the
 payload in a placeholder-addressed frame — 127.0.0.1 / 0.0.0.0 — and do **not**
@@ -140,7 +140,7 @@ ICMP ping, here on TCP SYN / SYN-ACK.
 ``F3-VERDICT v0x00: GROUND`` — length-arithmetic self-check (~1e-6 false-positive
 per record) on 7,213 complete v0x00 IP packets in the 60k sample, a coherent
 real TCP flow whose fields (proto, length, TTL, address reversal) are mutually
-consistent, and structural corroboration from the QCSuper/SCAT record⟺datagram
+consistent, and structural corroboration from the black-box oracle record⟺datagram
 1:1. F3 plaintext is **silent** for the DPL field labels (907,717 F3 lines on
 the EM7565; only a ``ds_3gpp_pdn_context.c`` "Setting up Type PDP-IP stack …
 mtu_size 1500" context line), as expected for a pure data-plane dump.

@@ -9,6 +9,11 @@ LOG_GNSS_PRX_RF_HW_STATUS_REPORT — reports the state of the GNSS front-end
   board_id strings (exposed as ``''``); binary body like v4 (``rf_bands`` /
   ``glonass_channels`` empty). See the v1 grounding note below.
 
+- **MDM9615 (Sierra EM7355, SWI9X15C)**: fixed 321 bytes, version byte = 3
+  — v1's short header (u32 ``ms_counter`` at [2:6], RF transceiver
+  ``'WTR1605r4'`` at [6:18]) with a longer binary body. See the v3 grounding
+  note below.
+
 - **SDX20 V2 (EG18-NA)**: fixed 349 bytes, version byte = 4
 - **SDX55 (FN980m)**: fixed 722 bytes, version byte = 5
 - **SDX62 (RM520N-GL)**: fixed 749 bytes, version byte = 6
@@ -50,7 +55,7 @@ LOG_GNSS_PRX_RF_HW_STATUS_REPORT — reports the state of the GNSS front-end
       (``mc_gnssconfig.c``), also not 16. The parser exposes the field
       verbatim; v7's active constellations are established by ``rf_bands`` +
       ``glonass_channels`` + F3, NOT by this field.
-    * QCSuper and SCAT do not decode 0x147E. The capture carries no
+    * The capture carries no
       DIAG_EVENT_REPORT_F (0x60) frames.
 
 **v=0x01 grounding** — 767 records / 5 MC7700 captures (two firmware builds,
@@ -73,6 +78,29 @@ HDLC→DLF). Grounded on the firmware's own co-emitted GNSS reports:
     a hardware-identity string, documented but not independently grounded,
     as on v4–v7.
   * byte [1] = 0x03 on 767/767 — an unnamed constant.
+
+**v=0x03 grounding** — 233 records / 3 captures of one Sierra EM7355
+(MDM9615, ``SWI9X15C_05.05.58.01``), GNSS engine on, no sky (no fix). One
+capture (``em7355_..._2026-12-08_gnss_diag.bin``, 142 records) carries
+plaintext F3:
+
+  * ``ms_counter`` (u32 @2) **is the GNSS-ME frame count at zero phase**:
+    141/142 values are in the set of ``mc_gnssmeasreport.c:1871
+    Gps_MeasBlk(0) ... FC <n>`` prints, and 140/142 equal the FC of the
+    time-nearest print. The one miss (32773) is each session's first record,
+    a pre-lock seed: it equals ``FC 33620 - Ms 847`` of that same print.
+  * Independent of F3, on all 3 captures: 221/230 in-range values equal a
+    co-emitted 0x1477 ``f_count``. The 9 misses keep the same 1000 ms phase
+    and fall on epochs where 0x1477 itself skipped a frame (warm-restart
+    window, 0x1477 steps of 2000/3000).
+  * ``sdr_chip = 'WTR1605r4'`` on 233/233 — the WTR1605 is MDM9x15's RF
+    transceiver. Identity string, documented, not independently grounded.
+  * byte [1] = 0x04 on 233/233 (v1 has 0x03 there) — unnamed constant.
+  * The body (bytes 18..320) is binary. It ends in 12 slots at a 13-byte
+    stride (+152..+320; a 0xf8 byte at slot+13). No F3 print labels it: the
+    ``gpsfft_spannotchmgr.c`` notch/jammer values do not occur in it. Left raw.
+  * 0x60 events are present (GPS session / SRCH_HW_POLLING1) but label no
+    field.
 
 The v4–v7 header region (bytes 0..63) is stable across records and contains
 identity strings + a millisecond counter. The body region (bytes 64 to end)
@@ -330,28 +358,29 @@ class Diag0x147E:
 # fw_id/sdr_chip/board_id are GNSS hardware-identity strings (constant per
 # unit, no AT readback) — documented in notes, not grounded.
 
-#: Fixed record size per version: MDM9200 / SDX20 V2 / SDX55 / SDX62 /
+#: Fixed record size per version: MDM9200 / MDM9615 / SDX20 V2 / SDX55 / SDX62 /
 #: SDX72.
-_FIXED_SIZE = {1: 129, 4: 349, 5: 722, 6: 749, 7: 816}
+_FIXED_SIZE = {1: 129, 3: 321, 4: 349, 5: 722, 6: 749, 7: 816}
 
 
 @register(LOG_GNSS_PRX_RF_HW_STATUS_REPORT, domain="gnss",
     name="0x147E",
     primary_issue=None,
     description="GNSS front-end RF hardware status: version, fw_id, SDR chip, constellation config, ms counter; extracts per-band RF block labels (rf_bands) + GLONASS FDMA channels (glonass_channels) from the v5/v6/v7 body; remaining binary measurement region preserved as raw",
-    version=10,
+    version=11,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Five fixed-size (size, version) profiles: 129B/v=1 (MDM9200: Sierra "
-        "MC7700, 767 records), 349B/v=4 (SDX20-class: EG12/EG18/EG25/EG95/"
+        "Six fixed-size (size, version) profiles: 129B/v=1 (MDM9200: Sierra "
+        "MC7700, 767 records), 321B/v=3 (MDM9615: Sierra EM7355, 233 "
+        "records), 349B/v=4 (SDX20-class: EG12/EG18/EG25/EG95/"
         "EP06/LM960/MC74xx/EM75xx/SIM7600, ~23,000 records), 722B/v=5 (SDX55: "
         "FN980m, EM9190, RM500Q, M2000; ~31,500 records), 749B/v=6 (SDX62: "
         "RM520N-GL, CFW-3212; ~50,900 records), 816B/v=7 (SDX72: Foxconn "
         "T99W640 / Dell DW5934e; 287 records). v4-v7 share a header: fw_id "
         "cstr [1:16], constellations cstr [16:32], u32 ms_counter @36, "
-        "sdr_chip cstr [40:48], board_id cstr [52:64]. v1 has a short header "
+        "sdr_chip cstr [40:48], board_id cstr [52:64]. v1 and v3 have a short header "
         "(ms_counter u32 @2, sdr_chip 'RTR8600' @6..18; the other strings "
         "absent) and a binary body. The v5/v6/v7 bodies carry ASCII band "
         "labels (GPS L1 / GAL E1 / BDS B1 / L1-E / L5/E5x/B2x; the present set "
@@ -381,7 +410,11 @@ _FIXED_SIZE = {1: 129, 4: 349, 5: 722, 6: 749, 7: 816}
         "build (including an irregular +740 step); on a second build "
         "ms_counter advances at 0.200/0.320x the frame count — a CANDIDATE "
         "duty-cycled on-time, not claimed. "
-        "QCSuper and SCAT do not decode 0x147E; DIAG_EVENT_REPORT_F (0x60) "
+        "v3 (EM7355 MDM9615, sdr_chip 'WTR1605r4') is grounded against F3 "
+        "mc_gnssmeasreport.c 'Gps_MeasBlk ... FC <n>': ms_counter equals the "
+        "FC at zero phase (141/142; the miss is a session-start pre-lock "
+        "seed), and the co-emitted 0x1477 f_count on 221/230. "
+        "DIAG_EVENT_REPORT_F (0x60) "
         "frames, where present, carry nothing for these fields. fw_id / "
         "sdr_chip / board_id are hardware-identity strings (documented, not "
         "independently grounded). Code name cross-checked against an external "
@@ -392,6 +425,7 @@ _FIXED_SIZE = {1: 129, 4: 349, 5: 722, 6: 749, 7: 816}
     # Layer-2 plausibility: the version byte (offset 0) cleanly correlates
     # with payload size —
     #     0x01 = 129B (MDM9200: MC7700)
+    #     0x03 = 321B (MDM9615: EM7355; v1's short header)
     #     0x04 = 349B (SDX20: EG18-NA, EG25-G, LM960)
     #     0x05 = 722B (SDX55: FN980m, EM9190, RM500Q, M2000)
     #     0x06 = 749B (SDX62: RM520N-GL)
@@ -404,7 +438,7 @@ _FIXED_SIZE = {1: 129, 4: 349, 5: 722, 6: 749, 7: 816}
     # expected there but are not decoded into named fields; that needs
     # cross-layer ground truth (e.g. controlled-jamming AT correlation).
     field_invariants={
-        "version": {"enum": [1, 4, 5, 6, 7]},
+        "version": {"enum": [1, 3, 4, 5, 6, 7]},
     },
     # ASCII audit (Quectel sample): 31/31 records carry fixed
     # GNSS-engine / RF-chip descriptor labels in the body region
@@ -429,18 +463,19 @@ def parse_0x147e(
     # SDX65/SDX75 record with a new version byte at the same 749/685/etc.
     # size would otherwise silently route through structural decode and
     # produce ASCII strings sliced at offsets that no longer hold them.
-    if data[0] not in (1, 4, 5, 6, 7):
+    if data[0] not in (1, 3, 4, 5, 6, 7):
         return None
     # Each version is a fixed-size record (v1 129 B, v4 349 B,
     # v5 722 B, v6 749 B, v7 816 B — module docstring). A shorter one is
     # truncated: return None (registry WARN) instead of a partial body.
     if len(data) < _FIXED_SIZE[data[0]]:
         return None
-    if data[0] == 1:
-        # v1 (MC7700 MDM9200, 129 B): short header, binary body.
+    if data[0] in (1, 3):
+        # v1 (MC7700 MDM9200, 129 B) / v3 (EM7355 MDM9615, 321 B): short
+        # header, binary body.
         return Diag0x147E(
             log_time=log_time,
-            version=1,
+            version=data[0],
             fw_id='',
             constellations='',
             sdr_chip=_cstr(data, 6, 18),

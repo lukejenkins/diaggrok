@@ -78,7 +78,7 @@ fixtures are synthetic):
    F3 MAC-I join 3/3 (Direction 0, COUNT equal, Bearer = rb_cfg_idx - 33),
    and the UL-only print ``"UL SRB RB Cfg idx = %d Calculated MAC-I = 0x%x"``
    names rb_cfg_idx 33 / 34 for the matching MAC-I 4/4.
-6. Black-box SCAT decodes v0x01 sub-version 0x01 and refuses sub-version 40
+6. The black-box oracle decodes v0x01 sub-version 0x01 and refuses sub-version 40
    and v0x38 ("Unknown ... packet version 38"); it is not used as a field
    oracle here.
 

@@ -40,7 +40,7 @@ and event 22 logs a record with no callback print. ``is_operational`` drops to
 (ONLINE). ``0x60``: co-emitted but field-silent (EVENT_PS_SYSTEM_STATUS[_EX]
 trails each CM-SS change by 5–7 ms; no CM-SS field in its payload).
 
-Black-box oracle (qcsuper/SCAT): **absent** — neither decodes 0x184E.
+Black-box oracle: **absent** — it does not decode 0x184E.
 
 Structural invariants measured on the same 1,165 records (5 captures, 3 versions):
 event 1 ⇒ ``signal_changed_fields`` ≠ 0 and both changed-field masks = 0

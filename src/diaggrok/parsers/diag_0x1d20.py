@@ -35,8 +35,9 @@ Header (52B):
   [24:26]  u16   arfcn_candidate — GPS week number (F3-grounded). Not an
                  NR-ARFCN despite the key name: a u16 cannot hold an FR1
                  NR-ARFCN (e.g. 501390 on n41), and the value sits at
-                 ~2415..2426 across months and four chipset generations,
-                 stepping by one per week.
+                 ~2415..2448 across months and four chipset generations,
+                 stepping by one per week. Before the 10-bit rollover is
+                 resolved it reads week-1024, e.g. 1394 for 2418.
   [31]     u8    reported_cell_count — == number of blocks + 1 when >=1
                  block is present, 0 for the empty form. The decoded block
                  count is size-derived ((size-52)//20); this field is the

@@ -73,7 +73,7 @@ Each of these returned `None` before.
 
 `apps/diagcensus` (in the repository, not the PyPI package) prints identity-free
 counts over one log code: header-length fit per candidate layout, channel-byte
-counts and optional QCSuper / tshark cross-checks. Its output can be pasted into
+counts and optional oracle-pcap / tshark cross-checks. Its output can be pasted into
 a public issue to help add a wire version diaggrok refuses, without sharing the
 capture. See its README.
 

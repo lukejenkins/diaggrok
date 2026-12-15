@@ -46,8 +46,7 @@ records shifted by +-0.25..5 s)::
 No lte_* site falls within +-2 ms of any LV55 v3 record. An apparent LTE
 ML1 association appears only with a +-200-tick window in a capture holding
 ~908k ML1 prints, where any record would match by chance. 0x60 is present and silent (T99W373 1,915 events, M3100 603, T99W175
-111, RM520N-GL 63; none recurs at record times). qcsuper and SCAT emit
-nothing for this code.
+111, RM520N-GL 63; none recurs at record times).
 
 Layout (``_ipa_ring_dump.py``). A 12-byte header (version, dump_tick,
 3 zero bytes, ring_size=32, write_index), then the first 1024 bytes of a

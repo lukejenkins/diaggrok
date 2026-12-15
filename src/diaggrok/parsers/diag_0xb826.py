@@ -129,7 +129,7 @@ v0x11); 1 = a small mixed table on RM520N-GL (194 EN-DC + 45 NR-only combos);
 
 F3-VERDICT 0xB826 v0x11: F3 N/A. The only v0x11 capture (a T99W640 bring-up)
 carries 0 F3 frames (0x79/0x99 top-level or 0x98-wrapped) and 0 ``0x60``
-events. QCSuper and SCAT are silent (SCAT 0 mentions; QCSuper NAS-only). The decode is grounded by closure,
+events. The decode is grounded by closure,
 3GPP structure and the modem's QMI band list, as above.
 
 F3-VERDICT 0xB826 v0x0a: GROUND (trigger) -- F3 and 0x60 co-emit 2/2. In the
@@ -144,7 +144,7 @@ procedures. 0x60 brackets both: ``1609 EVENT_LTE_RRC_DL_MSG`` 04 87
 42 49 ]", the same LTE filter the uecap report records) carries no NR RAT and
 dumps no table. So v0x0a is emitted when NR5G RRC answers LTE RRC's NR
 capability request. No print labels individual combos; the combo content is
-grounded by the 66/66 match above. QCSuper and SCAT carry no 0xB826 output.
+grounded by the 66/66 match above.
 
 F3-VERDICT 0xB826 v0x0e: GROUND (trigger) -- F3 and 0x60 co-emit 2/2, as on
 v0x0a. In the R562L5 SIM-power-cycle capture (0x79 + 100%-resolved 0x99) each
@@ -172,7 +172,6 @@ table:
   -89.9 s and +76.2 s with no 0xB826 near it.
 * No capability-plane LOG code co-emits within +-200 ms (only the periodic LTE
   ML1/MAC codes). ``0x60`` is absent (outer opcodes 0x10/0x79/0x98/0x99/0x9D).
-  QCSuper and SCAT produce no 0xB826 output.
 
 The decode stands on exact page and segment closure (above). Band sets per
 table: the 64-combo table uses {2, 5, 48, 66, 77, 78}, all defined NR bands; the
@@ -195,8 +194,7 @@ activity):
         mimo_chain_mask_nr5g[..], nr5g_sub_band[..], nr_ant_switch_path[..] (×3)
 
 These label field semantics (band / DL and UL bandwidth class / MIMO) and give
-active-combo values for cross-checks; they are not a byte-offset map. QCSuper
-emits a header-only pcap for this code and SCAT does not translate it.
+active-combo values for cross-checks; they are not a byte-offset map.
 
 F3-VERDICT 0xB826 v0x07: CO-EMIT (RRC-capability plane)
 -------------------------------------------------------
@@ -219,8 +217,7 @@ is co-temporal with the 30 v0x07 records:
     rfe_nr5g_txpl.c:387/585  nr_band 41 (NR band capability)
 
 As for v0x0d, this is subsystem-attributed co-emission that labels field
-semantics, not a byte map. QCSuper emits a header-only pcap and SCAT emits
-GSMTAP only for adjacent RRC/NAS OTA codes, not for 0xB826.
+semantics, not a byte map.
 
 Log name: NR5G RRC Supported CA Combos
 Also known as: LOG_NR5G_RRC_SUPPORTED_CA_COMBOS

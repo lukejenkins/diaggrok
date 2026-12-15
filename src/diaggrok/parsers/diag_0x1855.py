@@ -31,8 +31,8 @@ control-plane rules are installed at the same point of bring-up.
 Oracle verdicts: F3 — LABELED (the firmware names the tables it is emitting:
 ``FLTR_TBL_TYPE_DL_IPV4/IPV6``, ``RTNG_TBL_TYPE_DL``, file ``ipa_ipfltr.c``)
 plus the log-mask trigger; ``0x60`` events — silent (nearest are unrelated
-``root_pd`` service-registry events 16 ms earlier); qcsuper + SCAT — silent
-(code not in their tables); AT ``+CGPADDR`` — the /128 IPv6 destination rule
+``root_pd`` service-registry events 16 ms earlier); black-box oracle — silent
+(code not in its tables); AT ``+CGPADDR`` — the /128 IPv6 destination rule
 equals the PDP IPv6 address in 2/2 paired T99W175 captures.
 
 ## Record header — see ``_ipa_rules.decode_dump``

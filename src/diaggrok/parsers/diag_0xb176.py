@@ -345,7 +345,7 @@ class Diag0xB176:
         "(Band 71), none over the 18-bit EARFCN width; earfcn=0 search-mode "
         "records are valid. Truncated payloads return None (registry warning); "
         "a payload longer than the counts imply returns layout_ok=False with "
-        "empty lists. QCSuper and SCAT output carries no LTE EARFCN for the "
+        "empty lists. Black-box oracle output carries no LTE EARFCN for the "
         "band-sweep captures (the sweep never camps)."
     ),
     source_url="",

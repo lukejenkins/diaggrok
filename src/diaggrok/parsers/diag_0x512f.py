@@ -41,11 +41,11 @@ In-capture grounding, per channel (byte 0 = 0x81 / 0x83):
 * **CCCH page mode (n=1, CANDIDATE corroboration):** the only non-normal
   ``page_mode`` in the corpus (1, extended paging, on an Immediate
   Assignment) comes just before the corpus's only ``RR_IMSG_PAGE_MODE_IND``.
-* **SCAT:** its GSMTAP ``chan_type`` is 1 (BCCH) or 2
-  (CCCH) exactly where byte 0 is 0x81 / 0x83, and every SCAT frame payload
+* **Black-box oracle:** its GSMTAP ``chan_type`` is 1 (BCCH) or 2
+  (CCCH) exactly where byte 0 is 0x81 / 0x83, and every oracle frame payload
   is byte-identical to ``l3_raw``, pseudo-length octet included. That holds
   for all 10 captures, MC7700 MDM9600 among them, with 0 channel
-  conflicts. SCAT drops some records; it never emits one this parser lacks.
+  conflicts. The oracle drops some records; it never emits one this parser lacks.
 
 Channels other than 0x81/0x83 are not decoded past the header. Dedicated
 channels (SDCCH/SACCH) carry L3 without the L2 pseudo length octet, and
@@ -162,7 +162,7 @@ def _promote(body: dict[str, Any] | None) -> dict[str, Any]:
         "len-3). L3 body per public TS 44.018 / TS 24.008 layouts, each decoded "
         "branch checked against stock tshark gsm_a_ccch output "
         "on all 102 distinct bodies: 0 mismatches. In-capture F3 RR inbound-"
-        "message trace matches 393/393 records on EG25-G; SCAT GSMTAP payloads "
+        "message trace matches 393/393 records on EG25-G; oracle GSMTAP payloads "
         "are byte-identical to l3_raw on all 10 captures. Byte 0 is a channel, "
         "not a version."
     ),

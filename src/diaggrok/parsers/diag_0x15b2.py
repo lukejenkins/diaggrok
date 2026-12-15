@@ -88,8 +88,8 @@ semi_minor)`` (16.92 = √(16.48²+3.84²); LM960 √2·1617161.75 = 2287012);
 ``gps_time − timestamp_utc = 18 s`` (±9 ms — UTC is 10 ms-quantised).
 
 Oracle notes: ``0x60`` carries no field (on the LM960 the trigger is
-``EVENT_LTE_RRC_RADIO_LINK_FAILURE``, id 1608, at dt 0 — see 0x15B1);
-qcsuper/SCAT do not decode 0x15B2 (absent). The MC7411 capture has no F3.
+``EVENT_LTE_RRC_RADIO_LINK_FAILURE``, id 1608, at dt 0 — see 0x15B1).
+The MC7411 capture has no F3.
 
 ## Open / CANDIDATE
 

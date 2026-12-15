@@ -135,7 +135,7 @@ EM9291 run2 and EM9190 ``gnss_acquire_2026-08-04`` captures the GNSS events
 are session / spectrum / multipath / TLE state only (``GPS_PD_*``,
 ``GNSS_SPECTRUM_ANALYZER_STATUS``, ``GNSS_ME_MULTIPATH_ENV_IND``,
 ``GNSS_TLE_TIME_UPDATE_C``); none carries a per-SV or clock quantity.
-Black-box (qcsuper / SCAT): no output for this code (neither decodes GNSS
+Black-box oracles: no output for this code (none decodes GNSS
 measurement reports).
 
 Size (fail loudly): v0x00 needs ``len == 30 + 70 * byte[29]`` with N in

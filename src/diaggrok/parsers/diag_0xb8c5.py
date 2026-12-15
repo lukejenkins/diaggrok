@@ -65,7 +65,7 @@ Entry words (offsets within the 24-byte entry):
              confound (this word changes in long constant runs), not an RSRP
              encoding. v0x00: 0x0100012d-style — exposed raw as ``word5``.
 
-Neither QCSuper nor SCAT decodes 0xB8C5. In-capture evidence: F3 labels the
+In-capture evidence: F3 labels the
 SFN (above). ``0x60``: present but silent — 6,433 events / 122 ids across
 both grounding captures, and the NR5G ones are RRC-level only (UL msg,
 HO, new-cell); none carries an NR ML1 SFN or measurement payload.
@@ -268,8 +268,8 @@ class Diag0xB8C5:
         "free-running counter, not a measurement. A record shorter than its "
         "0xFC container length (or < 8 B on v0x02), or whose TLV elements do "
         "not tile the container, returns None (registry WARN) rather than a "
-        "header-only record with the entries silently dropped. QCSuper and "
-        "SCAT do not decode this code; the remaining entry words stay raw or "
+        "header-only record with the entries silently dropped. "
+        "The remaining entry words stay raw or "
         "CANDIDATE."
     ),
     source_url="https://github.com/lukejenkins",

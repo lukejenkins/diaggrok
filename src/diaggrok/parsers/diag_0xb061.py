@@ -139,8 +139,8 @@ only: [75, 178] across all captures, with the MC7455 v0x01 records at the
 Checked against 517 records / 112 captures: 517 parse, 0 rejects, 0 invariant
 violations, 0 undecoded subpackets. rach_reason 0 ⇔ msg3_size 6 (437/437), and all 437 decode
 as a valid RRCConnectionRequest; ra_preambles_group_a <= num_ra_preambles and
-root_sequence_index <= 837 on every record. SCAT has no MAC-RACH decoder, but
-its RRC decode of the same Msg3 PDU (MC7455) agrees with ours on identity type,
+root_sequence_index <= 837 on every record. The black-box oracle's
+RRC decode of the same Msg3 PDU (MC7455) agrees with ours on identity type,
 the 40-bit value and establishmentCause.
 
 Log name: LOG_LTE_MAC_RACH_TRIGGER

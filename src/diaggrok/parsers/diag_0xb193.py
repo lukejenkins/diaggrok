@@ -475,7 +475,7 @@ _V18_RSSI_OFF = 44        # u16 bits0..11, raw/16 - 110 dBm
 #   * RSRP spans -115.9..-101.7 dBm (14.2 dB) — narrower than v6's sweep, but
 #     the layout is v6's and the own-F3 match is sub-LSB, not a crossing point.
 # The :3241 "RSRQ (used=rx1 rx0 ..)" arg is the dead rx0's RSRQ, so RSRQ rests
-# on :3679 + 0xB17F/0xB196. SCAT declines this layout ("Unknown ... subpacket
+# on :3679 + 0xB17F/0xB196. The black-box oracle declines this layout ("Unknown ... subpacket
 # version 3"). EARFCN stays u16 (a u32 read swallows the PCI, above).
 _V3_SUBPACKET = 3
 
@@ -576,7 +576,7 @@ _V22_SUBPACKET = 22
 # The old `-raw/10` u16 at cell+56 was never RSRP: it is this RSSI word read at
 # the wrong scale (+7.0 dB vs the EM7565's own F3, +30 dB vs MC7411 AT!GSTATUS).
 # SINGLE-CELL ONLY, as on v36/v40/v48/v50: the 2-cell form is ungrounded, so it
-# ships pci/earfcn with signal None. SCAT declines v35 ("Unknown ... subpacket
+# ships pci/earfcn with signal None. The black-box oracle declines v35 ("Unknown ... subpacket
 # version 35"). 0x60 carries no serving signal here.
 _V35_SUBPACKET = 35
 _V35_RSRP_WORD_OFF = 32
@@ -816,9 +816,9 @@ _V40_RSSI_WORD_OFF = 60         # u32 bits0..11,  raw/16 - 110 dBm
 #                         cell (471 / 346, the pair that trades serving), derived
 #                         256 read PCI 0 on 23 / 23. On 16 / 23 the slot-1 cell
 #                         is one the same modem SERVED on in the same drive
-#                         ((66786, 346) on 210 single-cell records and in its own
-#                         F3 lte_ml1_md.c:6186, (66786, 471) on 166); the other
-#                         7 hold (900, 171). :6186 itself does not print around
+#                         (one pair on 210 single-cell records and in its own
+#                         F3 lte_ml1_md.c:6186, the other on 166); the other
+#                         7 hold a third cell. :6186 itself does not print around
 #                         a multi-cell record (0 / 23 within 100 ms; single-cell
 #                         control 1431 / 2055), so it cannot tick-pair slot 1
 #     40   544 B   132    the EM120R-GL 2-cell record
@@ -970,7 +970,7 @@ _V48_RSRP_OFF = 24        # over v48's true 12 B base; == payload+44 for cell 0
 # None on every other version (their sp+6 / sp+16 bytes are un-grounded). These
 # are enrichment, NOT RAW_FIELDS: like the per-cell `entries` array they do not
 # participate in the 3-way equivalence diff (RAW_FIELDS[0xB193] is the 4-scalar
-# layout allowlist). Byte-joined 21/21 against SCAT output.
+# layout allowlist). Byte-joined 21/21 against black-box oracle output.
 #
 #   valid_rx  u16 @ sp+6  (inside the 12 B carrier header): valid-Rx-antenna mask.
 #             0x3 on the single-cell LV55 fixture (2 Rx), 0xF on the M2000 multi-
@@ -980,7 +980,7 @@ _V48_RSRP_OFF = 24        # over v48's true 12 B base; == payload+44 for cell 0
 #   sfn/sub_fn  u16 @ sp+16 (== data+24; i.e. "payload+16" counted from the
 #             SUBPACKET-payload base): SFN = bits0..9 (0..1023), SubFN =
 #             bits10..13 (0..9). 0x15d4 -> SFN 468 / SubFN 5 on the LV55 fixture
-#             == SCAT's value; all three v48 fixtures land in-range (SFN
+#             == the oracle's value; all three v48 fixtures land in-range (SFN
 #             468/560/670, SubFN 5/4/4) — a truth-free structural check a wrong
 #             offset would fail. DISTINCT from `counter` (data[2:4]), which is
 #             43-62x the max SFN and is explicitly NOT a frame number (see the
@@ -1055,8 +1055,8 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         "v22/v35/v36/v40/v48/v50/v56/v60 dBm is single-cell only. v22/v35/v36/v40/v41 are FIXED "
         "4-slot cell arrays (120/124/128/132/140 B; v35 + v36 measured on real multi-cell "
         "records, v22/v41 inferred). v48 also exposes valid_rx (sp+6) and "
-        "SFN/SubFN (sp+16), byte-joined 21/21 against SCAT. SCAT does not "
-        "decode v59. Records shorter than their declared subpacket size return "
+        "SFN/SubFN (sp+16), byte-joined 21/21 against the black-box oracle. "
+        "Records shorter than their declared subpacket size return "
         "None (registry warning)."
     ),
     source_url="",

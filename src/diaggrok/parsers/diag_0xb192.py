@@ -135,7 +135,7 @@ LOG_LTE_ML1_NEIGHBOR_CELL_MEAS = 0xB192
 #    (0xB195/0x18AB) instead.
 #  * QENG="neighbourcell" reports ONE RSRQ per neighbor, not a per-Rx-antenna
 #    split. So it grounds the combined RSRQ but CANNOT by itself validate the
-#    rsrq_rx0 vs rsrq_rx1 antenna split — that needs a per-Rx source (QMI/SCAT)
+#    rsrq_rx0 vs rsrq_rx1 antenna split — that needs a per-Rx source (QMI)
 #    and is left as a separate, weaker grounding (status=hypothesis, noted).
 # Subpacket ids (walk-order is always request(26) then response(27), n=55521).
 _REQUEST_SP_ID = 26

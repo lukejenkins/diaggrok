@@ -14,6 +14,7 @@ Also known as: Technology SCL, LOG_GNSS_CD_DATABASE_REPORT
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from struct import unpack_from
 from typing import Any
@@ -243,6 +244,10 @@ class Diag0x147B:
     gps_week: int
     gps_ms: int
     raw: bytes
+    # v3 (MDM9615) only: the Cell-DB position block, None on other versions.
+    cd_lat_deg: float | None = None
+    cd_lon_deg: float | None = None
+    cd_alt_m: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -252,6 +257,9 @@ class Diag0x147B:
             'f_count': self.f_count,
             'gps_week': self.gps_week,
             'gps_ms': self.gps_ms,
+            'cd_lat_deg': self.cd_lat_deg,
+            'cd_lon_deg': self.cd_lon_deg,
+            'cd_alt_m': self.cd_alt_m,
             'payload_size': len(self.raw),
         }
 
@@ -263,7 +271,7 @@ class Diag0x147B:
 # than silently mis-parsing a future-firmware layout that reuses a known
 # version byte at a new length (size-invariance is not format-invariance).
 # Mirrors the _VERSION_TO_SIZE gate in the sibling 0x1478 parser.
-_VERSION_TO_SIZE = {0x00: 183, 0x08: 445, 0x09: 503, 0x0b: 535, 0x0e: 844, 0x12: 1011,
+_VERSION_TO_SIZE = {0x00: 183, 0x03: 215, 0x08: 445, 0x09: 503, 0x0b: 535, 0x0e: 844, 0x12: 1011,
                     0x15: 2248, 0x17: 2464, 0x18: 2472, 0x1c: 2635}
 
 # Header field offsets are version-dependent. The legacy layout (v0..v18) packs
@@ -316,10 +324,21 @@ _VERSION_TO_SIZE = {0x00: 183, 0x08: 445, 0x09: 503, 0x0b: 535, 0x0e: 844, 0x12:
 # enum).
 #   version: (f_count_off, gps_week_off, gps_ms_off)
 _HEADER_OFFSETS = {
-    0x00: (1, 5, 7), 0x08: (1, 5, 7), 0x09: (1, 5, 7), 0x0b: (1, 5, 7),
+    0x00: (1, 5, 7), 0x03: (1, 5, 7), 0x08: (1, 5, 7), 0x09: (1, 5, 7), 0x0b: (1, 5, 7),
     0x0e: (1, 5, 7), 0x12: (1, 5, 7),
     0x15: (3, 7, 9), 0x17: (3, 7, 9), 0x18: (3, 7, 9), 0x1c: (3, 7, 9),
 }
+#   * v3 (0x03, MDM9615 Sierra EM7355, 215 B): the legacy layout. No capture
+#     has GPS time, so the header is sentinel-only: gps_week reads 0xFFFF ==
+#     the plaintext mc_gnssmeasreport.c 'Gps_MeasBlk .. Wk 65535' on 79/79,
+#     and f_count / gps_ms read 0 (no Cell-DB time trigger fired). The body
+#     carries the Cell-DB position: f64 radian lat @33 / lon @41 and f64
+#     altitude (m) @49 == the tle_log.c:562 'TPC: Lat:%f, Lon:%f, Alt:%f'
+#     print with Sub:0 (the TLE position, not the Sub:1 placeholder) on 79/79
+#     records, and 0/59 match the previous TLE position after the one
+#     position update in the corpus. Byte 27 reads 18 (leap seconds,
+#     CANDIDATE); f32 @57 grows with time and resets on a TLE position update,
+#     but does not equal the printed Punc (CANDIDATE horizontal uncertainty).
 #   * v28 (0x1c, SDX72 Inseego FX4200, 2635 B): the shifted layout again —
 #     (f_count, gps_week, gps_ms) == mc_gnssmeasreport.c:7113 "L1Gps_MBlk(1Hz)
 #     .. FC ..,Wk ..,Ms .." 1333/1344 (rest: pe_MeGnssClockPut epochs); the
@@ -338,11 +357,11 @@ _HEADER_OFFSETS = {
     name="0x147B",
     primary_issue=None,
     description="GNSS clock/cell database report; version-dependent header (legacy 11-byte v0/v8..18; +2-shifted 13-byte v21/v23/v24/v28) with f_count+gps_week+gps_ms decoded; body preserved as raw for ongoing RE",
-    version=10,
+    version=11,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="The header (version, f_count, gps_week, gps_ms) is decoded on nine chipset-generation versions: a legacy 11-byte header (v0 MDM9600, v8 MDM9x30, v9 MDM9x07, v11 SDX20/MDM9x50/MDM9207, v14 SDX24, v18 SDX55) and a 13-byte header shifted by +2 behind a u16 at [1:3] (v21 SDX65, v23 SDX62, v24 SDX72 T99W640, v28 SDX72 FX4200). On v8, v11, v14, v18, v23, v24 and v28, f_count, gps_week and gps_ms equal the firmware's own Cell-DB and measurement-block F3 prints (cd_task.c 'consolidated NF report [Fcount=..]', cd_utils.c 'PE: Deliver PQWP [GpsWk .. GpsMs ..]', mc_gnssmeasreport.c 'Gps_MeasBlk .. FC, Wk, Ms', mgp_pe_api 'PE: Slow Clock Time', tle_ptm_mgr.cpp 'Slowclock Update') with record-level exact matches across MDM9207, MDM9x30, MDM9250, SDX20, SDX24, SDX55, SDX62 and SDX72 captures; v11 (wk,ms) also equals the 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C payload. Versions without F3 in the available captures are grounded externally: v9 decoded UTC matches an LG290P reference receiver, the modem's NMEA RMC and AT+QGPSLOC seconds; v0 matches AT!GPSLOC GPS time (its gps_week is WNRO-rolled by 1024); v21 (wk,ms) equals the co-captured 0x1478. f_count on v0, v9 and v21 is decoded by structural transfer only. On the shifted versions f_count is u32@3, not u32@1. Version/size pairs are checked over a 60K-record corpus walk. The log name is cross-checked against an external MIT-licensed reference that does not decode the body. The body is not decoded.",
+    source_detail="The header (version, f_count, gps_week, gps_ms) is decoded on eleven chipset-generation versions: a legacy 11-byte header (v0 MDM9600, v3 MDM9615, v8 MDM9x30, v9 MDM9x07, v11 SDX20/MDM9x50/MDM9207, v14 SDX24, v18 SDX55) and a 13-byte header shifted by +2 behind a u16 at [1:3] (v21 SDX65, v23 SDX62, v24 SDX72 T99W640, v28 SDX72 FX4200). On v8, v11, v14, v18, v23, v24 and v28, f_count, gps_week and gps_ms equal the firmware's own Cell-DB and measurement-block F3 prints (cd_task.c 'consolidated NF report [Fcount=..]', cd_utils.c 'PE: Deliver PQWP [GpsWk .. GpsMs ..]', mc_gnssmeasreport.c 'Gps_MeasBlk .. FC, Wk, Ms', mgp_pe_api 'PE: Slow Clock Time', tle_ptm_mgr.cpp 'Slowclock Update') with record-level exact matches across MDM9207, MDM9x30, MDM9250, SDX20, SDX24, SDX55, SDX62 and SDX72 captures; v11 (wk,ms) also equals the 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C payload. Versions without F3 in the available captures are grounded externally: v9 decoded UTC matches an LG290P reference receiver, the modem's NMEA RMC and AT+QGPSLOC seconds; v0 matches AT!GPSLOC GPS time (its gps_week is WNRO-rolled by 1024); v21 (wk,ms) equals the co-captured 0x1478. f_count on v0, v9 and v21 is decoded by structural transfer only. On the shifted versions f_count is u32@3, not u32@1. Version/size pairs are checked over a 60K-record corpus walk. The log name is cross-checked against an external MIT-licensed reference that does not decode the body. On v3 (MDM9615) the Cell-DB position (f64 radian lat/lon @33/@41, f64 altitude @49) equals the tle_log.c TPC Lat/Lon/Alt print on 79/79 records. The body is otherwise not decoded.",
     source_url="",
     # fields_parsed/fields_identified are intentionally unset: the body
     # region is still preserved as ``raw``, so an equal-value declaration
@@ -370,7 +389,7 @@ _HEADER_OFFSETS = {
     # gps_ms remain undeclared because they are time-varying (no enum/range
     # fits).
     field_invariants={
-        "version": {"enum": [0, 8, 9, 11, 14, 18, 21, 23, 24, 28]},
+        "version": {"enum": [0, 3, 8, 9, 11, 14, 18, 21, 23, 24, 28]},
     },
     # timebase_roles=("absolute-time", "ts-anchor"). Per-code, cross-chipset
     # evidence:
@@ -413,6 +432,7 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
     docstring for the full version/size matrix):
 
     - MC7700  MDM9600: v=0,  183 B (gps_week is the 1024-rolled week)
+    - EM7355  MDM9615: v=3,  215 B (+ Cell-DB position lat/lon/alt)
     - MC7455  MDM9x30: v=8,  445 B
     - EP06A   MDM9240: v=9,  503 B
     - EG18-NA SDX20-V2: v=11, 535 B
@@ -439,7 +459,7 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
     if len(data) < 13:
         return None
     # Layer-1 version gate.
-    if data[0] not in (0, 8, 9, 11, 14, 18, 21, 23, 24, 28):
+    if data[0] not in (0, 3, 8, 9, 11, 14, 18, 21, 23, 24, 28):
         return None
     # Layer-1 per-version size gate. The `not in` form above keeps the
     # version gate visible to static audits; this is the semantic
@@ -449,6 +469,10 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
         return None
     # Version-aware header offsets — v21/v23/v24 shift the header by +2.
     fc_off, wk_off, ms_off = _HEADER_OFFSETS[data[0]]
+    cd_lat = cd_lon = cd_alt = None
+    if data[0] == 0x03:
+        lat_rad, lon_rad, cd_alt = unpack_from('<ddd', data, 33)
+        cd_lat, cd_lon = math.degrees(lat_rad), math.degrees(lon_rad)
     return Diag0x147B(
         log_time=log_time,
         version=data[0],
@@ -456,4 +480,7 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
         gps_week=unpack_from('<H', data, wk_off)[0],
         gps_ms=unpack_from('<I', data, ms_off)[0],
         raw=data,
+        cd_lat_deg=cd_lat,
+        cd_lon_deg=cd_lon,
+        cd_alt_m=cd_alt,
     )

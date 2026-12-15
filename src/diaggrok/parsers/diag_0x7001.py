@@ -65,8 +65,8 @@ There is no embedded ASN.1 RRC PDU
 it would be pointless. Four independent lines of evidence (an RM520N-GL
 capture):
 
-1. **Reference decoders don't touch it.** QCSuper and SCAT — the open-source
-   LTE RRC OTA decoders — have no handling for 0x7001; they decode the real
+1. **Reference decoders don't touch it.** The black-box oracle's
+   open-source LTE RRC OTA decoders have no handling for 0x7001; they decode the real
    LTE RRC OTA log ``0xB0C0`` only. (0xB0C0 is co-present in the same
    capture, 116 records — that is where the genuine ASN.1 RRC PDUs live.)
 2. **TAC is byte-aligned at a fixed offset (96).** A uPER-packed SIB1
@@ -92,7 +92,7 @@ The **serving/broadcast PLMN sits byte-aligned at FE08 offset 15-17 as a
 are a constant-looking config region. Multi-source verified on a registered
 RM520N-GL drive capture (Verizon):
   * **AT+COPS** ``"Verizon Wireless"`` / numeric ``31148`` (on-modem ground truth)
-  * **SCAT** decoding the real RRC ``0xB0C0`` SIB1 → ``MCC: 311, MNC: 480``
+  * **black-box oracle** decoding the real RRC ``0xB0C0`` SIB1 → ``MCC: 311, MNC: 480``
   * **FE08 @15 bytes** ``13 01 84`` → TBCD MCC 311 / MNC 480 (60/64 FE08 records)
   * **firmware F3** ``mmgsdi_ss_event.c:1113 "PLMN: 0x130014"`` (the exact TBCD
     dword) + ``tle_base.cpp:104 "MCC:310, MNC:260, TAC:<tac>, ..."``
@@ -114,7 +114,7 @@ carries only the TAC (at offset 64, the same offset split as ``tac`` vs
 MCC/MNC on SDX55/SDX62 modems (RM500Q, RM520N-GL, M2000, FN980, EM9190) but
 NOT on SDX20 modems (LM960, EG18).
 
-**Decodable content (SDX55/SDX62, verified against AT/QMI/SCAT/F3):**
+**Decodable content (SDX55/SDX62, verified against AT/QMI/oracle/F3):**
 * ``mcc`` + ``mnc`` (@15-17, FE08 SIB1 subtype) - broadcast PLMN.
 * ``serving_earfcn`` (@82) + ``serving_band`` — the real serving LTE EARFCN on
   the FE03 serving-cell event (@82 == QMI serving EUTRA ARFCN 1000). The
@@ -239,7 +239,7 @@ class Diag0x7001:
                              # 3GPP TS 24.008 TBCD PLMN @ FE08 offset 15-17, decoded ONLY on the
                              # SIB1 event subtype (pkt_type 0xFE08 AND byte6==0x0A).
                              # Multi-source verified on a registered RM520N-GL capture:
-                             # AT+COPS "Verizon Wireless"/31148 == SCAT 0xB0C0 SIB1 (MCC
+                             # AT+COPS "Verizon Wireless"/31148 == oracle 0xB0C0 SIB1 (MCC
                              # 311/MNC 480) == FE08 @15 bytes 13 01 84 == firmware F3 print
                              # mmgsdi_ss_event.c:1113 "PLMN: 0x130014" / tle_base.cpp:104
                              # "MCC:310, MNC:260 ...". None when not a SIB1 event or PLMN absent.
@@ -281,7 +281,7 @@ class Diag0x7001:
 @register(LOG_LTE_RRC_OTA_SDX20, domain="rrc",
     primary_issue=None,
     name="0x7001",
-    description="Compact RRC decoded-event records (LOG_UMTS_CALL_FLOW_ANALYSIS struct, no embedded ASN.1). Decodes broadcast PLMN (mcc/mnc) + TAC from FE08 SIB1 events, plus serving/measured EARFCN. F3-grounded v0xa1: mcc/mnc == firmware PLMN prints on 181/181 captures, tac_off96 printed verbatim on 102/135. mcc/mnc multi-source verified (AT+COPS == SCAT 0xB0C0 SIB1 == FE08 bytes == firmware F3 'PLMN: 0x130014') on a registered RM520N-GL. tac_off96 is the SIB1-read cell's broadcast TAC, valid regardless of camp state. PCI + 28-bit cellIdentity are structurally absent (use 0xB193/0xB0C0).",
+    description="Compact RRC decoded-event records (LOG_UMTS_CALL_FLOW_ANALYSIS struct, no embedded ASN.1). Decodes broadcast PLMN (mcc/mnc) + TAC from FE08 SIB1 events, plus serving/measured EARFCN. F3-grounded v0xa1: mcc/mnc == firmware PLMN prints on 181/181 captures, tac_off96 printed verbatim on 102/135. mcc/mnc multi-source verified (AT+COPS == oracle 0xB0C0 SIB1 == FE08 bytes == firmware F3 'PLMN: 0x130014') on a registered RM520N-GL. tac_off96 is the SIB1-read cell's broadcast TAC, valid regardless of camp state. PCI + 28-bit cellIdentity are structurally absent (use 0xB193/0xB0C0).",
     version=23,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
@@ -457,7 +457,7 @@ def parse_0x7001(log_time: int, data: bytes) -> Diag0x7001 | None:
         # ONLY on the SIB1 event subtype (byte[6]/`pci` == 0x0A); the sibling
         # FE08 event (byte[6]==0x07, info_id 0xCAC/0xDC4) puts non-PLMN struct
         # bytes at offset 15 that would otherwise decode to a bogus operator
-        # (MCC 703/503). Multi-source verified (AT+COPS == SCAT 0xB0C0 SIB1 ==
+        # (MCC 703/503). Multi-source verified (AT+COPS == oracle 0xB0C0 SIB1 ==
         # FE08 bytes == firmware F3 "PLMN: 0x130014").
         if pci == _FE08_SIB1_SUBTYPE and len(data) >= _PLMN_OFFSET + 3:
             decoded = _decode_tbcd_plmn(data[_PLMN_OFFSET:_PLMN_OFFSET + 3])

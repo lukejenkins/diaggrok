@@ -4,16 +4,20 @@ NR RRC Over-The-Air message log — the NR equivalent of LTE's 0xB0C0.
 Contains ASN.1 PER-encoded NR RRC messages (SIB1, RRC Setup/Reconfiguration,
 measurement reports, etc.).
 
-Header layout follows SCAT's ``diagnrlogparser.parse_nr_rrc`` (used as a
-validation reference only). byte[5] is ``rrc_rel_min`` (release minor), not a
+Header layout derived from record bytes in a clean room:
+record_len == header_len + msg_length on
+every sampled record of every version, PCI == the same record's
+measurementReport serving physCellId 600/600, NR-ARFCN among the network's
+configured SSB frequencies. byte[5] is ``rrc_version_raw`` (one value per wire
+version, read as the TS 38.331 version y.z nibbles of <release>.y.z), not a
 channel type; the channel discriminator is ``pdu_id`` at a version-keyed
 offset (byte[17] on v9, byte[16] on v12/v14, byte[24] on v17+).
 
 Version 9 layout (SDX55 / RM500Q, Rel-15):
     [0:4]   u32  version (9)
-    [4]     u8   rrc_release (15)         (SCAT: rrc_rel_maj)
-    [5]     u8   rrc_rel_min              (not a channel type)
-    [6]     u8   bearer_id                (SCAT: rbid)
+    [4]     u8   rrc_release (15)
+    [5]     u8   rrc_version_raw              (not a channel type)
+    [6]     u8   bearer_id                (0xff BCH, 0 common, 1/2 SRB1/SRB2)
     [7:9]   u16  physical_cell_id
     [9:13]  u32  nr_arfcn
     [13:17] u32  sfn_subfn (LE u32; SFN in bits 16..25, subframe in 3..6)
@@ -46,12 +50,12 @@ sfn_subfn bit packing (timestamp-proven per version):
 Version 17 layout (SDX62 RM520N, Rel-16):
     [0:4]   u32  version (17)
     [4]     u8   rrc_release (16)
-    [5]     u8   rrc_rel_min
+    [5]     u8   rrc_version_raw
     [6]     u8   bearer_id
     [7:9]   u16  physical_cell_id
     [9:17]  u64  cell_global_id (60-bit NCGI of the camped serving cell:
                   PLMN-Identity in the high 24 bits, 36-bit NCI in the low
-                  bits — see decode_ncgi; SCAT decodes it as a bitstring)
+                  bits — see decode_ncgi)
     [17:21] u32  nr_arfcn
     [21:24] u24  sfn_subfn (3 bytes)
     [24]    u8   pdu_id                   (channel discriminator)
@@ -67,16 +71,14 @@ Version 19 layout (0x13, SDX62 Orbic R562L5 v1.0.85, Rel-16):
     on exactly the BCCH-BCH records, NCGI zero only on some BCCH records,
     sib_mask 2 at byte 25 on SIB1 and at byte 26 on SI). sfn_subfn packs
     like the other 3-byte versions (SFN bits 9..18, subframe bits 3..6),
-    proven on the diag timestamp. Channel map: the pre-MCCH group shared
-    with v17; standalone SIB2/4/5 on v17's pdu_ids 15/17/18. The corpus is
-    rayhunter recordings, so no F3 and no 0x60 events ride alongside.
+    proven on the diag timestamp. Channel map: v17's numbering (pdu_id 1 / 2 / 5
+    observed); standalone SIB2/4/5 on v17's pdu_ids 15/17/18. The corpus is
+    recordings from an on-device DIAG logger, so no F3 and no 0x60 events ride alongside.
 
 Version 26 layout (SDX72 RG650V, Rel-17):
     Same as v17 through msg_length, plus 4 reserved bytes inserted between
-    msg_length and msg_data — header grows 31→35. Observed at zero across
-    the v26 corpus; SCAT's v23/v24/v26 struct exposes them as
-    ``unk1/unk2/unk3/segment_id`` (RRC segmentation — segment_id values 1-7
-    indicate a chunked PDU). Not interpreted here, but kept raw as
+    msg_length and msg_data — header grows 31→35. Zero on every sampled
+    v23/v26 record (4300/4300). Not interpreted here, but kept raw as
     ``reserved_raw`` (v30): until v29 the parser read past them, so they were
     the one header region an accepted record did not surface.
 
@@ -89,11 +91,11 @@ Version 7 (early Rel-15) is not declared: no capture in the corpus carries
 pkt_ver 7, so it has no ground truth, and a v7 record returns None (registry
 WARN + tally). For re-admission against a real capture: four records rendered
 by a vendor decoder put v7 at the v9 byte positions (24-byte header,
-msg_length at offset 22, pdu_id at byte[17]) with byte[5] (``rrc_rel_min``)
+msg_length at offset 22, pdu_id at byte[17]) with byte[5] (``rrc_version_raw``)
 constant 0x41; their pdu_id matches the v9 map for BCCH-BCH (1) and
 RRC-RECONF-COMPLETE (10) but a RADIO_BEARER_CONFIG record carries the
 unmapped 24, so the v7 channel discriminator appears to sit in the DLF outer
-header rather than the payload. SCAT does not handle pkt_ver 7. Re-admitting
+header rather than the payload. Re-admitting
 it means adding 7 back to the _HEADER_SIZE / offset tables (24 / 22 / 17 /
 13 / 18), the rrc_type_map table (the v9 map) and the version enum.
 
@@ -164,66 +166,50 @@ _SFN_SHIFT = {9: 16, 12: 9, 14: 9, 17: 9, 19: 9, 23: 9, 26: 9}
 _SUBFRAME_SHIFT = 3
 _SUBFRAME_VERSIONS = frozenset({9, 12, 14, 17, 19, 23})
 
-# SCAT's pdu_id → channel name maps, keyed by parser version. Five distinct
-# tables in SCAT (rrc_type_map for pkt_ver in 0x09/0x0c, 0x0e, 0x11/0x13,
-# 0x14/0x17/0x18, 0x1a). The maps differ: pdu_id=5 is PCCH on
-# 0x09/0x0c/0x0e/0x11/0x13 but MCCH on 0x14/0x17/0x18/0x1a; PCCH shifts to 6
-# in the latter group. v26 (0x1a) also shifts RRC-RECONF/RRC-RECONF-COMPLETE
-# from 9/10 to 11/12.
-_RRC_TYPE_MAP_PRE_MCCH = {
-    1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
-    5: 'PCCH', 6: 'UL-CCCH', 7: 'UL-CCCH1', 8: 'UL-DCCH',
-    9: 'RRC-RECONF', 10: 'RRC-RECONF-COMPLETE',
-}
-# v12 adds pdu_id 25: the bare NR RadioBearerConfig of an EN-DC SCG add. On
-# the FT980M mmWave camp each of the 3 records equals, byte for byte and in
-# order, the nr-RadioBearerConfig2-r15 octet string of the LTE
-# RRCConnectionReconfiguration that carried it (qcsuper's lte-rrc decode),
-# next to the nr-SecondaryCellGroupConfig-r15 that equals the pdu_id 9
-# record logged just before it. Other versions are not proven, so they keep
-# 25 unmapped.
-_RRC_TYPE_MAP_V12 = {**_RRC_TYPE_MAP_PRE_MCCH, 25: 'RADIO-BEARER-CONFIG'}
-_RRC_TYPE_MAP_V26 = {
-    1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
-    5: 'MCCH', 6: 'PCCH', 7: 'UL-CCCH', 8: 'UL-CCCH1', 9: 'UL-DCCH',
-    11: 'RRC-RECONF', 12: 'RRC-RECONF-COMPLETE',
-}
-# 0x14/0x17/0x18 group (v23 = 0x17, SDX72): same MCCH insertion as v26
-# (MCCH@5, PCCH@6, shifting the DL/UL channels by +1 vs the pre-MCCH group),
-# but WITHOUT the v26 RRC-RECONF/COMPLETE shift to 11/12 (existing behavioral
-# note above). The corpus exercises pdu_id {1,2,6} here → BCCH-BCH /
-# BCCH-DL-SCH / PCCH; pdu_id 7-9 follow the same MCCH-shifted order as v26.
-# RRC-RECONF/COMPLETE position is not yet corpus-grounded for this group (no
-# pdu_id>=10 records observed) — deliberately omitted so an unmapped pdu_id
-# renders the empty unmapped signal rather than a guessed label.
-_RRC_TYPE_MAP_MCCH_NOSHIFT = {
-    1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
-    5: 'MCCH', 6: 'PCCH', 7: 'UL-CCCH', 8: 'UL-CCCH1', 9: 'UL-DCCH',
-}
-# Parser-version → rrc_type_map. v7 piggybacks on v9 (SCAT does not parse
-# pkt_ver=7). v7 is not declared — _HEADER_SIZE rejects it before this map is
-# consulted — but its key stays here because the map is mirrored in a shared
-# enrichment table that is checked for parity with this one.
+# pdu_id -> channel name, per wire version. Clean-room derived from record
+# bytes. Each
+# entry is pinned by (a) a byte-identical join of the record's PDU to a
+# black-box oracle GSMTAP frame and (b) a strict UPER round trip
+# (encode(decode(pdu)) == pdu) under that channel's TS 38.331 top-level type,
+# on a 62-capture / 7,505-record sample stratified over every wire version.
+# Containers: RRC-RECONF / RRC-RECONF-COMPLETE are the bare NR
+# RRCReconfiguration / RRCReconfigurationComplete (the Complete's transaction
+# id equals the preceding Reconfiguration's, 64/64 on v17);
+# RADIO-BEARER-CONFIG is a bare NR RadioBearerConfig (exact round trip).
+# Only ids observed on the wire are listed; an unlisted id renders the empty
+# unmapped signal rather than a guessed label. The table changes between
+# versions: PCCH is 5 up to v19 and 6 on v23/v26, UL-CCCH 6 vs 7, UL-DCCH 8 vs 9.
+# A whole-corpus census (924 captures, 392,054 records) added v9 25,
+# v12 1, v14 9/28, v23 11/36 and v26 11. Ids carrying 1-octet PDUs that only
+# fit as a Complete (v9 10, v14 10, v23 12, v26 12) and v9 9/24 stay unmapped.
 _RRC_TYPE_MAPS = {
-    7: _RRC_TYPE_MAP_PRE_MCCH,
-    9: _RRC_TYPE_MAP_PRE_MCCH,
-    12: _RRC_TYPE_MAP_V12,
-    14: _RRC_TYPE_MAP_PRE_MCCH,
-    17: _RRC_TYPE_MAP_PRE_MCCH,
-    # v19 (0x13) shares the 0x11/0x13 group with v17. Observed on R562L5
-    # (idle only, no SIM): pdu_id 1 / 2 / 5 = BCCH-BCH / BCCH-DL-SCH / PCCH,
-    # each PDU dissecting clean in stock tshark nr-rrc.<channel>.
-    # pdu_id 3/4/6-10 (CCCH/DCCH, RRC-RECONF) are INFERRED from v17: no
-    # connected-mode v19 record exists yet.
-    19: _RRC_TYPE_MAP_PRE_MCCH,
-    23: _RRC_TYPE_MAP_MCCH_NOSHIFT,
-    26: _RRC_TYPE_MAP_V26,
+    9: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
+        5: 'PCCH', 6: 'UL-CCCH', 8: 'UL-DCCH', 25: 'RADIO-BEARER-CONFIG'},
+    # v12: pdu_id 25 is also tied, byte for byte, to the nr-RadioBearerConfig2
+    # octet string of the LTE RRCConnectionReconfiguration that carried it on
+    # an FT980M EN-DC camp (3 records, next to the pdu_id 9 record).
+    12: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 5: 'PCCH', 8: 'UL-DCCH', 9: 'RRC-RECONF',
+         10: 'RRC-RECONF-COMPLETE', 25: 'RADIO-BEARER-CONFIG'},
+    14: {1: 'BCCH-BCH', 5: 'PCCH', 9: 'RRC-RECONF', 10: 'RRC-RECONF-COMPLETE',
+         28: 'RADIO-BEARER-CONFIG'},
+    17: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
+         5: 'PCCH', 6: 'UL-CCCH', 8: 'UL-DCCH', 9: 'RRC-RECONF',
+         10: 'RRC-RECONF-COMPLETE', 29: 'RADIO-BEARER-CONFIG'},
+    # v19 (R562L5, idle only): pdu_id 5 is PCCH on our own evidence too, each
+    # PDU dissecting clean in stock tshark nr-rrc.pcch.
+    19: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 5: 'PCCH'},
+    23: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
+         6: 'PCCH', 7: 'UL-CCCH', 9: 'UL-DCCH', 11: 'RRC-RECONF',
+         36: 'RADIO-BEARER-CONFIG'},
+    26: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
+         6: 'PCCH', 7: 'UL-CCCH', 9: 'UL-DCCH', 11: 'RRC-RECONF',
+         36: 'RADIO-BEARER-CONFIG'},
 }
 
 
 # Standalone SIB records. Some firmware logs each SIB it
 # acquires as its own 0xB821 record — the bare SIB SEQUENCE, with no
-# BCCH-DL-SCH / systemInformation wrapper — on a pdu_id outside SCAT's channel
+# BCCH-DL-SCH / systemInformation wrapper — on a pdu_id outside the channel
 # map. Proven per version from the wire: each standalone payload is a
 # bit-substring of a same-capture systemInformation message, and the 4 bits
 # before it are the sib-TypeAndInfo CHOICE tag naming the SIB (sib2=000,
@@ -239,7 +225,11 @@ _RRC_TYPE_MAPS = {
 # one PCI on both 501390 and 521310), and all 4+4 with a matching SI decode
 # equal it object-for-object. v23 numbering is v17's plus 4.
 _STANDALONE_SIB_PDU_IDS: dict[int, dict[int, str]] = {
+    # v12 / v19 SIB2 and SIB5 re-confirmed by the census SIB join.
     12: {14: 'SIB2', 16: 'SIB4', 17: 'SIB5'},
+    # v17 / v23: confirmed by the clean-room SIB content join (v17 17 =
+    # SIB4 3/3 byte-identical, v23 19 = SIB2 2/2, v23 21 = SIB4 2/2; no record
+    # matched a different SIB).
     17: {15: 'SIB2', 17: 'SIB4', 18: 'SIB5'},
     # v19 keeps v17's numbering: 4 records each on R562L5, each dissecting
     # clean as stock tshark nr-rrc.sib2/4/5 (pdu_id 15 forced as SIB4 is 4/4
@@ -247,6 +237,10 @@ _STANDALONE_SIB_PDU_IDS: dict[int, dict[int, str]] = {
     # same-capture systemInformation message.
     19: {15: 'SIB2', 17: 'SIB4', 18: 'SIB5'},
     23: {19: 'SIB2', 21: 'SIB4', 22: 'SIB5'},
+    # v26 (RG650V-NA): each payload is byte-identical to that SIB re-encoded
+    # alone from a same-capture systemInformation (SIB2 106, SIB3 10, SIB4 102,
+    # SIB5 102 records), clean-room derivation.
+    26: {19: 'SIB2', 20: 'SIB3', 21: 'SIB4', 22: 'SIB5'},
 }
 
 
@@ -254,8 +248,8 @@ def pkt_ver_to_channel_name(pkt_ver: int, pdu_id: int) -> str:
     """Resolve (pkt_ver, pdu_id) → 3GPP TS 38.331 channel name.
 
     Returns the channel-class name (``BCCH-BCH`` / ``BCCH-DL-SCH`` / ``DL-CCCH``
-    / ``DL-DCCH`` / ``PCCH`` / etc.) per SCAT's pkt_ver-keyed rrc_type_map
-    tables. Returns an empty string when pkt_ver is unsupported or pdu_id is
+    / ``DL-DCCH`` / ``PCCH`` / etc.) per the wire-derived, version-keyed
+    ``_RRC_TYPE_MAPS``. Returns an empty string when pkt_ver is unsupported or pdu_id is
     outside the map for that version — callers must treat empty as the
     unmapped signal (the parser does this in ``channel_name``).
     """
@@ -379,7 +373,7 @@ def decode_ncgi(cell_global_id: Optional[int]) -> Optional[tuple[str, str, int]]
 
     Returns ``None`` for a zero/absent id or when the PLMN nibbles are not
     valid BCD digits (so an unexpected layout yields no fabricated PLMN
-    rather than garbage). Verified against SCAT and an AT network scan on
+    rather than garbage). Verified against the black-box oracle and an AT network scan on
     RM520N-GL SDX62: cgi <plmn><nci> (PLMN 311/480) →
     MCC 311 / MNC 480 / NCI <nci> (Verizon n5).
     """
@@ -407,9 +401,9 @@ class Diag0xB821:
     """Parsed NR5G RRC OTA message."""
     log_time: int
     version: int
-    rrc_release: int                # byte[4], SCAT rrc_rel_maj
-    rrc_rel_min: int                # byte[5], release minor (not a channel type)
-    bearer_id: int                  # SCAT rbid
+    rrc_release: int                # byte[4], 3GPP release (15/16/17)
+    rrc_version_raw: int                # byte[5], release minor (not a channel type)
+    bearer_id: int                  # byte[6], signalling radio bearer
     pci: int
     arfcn: int
     # System frame number (0..1023) and subframe (0..9, 1 ms) from
@@ -449,8 +443,8 @@ class Diag0xB821:
     ncgi_mcc: str = ""
     ncgi_mnc: str = ""
     ncgi_nci: Optional[int] = None
-    # Channel-class label resolved from (version, pdu_id) via SCAT's
-    # pkt_ver-keyed rrc_type_map. Empty when pdu_id is unmapped — downstream
+    # Channel-class label resolved from (version, pdu_id) via the
+    # wire-derived _RRC_TYPE_MAPS. Empty when pdu_id is unmapped — downstream
     # tooling treats empty as the unmapped signal.
     channel_name: str = ""
     # ASN.1 c1 CHOICE index decoded from the leading bits of msg_data. None
@@ -636,15 +630,15 @@ class Diag0xB821:
 
     @property
     def channel_type(self) -> int:
-        """Deprecated alias for ``rrc_rel_min`` (byte[5]).
+        """Deprecated alias for ``rrc_version_raw`` (byte[5]).
 
         byte[5] was once exposed as ``channel_type`` and read as the channel
-        discriminator; it is ``rrc_rel_min`` per SCAT's NR RRC OTA parser. New consumers should
-        read ``rrc_rel_min`` (raw byte) or ``channel_name`` (resolved
+        discriminator; it is the per-version ``rrc_version_raw`` byte. New consumers should
+        read ``rrc_version_raw`` (raw byte) or ``channel_name`` (resolved
         channel-class label) instead. Scheduled for removal once downstream
         callers have migrated.
         """
-        return self.rrc_rel_min
+        return self.rrc_version_raw
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -652,18 +646,18 @@ class Diag0xB821:
             'log_time': self.log_time,
             'version': self.version,
             'rrc_release': self.rrc_release,
-            'rrc_rel_min': self.rrc_rel_min,
+            'rrc_version_raw': self.rrc_version_raw,
             # byte[5] is the NR RRC ASN.1 version packed as major / minor
             # nibbles (0x90 -> 15.9.0, 0x60 -> 16.6.0, 0x40 -> 17.4.0); it is
             # the same triple 0xB0C0 carries at bytes [3]/[4] from v25 on, on
-            # the same capture. The raw byte stays in rrc_rel_min.
-            'rrc_ver_major': self.rrc_rel_min >> 4,
-            'rrc_ver_minor': self.rrc_rel_min & 0x0F,
-            'rrc_version': (f"{self.rrc_release}.{self.rrc_rel_min >> 4}"
-                            f".{self.rrc_rel_min & 0x0F}"),
+            # the same capture. The raw byte stays in rrc_version_raw.
+            'rrc_ver_major': self.rrc_version_raw >> 4,
+            'rrc_ver_minor': self.rrc_version_raw & 0x0F,
+            'rrc_version': (f"{self.rrc_release}.{self.rrc_version_raw >> 4}"
+                            f".{self.rrc_version_raw & 0x0F}"),
             # Deprecated alias for one release. Same value as
-            # rrc_rel_min; will be removed once downstream consumers migrate.
-            'channel_type': self.rrc_rel_min,
+            # rrc_version_raw; will be removed once downstream consumers migrate.
+            'channel_type': self.rrc_version_raw,
             'bearer_id': self.bearer_id,
             'pci': self.pci,
             'earfcn': self.arfcn,
@@ -873,7 +867,7 @@ def _decode_outer_choice(
 @register(LOG_NR5G_RRC_OTA_MSG, domain="rrc",
     name="0xB821",
     description="NR5G RRC Over-The-Air message with ASN.1 PER-encoded content",
-    version=31,
+    version=32,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -882,21 +876,20 @@ def _decode_outer_choice(
         "serving cell), v12/v14/v17 (1,544-record corpus walk across EM9190 / "
         "RM500Q / RM520N-GL), v23 (T99W640) and v26 (RG650V SDX72; v17 plus 4 "
         "zero bytes before msg_data, header 31->35), verified at 100% by "
-        "header_size + msg_length == payload_len. Dispatch follows SCAT's "
-        "pkt_ver-keyed rrc_type_map and pdu_id at a version-keyed offset "
-        "(byte[17] v9, byte[16] v12/v14, byte[24] v17+); byte[5] is rrc_rel_min "
-        "(kept as a deprecated channel_type alias). v23 uses the MCCH-shifted "
-        "map without v26's RRC-RECONF shift. A record shorter than header_size "
+        "header_size + msg_length == payload_len. Dispatch follows a "
+        "wire-derived per-version pdu_id map (clean-room), pdu_id at a version-keyed offset "
+        "(byte[17] v9, byte[16] v12/v14, byte[24] v17+); byte[5] is rrc_version_raw "
+        "(kept as a deprecated channel_type alias). PCCH / UL-CCCH / UL-DCCH "
+        "move up one id on v23/v26. A record shorter than header_size "
         "+ msg_length returns None (registry WARN). The v17+ cell_global_id "
         "decodes to ncgi_mcc / ncgi_mnc / ncgi_nci (PLMN BCD high 24 bits + "
-        "36-bit NCI), validated against SCAT on RM520N-GL (Verizon n5 311/480 "
+        "36-bit NCI), validated against the black-box oracle on RM520N-GL (Verizon n5 311/480 "
         "NCI <nci>). "
         "Version-bound grounding: every extracted PDU dissects in stock tshark "
         "nr-rrc.<channel> with 0 malformed — v9 772/772 (3 SDX55 modules, 7 "
         "channels; PCCH 5G-S-TMSI and MIB fields A/B-equal), v12 1239/1239 (19 "
         "captures, EM9190 + FT980M; 142 SIB1 cellIdentity values identical "
-        "across 43 NR cells and 3 US carriers), v23 157/157 (T99W640; QCSuper "
-        "and SCAT yield no packets here), v26 7/7 (RG650V-NA). SIB1 "
+        "across 43 NR cells and 3 US carriers), v23 157/157 (T99W640), v26 7/7 (RG650V-NA). SIB1 "
         "cellIdentity == tshark cellIdentity >> 4 (the 4 UPER pad bits). "
         "Body decoders dispatched in-band on the payload's own outer CHOICE, "
         "each validated field-for-field against stock tshark nr-rrc unless "
@@ -929,12 +922,12 @@ def _decode_outer_choice(
         "proven per version against the diag timestamp: SFN*10 + subframe "
         "advances by the log_time delta on same-cell pairs (v12 819/820 within "
         "1 ms, median 24 us; v9 85/85, v17 114/118, v23 163/178); v26 subframe "
-        "is unproven (None). Header PCI/ARFCN equal SCAT's GSMTAPv3 tags on "
+        "is unproven (None). Header PCI/ARFCN equal the black-box oracle's GSMTAPv3 tags on "
         "822/825 byte-joined v12 records (the 3 misses are ambiguous MIB "
         "joins). v12 pdu_id 25 is a bare RadioBearerConfig, byte-equal to the "
         "carrying LTE nr-RadioBearerConfig2-r15 on 3/3 records. Still "
         "unmapped: v9 pdu_id 24/25 and v17 29. v19 (Orbic R562L5 SDX62, "
-        "rayhunter QMDL, idle only): v17 plus one zero byte before msg_data, "
+        "on-device QMDL recording, idle only): v17 plus one zero byte before msg_data, "
         "32 + msg_length == len on 602/602 records; its MIB / BCCH-DL-SCH / "
         "PCCH / standalone SIB2/4/5 PDUs dissect clean in stock tshark, SFN "
         "fits 233/233 same-cell timing pairs and subframe 18/18 of the pairs "
@@ -953,7 +946,7 @@ def _decode_outer_choice(
         # 7 RG650V SDX72 v26 records.
         # version is the u32-LE discriminator used to pick header layout.
         # rrc_release is 15 (Rel-15) on v7/v9/v12, 16 (Rel-16) on v14/v17,
-        # 17 (Rel-17) on v26. rrc_rel_min varies with firmware and is not
+        # 17 (Rel-17) on v26. rrc_version_raw varies with firmware and is not
         # an enum — no invariant. pdu_id is not an enum either (the map
         # itself is the validation surface; an unmapped pdu_id surfaces as
         # an empty channel_name).
@@ -982,9 +975,8 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
 
     Supports versions 9, 12, 14, 17, 19, 23, 26. Other versions (v7 included)
     return None.
-    Header dispatch is keyed on SCAT's pkt_ver-aware rrc_type_map and the
-    pdu_id at a version-keyed offset. byte[5] is ``rrc_rel_min`` (release
-    minor); the ``channel_type`` name for it survives only as a deprecated
+    Header dispatch is keyed on the wire-derived per-version pdu_id map and
+    the pdu_id at a version-keyed offset. byte[5] is ``rrc_version_raw``; the ``channel_type`` name for it survives only as a deprecated
     alias on the dataclass.
     """
     if len(data) < 4:
@@ -996,7 +988,7 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
         return None
 
     rrc_release = data[4]
-    rrc_rel_min = data[5]
+    rrc_version_raw = data[5]
     bearer_id = data[6]
     pci = unpack_from('<H', data, 7)[0]
 
@@ -1054,7 +1046,7 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
         log_time=log_time,
         version=version,
         rrc_release=rrc_release,
-        rrc_rel_min=rrc_rel_min,
+        rrc_version_raw=rrc_version_raw,
         bearer_id=bearer_id,
         pci=pci,
         arfcn=arfcn,
@@ -1081,7 +1073,7 @@ def parse_0xb821(log_time: int, data: bytes) -> Diag0xB821 | None:
     # UPER decoder (3GPP TS 38.331); no pycrate at runtime, keeping diaggrok
     # Apache-2.0-clean. SIB1 dispatch keys on the resolved channel_name, not on
     # byte[5] (a byte[5] key would also fire on PCCH records that share the
-    # same rrc_rel_min value).
+    # same rrc_version_raw value).
     if channel_name == "BCCH-DL-SCH" and msg_data:
         sib1 = decode_nr_sib1_uper(msg_data)
         if sib1 is not None:

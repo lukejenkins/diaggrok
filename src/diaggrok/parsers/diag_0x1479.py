@@ -130,7 +130,7 @@ epochs:
     SIM8202G SDX55 5645/5645 — while the best null offset (k+6/7/9/10)
     reaches at most 2897/3154 (EM7455 k+7, adjacent channels).
 
-QCSuper does not decode 0x1479. Per-slot semantics of the measurement
+Per-slot semantics of the measurement
 array remain open (DIAG×AT correlation-gated).
 
 Log name: LOG_GNSS_DEMOD_SOFT_DECISIONS_C
@@ -294,8 +294,8 @@ _FIXED_SIZE = {0: 56, 1: 53, 2: 56}
         "frequency channel k+8, matched per record against the nearest 0x1480 "
         "epoch on every seq=2 record of v0, v1 and v2 captures (MC7700, "
         "EM7455, LM960, FN980, SIM8202G). The v=2-only tail_flag_49 ∈ {1, 5} "
-        "invariant holds on all 1,196,871 v=2 records. QCSuper does not "
-        "decode 0x1479. Truncated records return None."
+        "invariant holds on all 1,196,871 v=2 records. "
+        "Truncated records return None."
     ),
     source_url="",
     issues=(),

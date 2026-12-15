@@ -27,9 +27,10 @@ from typing import Any
 from diaggrok.registry import register
 
 # byte-0 version/layout discriminator, co-varying with payload size:
-# 0x05 (40 B, 156,836 records), 0x03 (32 B, 794 records, MDM9200) and
-# 0x04 (36 B, 423 records, MDM9625 T77W595).
-_B17F_VERSIONS_OBSERVED = (0x03, 0x04, 0x05)
+# 0x05 (40 B, 156,836 records), 0x03 (32 B, 794 records, MDM9200),
+# 0x04 (36 B, 423 records, MDM9625 T77W595) and 0x01 (20 B, 639 records,
+# MDM9600 Pantech UML290).
+_B17F_VERSIONS_OBSERVED = (0x01, 0x03, 0x04, 0x05)
 
 # The three layouts carry the SAME semantic record with different field
 # widths. v0x03 (MDM9200 / Sierra MC7700) and v0x04 (MDM9625 / Foxconn T77W595)
@@ -40,7 +41,12 @@ _B17F_VERSIONS_OBSERVED = (0x03, 0x04, 0x05)
 _B17F_V05_SIZE = 40
 _B17F_V04_SIZE = 36
 _B17F_V03_SIZE = 32
-_B17F_SIZES = {0x03: _B17F_V03_SIZE, 0x04: _B17F_V04_SIZE, 0x05: _B17F_V05_SIZE}
+# v0x01 (MDM9600): the v0x03 16-bit identity, then only three u32 words with
+# coarser fixed point (RSRP 1/4 dB, RSRQ 1/4 dB, RSSI 1/2 dB). See the class
+# docstring's v0x01 section.
+_B17F_V01_SIZE = 20
+_B17F_SIZES = {0x01: _B17F_V01_SIZE, 0x03: _B17F_V03_SIZE, 0x04: _B17F_V04_SIZE,
+               0x05: _B17F_V05_SIZE}
 
 
 @dataclass
@@ -172,6 +178,46 @@ class Diag0xB17F:
     assigned to the unnamed bits. F3 prints constant qrxlevmin / Sintra /
     Snonintra / pmax beside these records, and a constant fits many bit
     positions by coincidence.
+
+    **v0x01 (20 B, MDM9600 / Pantech UML290, v16).** The v0x03 16-bit
+    identity, then three u32 words at a coarser fixed point (639 records, 9
+    captures, two firmware builds):
+
+        earfcn           = u16@4
+        pci              = u16@6 & 0x1FF
+        serving_priority = u16@6 >> 9          (structural transfer, see below)
+        rsrp = (u32@8 & 0x1FF) / 4 - 141        dBm  (bits 9..17 a copy)
+        rsrq = ((u32@8 >> 18) & 0x7F) / 4 - 30  dB   (bits 25..31 a copy)
+        rssi = (u32@12 & 0xFF) / 2 - 141        dBm  (bits 8..31 constant)
+        u32@16                                  aux_word_raw, unlabelled
+
+    Every record's two copies agree (639/639). Grounding, all in-capture:
+
+    - Identity: each record lands ~0.5 ms after an F3 `lte_ml1_mdb.c`
+      "Serving Cell: (%d,%d) SNR log (10xdB) rx0 %d rx1 %d" print, and
+      `(earfcn, pci)` equals its two arguments on 445/445 joined records.
+    - RSRP / RSSI: the CM layer prints `cmss.c` "[CMK]SYS_SYS_MODE_LTE:
+      current_rssi: %d,current_rsrp: %d, ...". On 189 prints over 4 captures,
+      trunc(rsrp) == current_rsrp on 185 and -trunc(rssi) == current_rssi on
+      184. trunc fits better than round or floor (130 / 41 for rsrp), and
+      offsets -140 / -142 fit worse. AT+CSQ in the same captures reads 20
+      (about -73 dBm), inside the decoded rssi range.
+    - RSRQ: no print names it. Using the decoded rsrp and rssi, the 3GPP
+      identity rsrq = rsrp - rssi + 10*log10(N_RB) predicts it on all 639
+      records: median -0.5 dB, mean absolute error 0.48 dB. N_RB = 50 comes
+      from F3 `lte_rrc_llcdb.c` "DL bandwidth value 50".
+    - Co-emitted 0xB196 v0x01 (not yet decoded by diaggrok) carries the same
+      serving cell at 1/16-dB resolution with the same offsets: rsrp/rsrq/rssi
+      agree within a mean 0.10 / 0.09 / 0.22 dB.
+
+    The black-box oracle declines this version ("Unknown LTE ML1 Serving Cell Meas packet
+    version 0x01"). `serving_priority` reads the same bits as on v0x05 and
+    takes the same values (1, and 15 once), but this build prints no "Serv
+    cell ... prio" line, so it is not F3-checked on v0x01. v0x01 has no second
+    filter tap and no S-criterion words that could be grounded:
+    `rsrp_avg`, `rsrq_avg`, `srxlev` and `squal` are None. The raw words map as
+    `rsrp_word` = u32@8 (it also carries rsrq, so `rsrq_word` is None),
+    `rssi_word` = u32@12 and `aux_word_raw` = u32@16. The rest are None.
     """
     log_time: int
     version: int
@@ -239,13 +285,13 @@ class Diag0xB17F:
     name="0xB17F",
     wigle_direct=True,
     wigle_roles=("signal", "pci-earfcn-bridge", "rat-context"),
-    description="0xB17F — LTE ML1 per-cell measurement record (fixed 32/36/40 B by version; earfcn+pci identity + rsrp/rsrp_avg/rsrq/rsrq_avg/rssi + S-criterion serving_priority/srxlev/squal; canonical name contested, see docstring; legacy mislabel LtePdcpB17F)",
-    version=15,
+    description="0xB17F — LTE ML1 per-cell measurement record (fixed 20/32/36/40 B by version; earfcn+pci identity + rsrp/rsrp_avg/rsrq/rsrq_avg/rssi + S-criterion serving_priority/srxlev/squal; canonical name contested, see docstring; legacy mislabel LtePdcpB17F)",
+    version=16,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Three fixed layouts keyed on byte 0: v0x05 (40 B), v0x04 (36 B, "
+        "Four fixed layouts keyed on byte 0: v0x05 (40 B), v0x04 (36 B, "
         "MDM9625 / Foxconn T77W595, 16-bit identity like v0x03) and v0x03 (32 B, the "
         "older MDM9200 / Sierra MC7700 packing with 16-bit identity fields and "
         "everything after byte 4 shifted down 4 bytes). earfcn = u32@4 (v0x05) "
@@ -264,7 +310,7 @@ class Diag0xB17F:
         "rsrp=(u32@12 & 0xFFF)/16-180 dBm, rsrq=((u32@20>>20) & 0xFFF)/16-30 dB, "
         "rssi=((u32@24>>10) & 0xFFF)/16-110 dBm on v0x05 (each 4 bytes earlier "
         "on v0x03), the same 12-bit fixed-point convention as sibling 0xB193. "
-        "Against SCAT's independent 16-cell decode of the MC7411 survey: MAE "
+        "Against an independent decoder's 16-cell decode of the MC7411 survey: MAE "
         "0.41 dB (rsrp) / 0.65 (rsrq) / 0.46 (rssi), 8 of 16 cells bit-exact. "
         "Against AT: EG25-G rsrp -100.88 (AT+QENG -101), CFW-3212 -106.88 (AT "
         "-107). v0x03 decodes all 794 corpus records (Sierra MC7700 / MDM9200, "
@@ -296,6 +342,13 @@ class Diag0xB17F:
         "(rsrp/rsrp_avg/rsrq/rssi/srxlev/squal_word, aux_word_raw) kept as read "
         "at each layout's offset; byte 1, srxlev bits 0..18, the aux word and "
         "squal bits 0..6 are live across chipsets with no label yet. "
+        "v0x01 (v16, 20 B, MDM9600 Pantech UML290, 639 records / 9 captures): "
+        "earfcn u16@4, pci u16@6 & 0x1FF == the F3 lte_ml1_mdb.c 'Serving Cell: "
+        "(%d,%d) SNR log' arguments 445/445; rsrp = (u32@8 & 0x1FF)/4-141, "
+        "trunc == F3 cmss.c current_rsrp 185/189; rssi = (u32@12 & 0xFF)/2-141, "
+        "-trunc == current_rssi 184/189; rsrq = ((u32@8>>18) & 0x7F)/4-30 == "
+        "rsrp-rssi+10log10(50 RB) within 0.48 dB mean over 639. The black-box oracle declines "
+        "v0x01. serving_priority is a structural transfer on v0x01. "
         "Payloads shorter than the fixed layout return None (registry warning)."
     ),
     source_url="",
@@ -333,6 +386,8 @@ def parse_0xb17f(log_time: int, data: bytes) -> Diag0xB17F | None:
     # with the measurement block silently None.
     if len(data) < _B17F_SIZES[version]:
         return None
+    if version == 0x01:
+        return _parse_v01(log_time, data)
     # v0x03 and v0x04 share the 16-bit identity packing; v0x05 widens it to u32
     # and moves the measurement block down 4 bytes.
     if version in (0x03, 0x04):
@@ -412,6 +467,41 @@ def parse_0xb17f(log_time: int, data: bytes) -> Diag0xB17F | None:
         aux_word_raw=aux_word_raw,
         squal_word=squal_word,
         data_density=density,
+        payload_size=len(data),
+        body_raw=data[1:],
+    )
+
+
+def _parse_v01(log_time: int, data: bytes) -> Diag0xB17F:
+    """v0x01 (20 B, MDM9600): 16-bit identity + three u32 words, since v16.
+
+    The scales are grounded against the CM-layer F3 rsrp/rssi prints and the
+    RSRQ identity. See the class docstring's v0x01 section.
+    """
+    earfcn, pci_word = unpack_from('<HH', data, 4)
+    meas_word, rssi_word, aux_word = unpack_from('<3I', data, 8)
+    # One word holds rsrp (9 bits, 1/4 dB) and rsrq (7 bits, 1/4 dB), each
+    # written twice: bits 0..8 == 9..17 and 18..24 == 25..31.
+    rsrp = (meas_word & 0x1FF) / 4 - 141
+    rsrq = ((meas_word >> 18) & 0x7F) / 4 - 30
+    rssi = (rssi_word & 0xFF) / 2 - 141
+    nonzero = sum(1 for b in data[2:] if b != 0)
+    return Diag0xB17F(
+        log_time=log_time,
+        version=0x01,
+        earfcn=earfcn,
+        pci=pci_word & 0x1FF,
+        rsrp=rsrp,
+        rsrp_avg=None,
+        rsrq=rsrq,
+        rsrq_avg=None,
+        rssi=rssi,
+        serving_priority=pci_word >> 9,
+        aux_b1_raw=data[1],
+        rsrp_word=meas_word,
+        rssi_word=rssi_word,
+        aux_word_raw=aux_word,
+        data_density=round(nonzero / (len(data) - 2), 2),
         payload_size=len(data),
         body_raw=data[1:],
     )

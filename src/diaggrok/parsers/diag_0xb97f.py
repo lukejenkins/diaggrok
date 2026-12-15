@@ -41,8 +41,8 @@ consumption across 22k+ records):
                                        by PCI, not by position: the serving cell
                                        is not always cells[0])
             i32@4   serving_rsrp_b    (/128 dBm — a second RSRP, not an RSRQ;
-                                       SCAT prints the pair as "RSRP: a/b")
-            v0 only (cc_meas 28): SCAT prints a four-value RSRP quad here —
+                                       the black-box oracle prints the pair as "RSRP: a/b")
+            v0 only (cc_meas 28): the oracle prints a four-value RSRP quad here —
             i32@8   serving_rsrp_c    | (/128 dBm) 3rd/4th of the quad; 0 across
             i32@12  serving_rsrp_d    | the corpus (name grounded, value unexercised)
             u16@rx  rx_beam_a         | rx = 8 on v7/v9/v0A, 16 on v0 (after c/d).
@@ -57,9 +57,9 @@ consumption across 22k+ records):
             i32@12  rsrq              (/128 dB)
             (is_serving is derived, not on the wire: pci == CC.serving_pci)
             beam block @16 — named (Nr5gBeam), two layouts (_BEAM_LAYOUTS).
-            v7/v9 (44-B beam) and v0 (84-B beam) are grounded against SCAT;
+            v7/v9 (44-B beam) and v0 (84-B beam) are grounded against the black-box oracle;
             v0x0A also uses the 84-B v0_84 layout, grounded by in-capture
-            cross-check because SCAT cannot decode v0x0A:
+            cross-check because the black-box oracle cannot decode v0x0A:
               44-B beam (v7/v9, 60-B cell):     84-B beam (v0 + v0A, 100-B cell):
                 u32@16 ssb_index                  u16@16 ssb_index (hi u16 = 1)
                 u32@20 beam_id_a                   i32@20 beam_id_a
@@ -85,11 +85,11 @@ consumption across 22k+ records):
 ``pbch_sfn`` is not an SSB index: it spans 0..1023 and advances +16 per record
 on a stationary serving cell; the SSB index is the first word of the beam block
 (@cell+16). ``serving_rsrp_b`` is an RSRP word, not an RSRQ, and carries values
-in the RSRP band. Both, and every named beam field, agree 100 % with SCAT's
+in the RSRP band. Both, and every named beam field, agree 100 % with the black-box oracle's
 printed decode of the same records on every mapped field: 301 packets / 757
 cells / 3 vendors on v0x09 and 500 packets / 1514 cells / 4 vendors on v0x07.
 
-0xB97F carries no SINR on any version. SCAT's complete decode has no such
+0xB97F carries no SINR on any version. The black-box oracle's complete decode has no such
 field, and 0 of 774,935 F3 records on the reference capture mention one; NR
 SS-SINR has to come from another log code.
 
@@ -125,25 +125,25 @@ v0x00 comes from a donated RG650V-NA (SDX72) capture. Its sub_version=3
 CC-meas-header carries two extra measurement words before the fill, and its
 100-byte cells hold a richer 84-byte beam tail.
 
-v0x00 84-byte beam: grounded against SCAT, which decodes this SDX72 capture in
+v0x00 84-byte beam: grounded against the black-box oracle, which decodes this SDX72 capture in
 full; it is not a transfer of the 44-byte v9 layout. A field-by-field
-comparison with SCAT's printed decode — anchored on the excluded per-cell (PCI,
+comparison with the oracle's printed decode — anchored on the excluded per-cell (PCI,
 RSRP, RSRQ) tuple over 498 cells / 24 packets — agrees at 100 % on every field
-bar one anchor collision. The 84-byte beam is not the 44-byte beam padded: SCAT
+bar one anchor collision. The 84-byte beam is not the 44-byte beam padded: the oracle
 prints an extra per-beam ``RSRQ: a/b`` pair (``rsrq_a``/``rsrq_b``
 @beam+28/+32) that the v9 beam lacks, then a 32-byte all-zero gap
 (@beam+36..+64, 0/21616 non-zero corpus-wide — un-named, left in
 ``beam_words``), then the filtered pairs at +68/+72/+76/+80. ``ssb_index`` is
 the low u16 @beam+0 (its high u16 is a constant 1). Three further
 v0-specific points:
-  1. ``serving_ssb_index`` is flags bits[11:8] on v0, not bits[3:0] (SCAT
-     agrees 48/48 for >>8, 0/48 for &0xF). See ``_SSB_FLAG_SHIFT``.
+  1. ``serving_ssb_index`` is flags bits[11:8] on v0, not bits[3:0] (the
+     black-box oracle agrees 48/48 for >>8, 0/48 for &0xF). See ``_SSB_FLAG_SHIFT``.
   2. ``serving_rsrp_c``/``serving_rsrp_d`` (CC meas-header m+8/m+12) are two
-     more serving RSRP words — SCAT prints the v0 CC RSRP as a four-value quad
+     more serving RSRP words — the oracle prints the v0 CC RSRP as a four-value quad
      where v7/v9 print two. 0 across the corpus (name grounded, value
      unexercised).
   3. ``rx_beam_a``/``rx_beam_b`` on v0 are at m+16 (after the c/d quad), not m+8.
-No live AT/QMI ground truth exists for this unit, but SCAT is independent of
+No live AT/QMI ground truth exists for this unit, but the black-box oracle is independent of
 the parser and is the same class of ground truth used for v0x09/v0x07.
 
 v0x0A (T99W640, SDX72): same silicon as v0x00 but a different firmware
@@ -151,7 +151,7 @@ generation (sub_version=2 vs 3, cc_meas=20 vs 28 — a 2-value serving-RSRP pair
 not v0's 4-value quad: cc_meas m+8/m+12 hold the 0xFFFFFFFF/0xFFFF sentinel, so
 there is no serving_rsrp_c/d and rx_beam stays at m+8). Its 84-byte beam uses
 the same ``v0_84`` layout as v0x00, established on v0x0A's own records rather
-than assumed from the shared chipset. SCAT recognises the packet as NR ML1 Meas
+than assumed from the shared chipset. The black-box oracle recognises the packet as NR ML1 Meas
 DB Update "version 2.10" but has no layout for it and prints only the raw body
 hexdump, and F3 is absent on every v0x0A capture (the T99W640 emits only 0x98
 multi-radio wrappers, 0 decodable inner F3). The grounding is an in-capture
@@ -313,11 +313,11 @@ def _scale_rsrp(raw: int) -> Optional[float]:
 class Nr5gBeam:
     """One SSB beam's measurement block (the 44-B tail of a 60-B cell).
 
-    Field names here are grounded against SCAT, not inferred: every one matches
-    SCAT's printed decode of the same records — 301 packets / 757 cells
+    Field names here are grounded against the black-box oracle, not inferred: every
+    one matches the oracle's printed decode of the same records — 301 packets / 757 cells
     across three vendors on v0x09 (RM520N-GL, EM9291, CFW-3212) and 500 packets
     / 1514 cells across four more on v0x07 (RM500Q-AE, FT980m, RM500Q,
-    SIM8202G-M2), at 100 % agreement on every field below. SCAT's own line is::
+    SIM8202G-M2), at 100 % agreement on every field below. The oracle's own line is::
 
         Beam 0: SSB[1] Beam ID: 0/0, RSRP: -113.88/-156.00,
                 Filtered RSRP/RSRQ (Nr2Nr): -113.80/-16.79,
@@ -328,54 +328,54 @@ class Nr5gBeam:
     is not a structural transfer of the 44-B one: it adds a per-beam
     ``RSRQ: a/b`` pair the v9 beam lacks, and the filtered pair moves from
     +44/+48 to +68/+72 with a 32-B all-zero gap between (see _BEAM_LAYOUTS).
-    v0x00 is grounded against SCAT. v0x0A (T99W640 SDX72) shares the same
-    ``v0_84`` layout, grounded by in-capture cross-check since SCAT cannot
+    v0x00 is grounded against the black-box oracle. v0x0A (T99W640 SDX72) shares the same
+    ``v0_84`` layout, grounded by in-capture cross-check since the black-box oracle cannot
     decode v0x0A — the filtered Nr2Nr pair @beam+68/+72 equals the cell
     rsrp/rsrq exactly on 692/692 single-beam cells, pinning both the pair
     position and the beam origin. That layout is established on v0x0A's own
     records, not assumed from the shared chipset: v0x0A is a different firmware
     generation (cc_meas 20, not v0's 28).
     """
-    ssb_index: int            # @cell+16 u32 — the SSB index (SCAT "SSB[n]").
+    ssb_index: int            # @cell+16 u32 — the SSB index (oracle "SSB[n]").
                               # Not to be confused with the u16 @cell+2, which is
                               # `pbch_sfn`.
-    beam_id_a: int            # @cell+20 u32 — SCAT "Beam ID: a/b", first value
-    beam_id_b: int            # @cell+24 u32 — SCAT "Beam ID: a/b", second value
+    beam_id_a: int            # @cell+20 u32 — oracle "Beam ID: a/b", first value
+    beam_id_b: int            # @cell+24 u32 — oracle "Beam ID: a/b", second value
                               # Both are 0 in every corpus record (2271 cells,
-                              # 7 vendors). SCAT names them, but nothing has
+                              # 7 vendors). The oracle names them, but nothing has
                               # exercised them — so the name is grounded and
                               # the semantic is not. Same caution as _BEAM_EXTRA.
-    word3_raw: int            # @cell+28 i32 — un-named. SCAT prints nothing
+    word3_raw: int            # @cell+28 i32 — un-named. The oracle prints nothing
     word4_raw: int            # @cell+32 i32 — for this pair, and F3 is silent on
                               # it, so it stays raw. Live (271/306 distinct values
                               # over 1724 cells), high-magnitude, and not plausible
                               # as /128 dBm, a f32, or a u64 tick — genuinely
                               # unknown.
-    rsrp_a: Optional[float]   # @cell+36 i32/128 dBm — SCAT beam "RSRP: a/b"
+    rsrp_a: Optional[float]   # @cell+36 i32/128 dBm — oracle beam "RSRP: a/b"
     rsrp_a_raw: int
-    rsrp_b: Optional[float]   # @cell+40 i32/128 dBm — SCAT beam "RSRP: a/b"
+    rsrp_b: Optional[float]   # @cell+40 i32/128 dBm — oracle beam "RSRP: a/b"
     rsrp_b_raw: int           # (carries the -156.00 / -150.00 no-measurement
                               # sentinels, which _scale_rsrp resolves to None)
     # Filtered pairs. Offsets are layout-dependent (see _BEAM_LAYOUTS): on the
     # 44-B v9 beam they sit at +44/+48/+52/+56; the 84-B v0 beam has the
     # per-beam RSRQ pair (rsrq_a/b, below) plus a 32-B all-zero gap first, so
     # they move to +68/+72/+76/+80. The field meaning is identical either way.
-    filtered_rsrp_nr2nr: Optional[float]   # i32/128 dBm — SCAT "Filtered RSRP (Nr2Nr)"
+    filtered_rsrp_nr2nr: Optional[float]   # i32/128 dBm — oracle "Filtered RSRP (Nr2Nr)"
     filtered_rsrp_nr2nr_raw: int
-    filtered_rsrq_nr2nr: Optional[float]   # i32/128 dB  — SCAT "Filtered RSRQ (Nr2Nr)"
+    filtered_rsrq_nr2nr: Optional[float]   # i32/128 dB  — oracle "Filtered RSRQ (Nr2Nr)"
     filtered_rsrq_nr2nr_raw: int
     filtered_rsrp_l2nr: Optional[float]    # i32/128 dBm — the LTE-to-NR filtered
     filtered_rsrp_l2nr_raw: int            # pair; 0.00/0.00 in every SA-mode record
     filtered_rsrq_l2nr: Optional[float]    # i32/128 dB  — in the corpus (name
     filtered_rsrq_l2nr_raw: int            # grounded, not semantic)
     # --- v0 (84-B beam) only: per-beam RSRQ pair (@beam+28/+32). The 44-B v9 beam
-    # has no such field — SCAT prints "RSRQ: a/b" on the v0 beam line and nothing
+    # has no such field — the oracle prints "RSRQ: a/b" on the v0 beam line and nothing
     # there on v9. Grounded on the RG650V-NA SDX72 corpus: 497/498 cells match
-    # SCAT, the 1 miss an anchor collision.
+    # the oracle, the 1 miss an anchor collision.
     # None on the 44-B v9 beam. Defaulted so they follow the non-default fields. ---
-    rsrq_a: Optional[float] = None   # i32/128 dB — SCAT beam "RSRQ: a/b" (first)
+    rsrq_a: Optional[float] = None   # i32/128 dB — oracle beam "RSRQ: a/b" (first)
     rsrq_a_raw: Optional[int] = None
-    rsrq_b: Optional[float] = None   # i32/128 dB — SCAT beam "RSRQ: a/b" (second)
+    rsrq_b: Optional[float] = None   # i32/128 dB — oracle beam "RSRQ: a/b" (second)
     rsrq_b_raw: Optional[int] = None
 
     def to_dict(self) -> dict:
@@ -412,7 +412,7 @@ class Nr5gCellMeasurement:
                               # (0..1023). Not an SSB index: the SSB index
                               # lives at +16 (see Nr5gBeam.ssb_index); this field
                               # advances +16 per record on a stationary serving
-                              # cell, which no SSB index does. Matches SCAT on
+                              # cell, which no SSB index does. Matches the black-box oracle on
                               # 2271 cells / 7 vendors across v0x07 and v0x09, and
                               # corroborated in-capture by the RM520N-GL's own F3
                               # (`nrfw_iu_cfg.c:5846 "sfn = %u"`).
@@ -477,12 +477,12 @@ class Nr5gComponentCarrier:
                               # mislabel every v9 record.
     flags: int
     serving_ssb_index: Optional[int]  # the serving cell's SSB index; 0xF is the NA
-                              # sentinel and yields None. SCAT prints it as "/SSB: n"
+                              # sentinel and yields None. The oracle prints it as "/SSB: n"
                               # beside SCell PCI. The bit position is version-
                               # dependent: flags bits[3:0] on v0x07/v0x09
-                              # (801/801 CC blocks / 7 vendors match SCAT),
+                              # (801/801 CC blocks / 7 vendors match the oracle),
                               # but flags bits[11:8] on both SDX72 versions v0x00
-                              # and v0x0A. v0x00: SCAT agrees with the >>8 rule
+                              # and v0x0A. v0x00: the oracle agrees with the >>8 rule
                               # 48/48 and with &0xF 0/48. v0x0A: in-capture
                               # cross-check — bits[3:0] is a constant 0 on 443/443
                               # serving CC0 records while bits[11:8] varies 0/1/2
@@ -494,10 +494,10 @@ class Nr5gComponentCarrier:
                               # _SSB_FLAG_SHIFT.
     serving_rsrp: Optional[float]   # CC meas-header i32@0 / 128 dBm, None if 0/out-of-band
     serving_rsrp_b: Optional[float]  # CC meas-header i32@4 / 128 — a second RSRP,
-                              # not an RSRQ. SCAT prints the pair as one field
+                              # not an RSRQ. The oracle prints the pair as one field
                               # ("RSRP: a/b") and the values live in the RSRP band
                               # (-107..-80 dBm measured); an RSRQ plausibility gate
-                              # [-43, 3] would reject every value. Matches SCAT on
+                              # [-43, 3] would reject every value. Matches the oracle on
                               # 801/801 CC blocks, v0x07 + v0x09.
                               # Carries the -150.00 no-measurement sentinel.
     serving_rsrp_raw: int
@@ -530,25 +530,25 @@ class Nr5gComponentCarrier:
                               # Its first four bytes on cc_meas 20 are named — see
                               # rx_beam_a/rx_beam_b below. The remaining 8 B
                               # (v7/v9/v0A) stay raw and un-named.
-    rx_beam_a: Optional[int] = None   # u16 — SCAT prints the pair as "RX beam: x/y",
+    rx_beam_a: Optional[int] = None   # u16 — the oracle prints the pair as "RX beam: x/y",
     rx_beam_b: Optional[int] = None   # with 0xFFFF rendered "NA". The offset is
                               # version-dependent: meas_tail[0:4] (m+8) on v7/v9/v0A
                               # (cc_meas 20), meas_tail[8:12] (m+16) on v0 (cc_meas 28,
                               # where serving_rsrp_c/d occupy m+8/m+12 first). Matches
-                              # SCAT on 801/801 CC blocks v0x07+v0x09 / 7 vendors and
+                              # the oracle on 801/801 CC blocks v0x07+v0x09 / 7 vendors and
                               # 48/48 layers on v0. Every corpus sample is the NA
                               # sentinel, so both are None on every record in the
-                              # corpus: SCAT grounds the name and the sentinel,
+                              # corpus: the oracle grounds the name and the sentinel,
                               # never a populated value.
-    # --- v0 (cc_meas 28) only: two more serving RSRP words. SCAT prints the v0
+    # --- v0 (cc_meas 28) only: two more serving RSRP words. The oracle prints the v0
     # CC-level RSRP as a four-value quad ("RSRP: a/b/c/d") where v7/v9 print two
-    # ("a/b"); c/d are these. m+8/m+12, i32/128 dBm. Matches the SCAT quad on
+    # ("a/b"); c/d are these. m+8/m+12, i32/128 dBm. Matches the oracle quad on
     # 48/48 v0 layers — but 0 on all 264 corpus CC blocks, so the name and
     # position are grounded while the value is unexercised (the same caution as
     # rx_beam / beam_id). None on v7/v9/v0A. ---
-    serving_rsrp_c: Optional[float] = None   # m+8  i32/128 dBm — SCAT RSRP quad 3rd
+    serving_rsrp_c: Optional[float] = None   # m+8  i32/128 dBm — oracle RSRP quad 3rd
     serving_rsrp_c_raw: Optional[int] = None
-    serving_rsrp_d: Optional[float] = None   # m+12 i32/128 dBm — SCAT RSRP quad 4th
+    serving_rsrp_d: Optional[float] = None   # m+12 i32/128 dBm — oracle RSRP quad 4th
     serving_rsrp_d_raw: Optional[int] = None
     cells: list[Nr5gCellMeasurement] = field(default_factory=list)
 
@@ -605,8 +605,8 @@ class Diag0xB97F:
 
         The config word's low byte is ``num_cc``; the byte above it is the SSB
         periodicity: ``config_word == 0x1402`` is ``num_cc=2, period=20 ms``,
-        which is the standard NR SSB burst period. Matches SCAT on 801/801
-        records across v0x07 + v0x09 / 7 vendors (SCAT's "ssb_periocity: N").
+        which is the standard NR SSB burst period. Matches the oracle on 801/801
+        records across v0x07 + v0x09 / 7 vendors (the oracle's "ssb_periocity: N").
         """
         return (self.config_word >> 8) & 0xFF
 
@@ -681,25 +681,25 @@ def _scale(raw: int, lo: float, hi: float, div: float) -> Optional[float]:
 #: Per-beam field offsets RELATIVE TO the beam start (== cell + 16), keyed by a
 #: layout name:
 #:
-#:   * ``"v9_44"`` — the 44-byte beam of a 60-byte cell (v0x07 / v0x09). SCAT
+#:   * ``"v9_44"`` — the 44-byte beam of a 60-byte cell (v0x07 / v0x09). Oracle
 #:     line: ``SSB[n] Beam ID: a/b, RSRP: a/b, Filtered .../(Nr2Nr)/(L2Nr)``.
 #:     No per-beam RSRQ pair. ``ssb_index`` is the full i32 @+0.
-#:     Matches SCAT field-by-field: 301 packets/757 cells v9 + 500/1514 v7 at
+#:     Matches the black-box oracle field-by-field: 301 packets/757 cells v9 + 500/1514 v7 at
 #:     100 %.
 #:   * ``"v0_84"`` — the 84-byte beam of a 100-byte cell, on both SDX72 versions
 #:     v0x00 (RG650V-NA) and v0x0A (T99W640). A per-beam ``RSRQ: a/b`` follows
 #:     ``RSRP: a/b`` (@+28/+32), then a 32-byte all-zero gap (+36..+64, un-named)
 #:     before the filtered pairs, which therefore move to +68/+72/+76/+80.
 #:     ``ssb_index`` is the low u16 @+0 (the high u16 is a constant 1, un-named).
-#:     v0x00 matches SCAT on 497/498 cells (1 miss = anchor collision). v0x0A is
+#:     v0x00 matches the black-box oracle on 497/498 cells (1 miss = anchor collision). v0x0A is
 #:     grounded by in-capture cross-check — the filtered Nr2Nr pair @+68/+72
 #:     equals the cell rsrp/rsrq exactly on 692/692 v0x0A cells (pinning the pair
 #:     at +68/+72 and the beam origin), the gap is all-zero on 5536/5536 words,
 #:     and the beam ssb_index @+0 equals flags bits[11:8] on 507/507 serving CC0
 #:     cells.
 #:
-#: SCAT decodes v0x00 but not v0x0A (it hexdumps version "2.10"), so v0x0A's
-#: v0_84 entry rests on the in-capture cross-check above, not a SCAT comparison
+#: The black-box oracle decodes v0x00 but not v0x0A (it hexdumps version "2.10"), so v0x0A's
+#: v0_84 entry rests on the in-capture cross-check above, not an oracle comparison
 #: and not a structural transfer from the shared chipset — v0x0A is a different
 #: firmware generation (cc_meas 20 vs v0's 28) and is grounded on its own 509
 #: records.
@@ -721,7 +721,7 @@ _BEAM_LAYOUTS = {
 #: tying the pair to the /128 hardware-ground-truthed cell RSRP — which pins the
 #: pair at +68/+72, not the v9_44 +44/+48 position), (b) the beam ssb_index (low
 #: u16 @+0) equals flags bits[11:8] on 507/507 serving CC0 cells, (c) the 32-byte
-#: gap @beam+36..+64 is all-zero on 5536/5536 words. SCAT recognises v0x0A
+#: gap @beam+36..+64 is all-zero on 5536/5536 words. The black-box oracle recognises v0x0A
 #: (version "2.10") but has no decoder for it and only hexdumps the body.
 #: beam_id_a/b (0 corpus-wide), word3/word4 (raw, un-named) and the L2Nr
 #: filtered pair (0/0 in SA mode) match v0's same-named fields and carry the
@@ -729,7 +729,7 @@ _BEAM_LAYOUTS = {
 _VERSION_BEAM_LAYOUT = {0x07: "v9_44", 0x09: "v9_44", 0x00: "v0_84", 0x0A: "v0_84"}
 
 #: version → the flags bit shift for the serving cell's SSB index. bits[3:0] on
-#: v7/v9; bits[11:8] on both SDX72 versions v0x00 and v0x0A. v0x00 matches SCAT
+#: v7/v9; bits[11:8] on both SDX72 versions v0x00 and v0x0A. v0x00 matches the black-box oracle
 #: 48/48 (bits[3:0] matched 0/48); v0x0A by in-capture cross-check — bits[3:0]
 #: is a constant 0 on 443/443 serving CC0 records while bits[11:8] varies 0/1/2
 #: and equals the serving cell's beam ssb_index on 507/507 CC0 cells (0xF=NA
@@ -864,10 +864,10 @@ def parse_0xb97f(log_time: int, data: bytes) -> Optional[Diag0xB97F]:
         meas_tail = bytes(data[m + 8:m + cc_meas])
         # RX-beam pair + (v0 only) two more serving RSRP words. The RX-beam pair's
         # OFFSET is version-dependent because v0's 28-byte header carries a FOUR-
-        # value serving RSRP quad (SCAT "RSRP: a/b/c/d") where v7/v9/v0A carry two
+        # value serving RSRP quad (oracle "RSRP: a/b/c/d") where v7/v9/v0A carry two
         # ("a/b"): on cc_meas 20 the pair is at m+8 (meas_tail[0:4]); on cc_meas 28
         # serving_rsrp_c/d occupy m+8/m+12 and the pair moves to m+16.
-        # SCAT agrees on 48/48 v0 layers for both the RX-beam offset (all NA)
+        # The black-box oracle agrees on 48/48 v0 layers for both the RX-beam offset (all NA)
         # and the c/d position (all 0). Reading the pair at m+8 on
         # v0 would invent two RX-beam indices out of the zero c/d words.
         rx_a = rx_b = None
@@ -1003,18 +1003,18 @@ register(
         "serving cells, and neighbour RSRP matches AT+QSCAN SS-RSRP across 70 "
         "observations / 7 cells over a 24 dB span (mean delta +0.34 dB, stdev "
         "1.57), so per-cell RSRP is absolute per-cell dBm, not a CC aggregate. "
-        "Field names on v0x07/v0x09 match SCAT's printed decode at 100% on every "
+        "Field names on v0x07/v0x09 match the black-box oracle's printed decode at 100% on every "
         "mapped field (301 packets / 757 cells / 3 vendors on v0x09, 500 packets "
         "/ 1514 cells / 4 vendors on v0x07); v0x00's 84-B beam, 4-value serving "
-        "RSRP quad and bits[11:8] serving SSB index match SCAT on 497/498 cells "
-        "and 48/48 layers. SCAT cannot decode v0x0A, and its captures carry no "
+        "RSRP quad and bits[11:8] serving SSB index match the black-box oracle on 497/498 cells "
+        "and 48/48 layers. The black-box oracle cannot decode v0x0A, and its captures carry no "
         "decodable F3, so v0x0A is grounded by in-capture cross-check on its own "
         "509 records / 692 cells: the filtered Nr2Nr pair equals the cell "
         "rsrp/rsrq exactly on 692/692 single-beam cells (pinning the v0_84 "
         "layout), and flags bits[11:8] equal the serving beam's ssb_index on "
         "507/507 CC0 cells. F3 corroborates pbch_sfn and serving RSRP in-capture "
         "on the RM520N-GL (v0x09) and across 66 SDX55 (v0x07) captures. "
-        "0xB97F carries no SINR on any version: SCAT's complete decode has no "
+        "0xB97F carries no SINR on any version: the black-box oracle's complete decode has no "
         "such field and 0/774,935 F3 records in the reference capture mention it. "
         "Known gaps: beam word3/word4 and the remaining meas_tail bytes are "
         "un-named (no source labels them); beam_id_a/b, rx_beam_a/b, "
@@ -1029,7 +1029,7 @@ register(
     source_url="",
     # Fields cover the record header, per-CC identity and meas-header, per-cell
     # fields, and the named per-beam block (Nr5gBeam), which is named on all four
-    # versions — v7/v9/v0 against SCAT, v0A by in-capture cross-check.
+    # versions — v7/v9/v0 against the black-box oracle, v0A by in-capture cross-check.
     # beam_words is retained as the raw surface and the multi-beam stride
     # detector.
     fields_identified=36,

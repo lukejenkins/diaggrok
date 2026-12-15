@@ -1,6 +1,6 @@
 """0x7150 — ``LOG_UMTS_NAS_EPLMN_LIST`` — NAS equivalent-PLMN list snapshot.
 
-19 B fixed record. Grounded against QCSuper's NAS decode in the two
+19 B fixed record. Grounded against an independent decoder's NAS decode in the two
 RM520N-GL SDX62 survey captures that carry a populated list: the 3-byte entry
 at [4:7] (``13 02 52``) is a **BCD-encoded equivalent PLMN — 312-250
 (T-Mobile US supplemental)** — and that exact PLMN appears in the same
@@ -147,7 +147,7 @@ class Diag0x7150:
     source_type="re",
     source_detail=(
         "Clean-room RE over a 182-record / 63-capture / ~12-chipset corpus, "
-        "semantically grounded against QCSuper's NAS decode in two RM520N-GL "
+        "semantically grounded against an independent decoder's NAS decode in two RM520N-GL "
         "SDX62 survey captures: "
         "the [4:19] region is a 5-slot BCD equivalent-PLMN array, slot 1 = 312-250 "
         "(T-Mobile US supplemental) — the same equivalent PLMN carried in those "

@@ -21,7 +21,6 @@ Payload layout (fixed 3603 bytes, confirmed on MDM9250, Sierra EM7511 / MC7411):
 Clean-room RE from EM7511; the byte offsets are validated across all v0x20
 captures — 232 records / 3 vendors (Sierra EM7511/EM7565/MC7411 + Telit
 LM960), 29 distinct real 3GPP bands, dl_bw_class A–E, ul_bw_class A–C, 0 misses.
-The log code name matches fgsect/scat.
 
 Log name: LTE RRC Supported CA Combos
 Also known as: LOG_LTE_RRC_SUPPORTED_CA_COMBOS
@@ -223,7 +222,7 @@ class Diag0xB0CD:
 # 13,14,17,18,19,20,25,26,28,29,30,32,34,38,39,40,41,42,43,46,48,66,71) with
 # dl_bw_class in A–F and ul_bw_class in none/A/B/C. As an external oracle,
 # uecapabilityparser decodes the same RM520N-GL capture's
-# UECapabilityInformation (from QCSuper's RRC PCAP) into a populated LTE+NR
+# UECapabilityInformation (from the black-box oracle's RRC PCAP) into a populated LTE+NR
 # CA-combo list, corroborating that the device emits the CA-capability data
 # that 0xB0CD mirrors.
 #
@@ -243,7 +242,7 @@ class Diag0xB0CD:
 # are byte-identical to v0x28/v0x29, whose comboCap F3 value-grounds exactly
 # those three, and every v0x20 CC decodes to a real 3GPP band + valid
 # bw-class enum (232/232 records, 0 misses, 29 distinct bands, 3 vendors).
-# QCSuper's RRC PCAP shows `UECapabilityInformation` (~2267 B) in the same
+# The black-box oracle's RRC PCAP shows `UECapabilityInformation` (~2267 B) in the same
 # attach windows. The CC+3 byte (`reserved_0x02`) is {2,4}, not invariant
 # 0x02 (value 4 on 5,514 real-band LM960 CCs), so it stays raw.
 #
@@ -263,9 +262,9 @@ class Diag0xB0CD:
 # (`reserved_0x02`, also `mimo_dl_idx`) is the DL MIMO code: its domain is not
 # comboCap's {2,4}, but the whole-combo join above shows it follows
 # dl_mimo_ant_cfg as an encoded value. CC+6 (`cc_ext`) tracks UL
-# presence/class (0=DL-only, 2=ul-class-A/B, 5 on wider UL). QCSuper produces a
-# populated RRC PCAP for the same capture; SCAT does not decode 0xB0CD (it is
-# an internal CA-combos log, not an OTA message), so the in-capture 0x79
+# presence/class (0=DL-only, 2=ul-class-A/B, 5 on wider UL). The black-box oracle produces
+# a populated RRC PCAP for the same capture; 0xB0CD is an internal CA-combos
+# log, not an OTA message, so the in-capture 0x79
 # comboCap print is the operative oracle. The capture's 0x60
 # DIAG_EVENT_REPORT_F frames do not carry the CA-combo capability list.
 
@@ -305,7 +304,7 @@ class Diag0xB0CD:
         "DL MIMO code (class A 2/3 = 2/4 ant, class C 8 = 4_4), surfaced raw "
         "as mimo_dl_idx on v0x28 and v0x29. CC+5/CC+6 are the same bytes in "
         "both versions and no F3 print names them. uecapabilityparser + "
-        "QCSuper output corroborate. Log code name matches fgsect/scat."
+        "black-box oracle output corroborate."
     ),
     source_url="",
     field_invariants={"version": {"enum": [0x20, 0x28, 0x29]}},

@@ -12,7 +12,7 @@ distinguished by byte-0, with different field *presence* (not just offsets):
 
     [0]      u8     version (4)
     [1]             minor high byte (0x00 corpus-wide)
-    [2:4]    u16le  rel_major    (release MAJOR; 0 on v4)
+    [2:4]    u16le  version_major    (MAJOR version; 0 on v4)
     [4:6]    u16le  pci          (physical cell id, 0..1007)
     [6:10]   u32le  nr_arfcn     (carrier / DL NR-ARFCN)
     [10:14]  u32le  nr_arfcn_2   (second frequency — UL or SSB ARFCN; the
@@ -33,7 +33,7 @@ and a wider front header. v2 = v4 + 11 bytes:
 
     [0]      u8     version (2)
     [1:7]           sub-header (00 03 00 01 01 00 in-corpus): [1] minor high
-                    byte, [2:4] u16le rel_major (3), [4:7] 01 01 00 (unlabelled)
+                    byte, [2:4] u16le version_major (3), [4:7] 01 01 00 (unlabelled)
     [7:9]    u16le  pci
     [9:17]   u64le  cell_global_id  (60-bit NR Cell Global Identity, the same
                                   field and packing as sibling 0xB821 v17+:
@@ -74,7 +74,7 @@ MNC plus MCC digit 3 and one NCI nibble. Grounding: a full corpus walk
 late nci. The four observed high dwords decode to PLMNs 310-260 (272 records /
 44 cells), 310-410 (87 / 28), 311-480 (142 / 6) and 313-100 (1 / 1): one value
 per PLMN across 79 cells, never one per cell. The 311-480 cell's co-temporal F3
-``5G-NR CID Update`` prints ``MCC=[3 1 1]``, and SCAT's 36-bit ``xCID`` for the
+``5G-NR CID Update`` prints ``MCC=[3 1 1]``, and the black-box oracle's 36-bit cell id for the
 v0x03 n41 carriers carries the NCI nibble that sits in the high dword's low
 4 bits.
 
@@ -92,11 +92,13 @@ field is a corpus constant (see "NCGI" above).
 
 **Version-tuple note:** byte-0 is not the only version field. The record opens
 with two little-endian 16-bit fields — ``u16@0`` = release MINOR (what this
-module calls ``version``) and ``u16@2`` = release MAJOR. SCAT reads them as
-``(rel_maj, rel_min) == (u16@2, u16@0)``. So v4 = SCAT (0,4), v2 = SCAT (3,2),
-v3 = SCAT (3,3). This module keys on the minor (byte-0), which disambiguates
+module calls ``version``) and ``u16@2`` = the MAJOR version, surfaced as
+``version_major``. It is derived from the bytes: ``u16@2`` changes
+exactly when the layout changes (0 on the 38 B layout, 3 on the 49 B one),
+while byte-0 changes 2 -> 3 inside the same 49 B layout. So v4 = (0,4),
+v2 = (3,2), v3 = (3,3) as (major, minor). This module keys on the minor (byte-0), which disambiguates
 all observed layouts; if a future record ever shows a major-0 49 B form (a
-hypothetical SCAT (0,2) colliding with v2's (3,2) on byte-0), the gate should
+hypothetical (0,2) colliding with v2's (3,2) on byte-0), the gate should
 become a ``(major, minor)`` pair key.
 
 **F3-VERDICT v0x02: GROUND (pci, nr_arfcn) — SDX62.** An RM520N-GL capture
@@ -108,12 +110,12 @@ Update: … Freq=<nr_arfcn> PSC=<pci>`` for both cells in the capture::
     pci=<pci> nr_arfcn=647328  <->  "CID Update: TAC=<tac> Freq=647328 PSC=<pci> MCC=[3 1 1]"  (Δ~0.98 ms)
 
 The firmware's own ``Freq``/``PSC`` args match the v0x02 decode exactly.
-Independently corroborated by QCSuper's NR-RRC ASN.1 decode of the same
-capture, which reports serving ``physCellId <pci>`` (the other two decoded PCIs
+Independently corroborated by the black-box oracle's NR-RRC ASN.1 decode of the
+same capture, which reports serving ``physCellId <pci>`` (the other two decoded PCIs
 are measurement-report neighbours). F3 contradicts no field. The CM layer
 reports the NR cell id as the ``CID=0xFFFFFFFF`` sentinel (see the co-temporal
 ``tm_cm_iface_nonship.c:147 … CID=4294967295``), so F3 does not print the NCI
-integer; ``nci`` is verified by AT/SCAT/QMI and the sibling 0xB825. A numeric
+integer; ``nci`` is verified by AT/oracle/QMI and the sibling 0xB825. A numeric
 F3-correlation ranking on this capture surfaced only coincidental matches on
 tail offsets, so the plaintext co-temporal text is the real witness.
 
@@ -127,22 +129,22 @@ tail offsets, so the plaintext co-temporal text is the real witness.
 
 The firmware's own ``PCI %u %lu`` args are ``<pci>`` and ``521310`` — matching
 the v0x04 decode ``pci=<pci>`` / ``nr_arfcn=521310`` exactly. Independently
-corroborated by QCSuper's NR-RRC ASN.1 decode of the same capture, which
+corroborated by the black-box oracle's NR-RRC ASN.1 decode of the same capture, which
 reports serving ``physCellId <pci>`` (the other two decoded PCIs are
 measurement-report neighbours). As on v0x02, F3 does not witness ``nci`` (the
 ML1/CM layers print the CID sentinel, not the NCI integer) — ``nci`` is
-verified by AT/SCAT/QMI and the sibling 0xB825. The v0x04 F3 site is the
+verified by AT/oracle/QMI and the sibling 0xB825. The v0x04 F3 site is the
 ML1-layer ``gts.c``, distinct from the v0x02 CM-layer ``tm_cm_iface_nonship.c``
 witness above — same fields, different print sites on different silicon, which
 is why each version is grounded on its own.
 
 **F3-VERDICT v0x03: GROUND (pci, nr_arfcn, nr_arfcn_2=UL, dl/ul_bw, nci)
-via SCAT + an AT survey; no F3 in the v0x03 captures.** The two available
+via the black-box oracle + an AT survey; no F3 in the v0x03 captures.** The two available
 v0x03 captures (SDX72 Foxconn T99W640 on T-Mobile — a cell-site survey and a
 bring-up run) hold five v0x03 records over three distinct cells, every one on
 PLMN 310-260. Two independent sources agree on every field:
 
-* **SCAT NR-RRC ASN.1 SCell Info** decodes, from the survey capture, the
+* **The black-box oracle's NR-RRC ASN.1 SCell Info** decodes, from the survey capture, the
   serving cell's two aggregated n41 carriers::
 
       NR RRC SCell Info: NR-ARFCN 501390/499374  BW 100/100  Band 41  PCI <pci>  xCID <nci>
@@ -151,7 +153,7 @@ PLMN 310-260. Two independent sources agree on every field:
   matching the v0x03 decode exactly — carrier[0] ↔ record {pci=<pci>,
   nr_arfcn=501390, nr_arfcn_2=499374, dl/ul_bw=100, nci=<nci>} and
   carrier[1] ↔ {pci=<pci>, nr_arfcn=521310, nr_arfcn_2=519324, dl/ul_bw=90,
-  nci=<nci>}. SCAT's ``xCID`` low-32 == the decoded ``nci`` on both.
+  nci=<nci>}. The oracle's cell id low-32 == the decoded ``nci`` on both.
 * **The AT cell-site survey** run alongside independently reports the same n41
   serving cell — ``pci=<pci>``, two carriers ``nr_arfcn_dl/ul =
   501390/499374`` and ``521310/519324`` — matching pci / nr_arfcn (DL) /
@@ -159,12 +161,12 @@ PLMN 310-260. Two independent sources agree on every field:
 
 Two consequences specific to v0x03:
 
-* ``nr_arfcn_2`` is **the UL NR-ARFCN** — pinned by SCAT's SCell DL/UL pair
+* ``nr_arfcn_2`` is **the UL NR-ARFCN** — pinned by the oracle's SCell DL/UL pair
   and the AT survey's ``nr_arfcn_ul`` (exact on both carriers). The generic
   "role not pinned (DL/UL/SSB)" note applies to v0x02/v0x04, whose captures
   have no UL cross-check; on v0x03 it is UL. (The field is still decoded raw
   and named ``nr_arfcn_2``.)
-* ``nci`` is **witnessed on v0x03** (SCAT ``xCID``), unlike v0x02/v0x04 where
+* ``nci`` is **witnessed on v0x03** (the oracle's cell id), unlike v0x02/v0x04 where
   the CM/ML1 layers print the ``0xFFFFFFFF`` CID sentinel.
 
 **F3 (0x79/0x99/0x92) is absent** in both v0x03 captures — they were
@@ -172,7 +174,7 @@ survey/bring-up runs with no QSH F3 maskset armed. The survey shows 40003
 ``0x98 DIAG_MULTI_RADIO`` frames, none wrapping F3 (0x79 / 0x99 / 0x92 counts
 are all 0); the bring-up capture has no F3 at all. A future F3-armed T99W640
 capture could pin the firmware print site (CM ``tm_cm_iface_nonship.c`` as on
-v0x02, or ML1 ``gts.c`` as on v0x04), but the SCAT RRC ASN.1 decode already
+v0x02, or ML1 ``gts.c`` as on v0x04), but the oracle's RRC ASN.1 decode already
 grounds every field.
 
 **Trailer.** The 12-byte ``tail_raw`` (``rr rr rr rr rr rr | tt tt tt 00 |
@@ -186,12 +188,12 @@ bb 00``) has the same shape in every version, and two of its fields have labels:
   cells of its capture.
 * ``nr_band`` = u16le tail[10:12], the NR operating band (41 / 77 / 25 / 5 …).
   It sits in the 3GPP band whose DL NR-ARFCN range holds ``nr_arfcn`` on every
-  record, and SCAT's v0x03 SCell Info prints the same ``Band 41``.
+  record, and the oracle's v0x03 SCell Info prints the same ``Band 41``.
 * ``tail_0_5_raw`` = tail[0:6] has no label in F3, 0x60 (absent in both
   F3-armed captures) or AT, so it stays raw.
 
 ``tail_raw`` is kept whole for back-compat. ``word_22`` (live, {0, 1, 3, 4}) and
-``rel_major`` are surfaced raw as well; earlier versions of this parser read
+``version_major`` are surfaced raw as well; earlier versions of this parser read
 past all four. A shared size
 does not imply a shared format, so layout is dispatched on byte-0 (the version)
 and size is gated to the per-version length as corroboration.
@@ -233,7 +235,7 @@ class Diag0xB823:
     tail_raw: bytes            # the 12-byte trailer, whole (back-compat); its pieces below
     payload_size: int
     # Surfaced in v11 (bytes earlier versions read past).
-    rel_major: int = 0         # u16@2, release MAJOR (0 on v0x04, 3 on v0x02/v0x03)
+    version_major: int = 0         # u16@2, MAJOR version (0 on v0x04, 3 on v0x02/v0x03)
     word_22: int = 0           # u32 (v4 @22 / v2,v3 @33): live {0,1,3,4}, unlabelled -> raw
     tac: int = 0               # u32 tail[6:10]: NR Tracking Area Code (F3 + AT+C5GREG)
     nr_band: int = 0           # u16 tail[10:12]: NR operating band (41, 77, 25, ...)
@@ -264,7 +266,7 @@ class Diag0xB823:
             "nci": self.nci,
             "tail_raw": self.tail_raw,
             "payload_size": self.payload_size,
-            "rel_major": self.rel_major,
+            "version_major": self.version_major,
             "word_22": self.word_22,
             "tac": self.tac,
             "nr_band": self.nr_band,
@@ -285,11 +287,11 @@ class Diag0xB823:
     wigle_direct=True,
     wigle_roles=("identity", "pci-earfcn-bridge", "rat-context"),
     description="0xB823 — LOG_NR5G_RRC_SERVING_CELL_INFO {pci, nr_arfcn x2, bandwidth, nci, NCGI (PLMN + 36-bit NCI), TAC, NR band}",
-    version=11,
+    version=12,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="LOG_NR5G_RRC_SERVING_CELL_INFO. Layout from a corpus body-walk (326 records / 51 captures / 5 models). Three minor-version layouts: v4=38B (SDX55), v2=49B (SDX62/SDX65), v3=49B (SDX72 T99W640 — same 49B layout as v2, only the minor byte differs). v2/v3 = v4 + a 60-bit NCGI u64 @[9:17] (PLMN TBCD << 36 | 36-bit NCI, decoded to ncgi_mcc/ncgi_mnc/ncgi_nci; its high dword, kept raw as ncgi_marker, is PLMN << 4 | NCI[35:32], not a format marker) + wider front header. Decodes pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci/word_22/rel_major per version, plus tac (u32 tail[6:10], the 24-bit NR TAC, equal on an RXM-G1 v0x04 cell to the F3 'TAC=<tac>; TAC_str=<tac>' print and the AT+C5GREG TAC) and nr_band (u16 tail[10:12]). Anchored by one PCI logged as v4 (RM500Q) and v2 (EM9291) with identical nr_arfcn/nci, and v2/v3 early-nci==late-nci. Grounding per version: v0x02 pci/nr_arfcn/nci verified on an RM520N-GL Verizon n5-SA cell (pci=<pci>/nr_arfcn=177150/nci=<nci>) by exact equality across AT+QENG, SCAT RRC SIB1 NCGI and QMI, nci cross-confirmed by co-captured 0xB825; v0x02 pci/nr_arfcn F3-grounded on tm_cm_iface_nonship.c:293 '5G-NR CID Update: Freq=<nr_arfcn> PSC=<pci>' for both cells of an RM520N-GL capture (<pci>/501390, <pci>/647328), corroborated by QCSuper NR-RRC physCellId. v0x04 pci/nr_arfcn F3-grounded on an RXM-G1 capture's NR5G ML1 site gts.c:2660 'Proc NR5G ... PCI <pci> 521310', corroborated by QCSuper NR-RRC physCellId. On v0x02/v0x04 F3 prints only the CID sentinel, so nci rests on AT/SCAT/QMI + 0xB825. v0x03 grounded by SCAT NR-RRC SCell Info on both aggregated n41 carriers ('NR-ARFCN 501390/499374 BW 100/100 PCI <pci> xCID <nci>', '521310/519324 BW 90/90 PCI <pci> xCID <nci>'), matching pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci exactly (xCID low-32 == nci), plus an AT cell-site survey; nr_arfcn_2 is the UL ARFCN on v0x03. The v0x03 captures carry no F3. tail[0:6] kept raw.",
+    source_detail="LOG_NR5G_RRC_SERVING_CELL_INFO. Layout from a corpus body-walk (326 records / 51 captures / 5 models). Three minor-version layouts: v4=38B (SDX55), v2=49B (SDX62/SDX65), v3=49B (SDX72 T99W640 — same 49B layout as v2, only the minor byte differs). v2/v3 = v4 + a 60-bit NCGI u64 @[9:17] (PLMN TBCD << 36 | 36-bit NCI, decoded to ncgi_mcc/ncgi_mnc/ncgi_nci; its high dword, kept raw as ncgi_marker, is PLMN << 4 | NCI[35:32], not a format marker) + wider front header. Decodes pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci/word_22/version_major per version, plus tac (u32 tail[6:10], the 24-bit NR TAC, equal on an RXM-G1 v0x04 cell to the F3 'TAC=<tac>; TAC_str=<tac>' print and the AT+C5GREG TAC) and nr_band (u16 tail[10:12]). Anchored by one PCI logged as v4 (RM500Q) and v2 (EM9291) with identical nr_arfcn/nci, and v2/v3 early-nci==late-nci. Grounding per version: v0x02 pci/nr_arfcn/nci verified on an RM520N-GL Verizon n5-SA cell (pci=<pci>/nr_arfcn=177150/nci=<nci>) by exact equality across AT+QENG, oracle RRC SIB1 NCGI and QMI, nci cross-confirmed by co-captured 0xB825; v0x02 pci/nr_arfcn F3-grounded on tm_cm_iface_nonship.c:293 '5G-NR CID Update: Freq=<nr_arfcn> PSC=<pci>' for both cells of an RM520N-GL capture (<pci>/501390, <pci>/647328), corroborated by the oracle's NR-RRC physCellId. v0x04 pci/nr_arfcn F3-grounded on an RXM-G1 capture's NR5G ML1 site gts.c:2660 'Proc NR5G ... PCI <pci> 521310', corroborated by the oracle's NR-RRC physCellId. On v0x02/v0x04 F3 prints only the CID sentinel, so nci rests on AT/oracle/QMI + 0xB825. v0x03 grounded by the oracle's NR-RRC SCell Info on both aggregated n41 carriers ('NR-ARFCN 501390/499374 BW 100/100 PCI <pci> xCID <nci>', '521310/519324 BW 90/90 PCI <pci> xCID <nci>'), matching pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci exactly (xCID low-32 == nci), plus an AT cell-site survey; nr_arfcn_2 is the UL ARFCN on v0x03. The v0x03 captures carry no F3. tail[0:6] kept raw.",
     source_url="",
     issues=(),
     primary_issue=None,
@@ -332,7 +334,7 @@ def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
         word_22 = unpack_from('<I', data, 33)[0]
         tail_raw = data[37:]
 
-    rel_major = unpack_from('<H', data, 2)[0]
+    version_major = unpack_from('<H', data, 2)[0]
     tac, nr_band = unpack_from('<IH', tail_raw, 6)
 
     ncgi = decode_ncgi(cell_global_id)
@@ -349,7 +351,7 @@ def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
         nci=nci,
         tail_raw=tail_raw,
         payload_size=len(data),
-        rel_major=rel_major,
+        version_major=version_major,
         word_22=word_22,
         tac=tac,
         nr_band=nr_band,

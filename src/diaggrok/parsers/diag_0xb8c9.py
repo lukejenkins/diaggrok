@@ -88,9 +88,8 @@ from diaggrok.registry import register
 #     rfe_nr5g_* sites) but silent on this code's per-cell fields — the meas F3
 #     sites label RF-measurement execution (IRAT tune, script build, RF
 #     handles), never the ML1 per-cell result values here.
-#   • QCSuper / SCAT: no decode — proprietary NR5G L1, not an RRC/NAS OTA
-#     message (QCSuper emits GSMTAP RRC/NAS frames only; SCAT does not handle
-#     this code).
+#   • Black-box oracles: no decode — proprietary NR5G L1, not an RRC/NAS OTA
+#     message.
 #   • 0x60 events: absent in the F3-mask captures — not a source for L1 results.
 #   • AT-side (T0→T2, RM500Q-AE v0x02): several fields (entries_count,
 #     meas_config, entries_meas_b_min) show high raw |r| vs rsrp_prx but r_Δ
@@ -196,7 +195,7 @@ def _element_overrun(data: bytes, start: int) -> bool:
         "entries are surfaced as raw 12-byte (cell_word, meas_a, meas_b) u32 "
         "triplets after the 16B header; the triplet walk is format-blind. "
         "num_cells is constant 12 on RM520N-GL (a fixed slot count). F3 is "
-        "present but silent on the per-cell fields, QCSuper/SCAT do not "
+        "present but silent on the per-cell fields, the black-box oracles do not "
         "decode this code, and AT-side correlations do not survive the "
         "co-drift test, so per-cell semantics stay partial. Cross-modem "
         "fixtures from RM500Q + RM520N-GL."

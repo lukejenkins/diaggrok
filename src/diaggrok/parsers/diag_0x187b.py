@@ -133,7 +133,7 @@ class Diag0x187B:
         "marker u16 within {0x0c20, 0x0c21, 0x4c21}; sentinel 0xFFFE. The "
         "subsystem is F3-named by plaintext lte_LL1_meas_ncell.c NB_MEAS (the "
         "LL1 neighbour-meas engine), but with an empty bitpack there is no "
-        "value to validate. QCSuper does not decode 0x187B. num_cells=1 "
+        "value to validate. num_cells=1 "
         "announces an LTE-idle -> WCDMA IRAT search: the co-emitted 0x4179 "
         "(+101,376 / +102,400 µs median lag, 57/57 paired) is F3-grounded as "
         "the WCDMA PN search results log (UARFCN/PSC/PN peaks), so this code "

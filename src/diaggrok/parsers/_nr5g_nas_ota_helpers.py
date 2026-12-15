@@ -19,7 +19,7 @@ inner opaque and undecoded.
 
 DIAG wrapper layout (invariant ``01 00 00 00 0f 04 00`` across all
 41 band records of 7 Compal RXM-G1 SDX55 captures; byte[0:4] is a single
-u32 version, as SCAT also reads it as one integer ``pkt_ver``):
+u32 version):
     [0:4]  u32 LE  version        (== 1)
     [4]    u8      rrc_rel        (0x0f = rel-15)
     [5]    u8      rrc_ver_major  (0x04)
@@ -73,9 +73,7 @@ resolved F3.
     PTI 12) matches the 0xB801 request that preceded it.
 
 Sources: 3GPP TS 24.501 §9.3 (security header type), Tables 9.7.1
-(5GMM message types) / 9.7.2 (5GSM message types). SCAT decoded output
-is used as a cross-check (it frames this code to GSMTAP NAS for
-Wireshark).
+(5GMM message types) / 9.7.2 (5GSM message types).
 """
 from __future__ import annotations
 

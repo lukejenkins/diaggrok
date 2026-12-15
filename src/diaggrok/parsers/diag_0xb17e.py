@@ -61,7 +61,7 @@ current_req.cell_id:<pci>``, a NEW entry0 ``(5035,<pci>)->(2300,<pci>)`` is born
 with its ``time_ms`` == ``anchor_time_ms`` == ``current_time_ms`` at that
 flip, the ``0x60`` ``EVENT_LTE_RRC_NEW_CELL_IND`` payload carries the same
 u16 earfcn + u16 pci (``02 fc08`` + the u16 pci) 49 ms later, and the ML1 ms clock
-deltas equal the DIAG log-time deltas to the ms. SCAT's 0xB193 serving-cell
+deltas equal the DIAG log-time deltas to the ms. An independent decoder's 0xB193 serving-cell
 run sequence (2300/<pci> -> 5035/<pci> -> 2300/<pci>) matches the header sequence.
 The 5035<->2300 ping-pong reselections add no new entry: TS 36.304
 §5.2.4.3 does not count consecutive reselections between the same two cells,
@@ -245,11 +245,11 @@ def _parse_v01(log_time: int, data: bytes, density: float) -> Diag0xB17E | None:
         "over the 73-capture sample: the only earfcn invariant hits are the "
         "0xFFFFFFFF no-cell sentinel, flagged by design; earfcn=0 search-mode "
         "records are valid. Payloads shorter than the header + declared history "
-        "return None (registry warning). Neither QCSuper nor SCAT decodes 0xB17E. "
+        "return None (registry warning). "
         "v7: v0x01 = MDM9625 (T77W595) 320 B compact form, 48B header + "
         "17 x 16B entries with u16 earfcn cells; 17/17 records grounded against "
         "F3 lte_ml1_dlm_sib.c:8613 current_req.freq/cell_id, the 0x60 "
-        "EVENT_LTE_RRC_NEW_CELL_IND payload and SCAT's 0xB193 serving sequence."
+        "EVENT_LTE_RRC_NEW_CELL_IND payload and the black-box oracle's 0xB193 serving sequence."
     ),
     source_url="",
     issues=(),

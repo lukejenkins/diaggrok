@@ -11,11 +11,15 @@ family layout:
     +5        u8   constellation id — 0=GPS 1=GLO 2=BDS 3=GAL
     +6, +7    raw  two small per-constellation counts (raw)
     +8..+103  u64[12] SV-category bitmask block (bit i = PRN i+1, LE u64)
+              (v0x00 only: u32[12] at +8..+55 — same slot order, GPS PRN 1..32)
     ...       version-specific task-allocation counters + SrchStrategySelect lists
 
     Size  Ver   Silicon                                                    grounding
     ────  ────  ─────────────────────────────────────────────────────────  ───────────────────
+    114B  0x00  MDM9600-era Pantech UML290 (L0290VWBB12F.248 / B522F.242) F3 plaintext, 5 units
+                — GPS-only, u32 mask slots (see the v0x00 section)
     182B  0x02  MDM9600 (Sierra MC7700) — GPS (+GLONASS, 151 recs)          AT!GPSSATINFO elev
+    199B  0x03  MDM9615 (Sierra EM7355, SWI9X15C_05.05.58.01)               F3 legacy-QSR 0x92 + plaintext
     258B  0x07  MDM9607 (Quectel EG25-G)                                    F3 plaintext
     288B  0x04  MDM9x35 (Netgear AirCard 791L, NTG9X35C_02.08.59.00)       F3 plaintext + legacy-QSR 0x92
     288B  0x05  MDM9230 (Sierra EM7455/MC7455)                              F3 legacy-QSR 0x92
@@ -159,6 +163,90 @@ sessions (gnss_xtra 17,720 records / 4,430 cycles, gnss_skycheck 3,272 / 818):
     so on this firmware +96 is horizon geometry that does not drop an
     excluded slot. The subset is not asserted.
 
+v0x00 (114B, Pantech UML290, Verizon LTE, L0290VWBB12F.248 and L0290VWB522F.242)
+— F3-grounded on its own plaintext prints. The oldest layout: GPS only (+5 is 0
+on every record; the F3 prints ``GLO Search Strategy Disabled`` every cycle),
+and the firmware prints every mask as ONE ``0x%08x`` with a ``q_`` (u32) name
+instead of the later ``t_`` (u64) pair. So the 12-slot mask block is u32[12]
+at +8..+55, in the family's slot order. Six captures, five units, both builds:
+1,145 records; the burst is ``mc_gnsssearchstrategy.c:3851 Strategylist - GNSS
+: GPS`` then 11 mask prints 3853..3863 and the acq-run print 3866, one burst
+per record (233/233, 236/236, 204/204, 133/133, 156/156, 183/183). Each burst
+is paired with its nearest record (lag p50 ~100k ticks). Over 1,101 burst
+groups:
+    +20 KnownVisible / +32 Dedicated  separate on 333 bursts (3 captures with a
+                      fix, both builds): +20/+32 333/333, swapped 0
+    +28 Unknown / +48 Shallow         separate on the same 333: 333/333,
+                      swapped 0. F3 ``ShallowUnknown Svs`` (2492) is +28, not +48.
+    +44 ShallowKnown  29 distinct values on the B522F unit, unique offset 204/204
+    +24 Unhealthy     always 0x1 (PRN 1), the only slot holding 1
+    +8 / +12 / +16 / +36 / +52  AssignNever / NoExist / KnownNotVisible / Deep /
+                      Above5: zero on every print and record — consistent with
+                      the family slot order, not proven. +40 (DeepMfs slot) raw.
+Every grounded slot sits at its family slot index (3, 4, 5, 6, 9, 10), which
+supports the order for the zero slots. Whole-corpus identities, 1145/1145:
++28 == ~+20, and +20 == +32 | +44 with +32 & +44 == 0 (KnownVisible =
+Dedicated ⊔ ShallowKnown). Shallow ⊆ Unknown holds on only 807/1145: not
+asserted.
+Task sub-struct: v0x78's per-class {u8 allocated, u32 requested} run, at base
++80 (v0x78: +132). F3 sites 2632 ``Total/Dedicated/Search Tasks``, 2636
+``Deep/Shallow/Shallow Unknown``, 2492 ``ShallowUnknown Allocated`` and 941
+``Total Shallow Requested`` (printed once per class with requests):
+    +80  task_allocated        F3 Total, but 90 on every record: consistent
+    +81  task_requested u32    == u16 +86 + u32 +89 + u32 +94 + u32 +99,
+                               1145/1145 (the classes' requested sum)
+    +85  task_dedicated        1099/1101 (lag-1 587); +86 u16 == +85, 100%
+    +88  deep_allocated, +89 u32 deep_requested — zero everywhere: consistent
+    +93  shallow_allocated     1100/1101 (lag-1 1004)
+    +94  shallow_requested u32 the first 941 print, 313/314 two-print cycles;
+                               0 on all 787 one-print cycles
+    +98  shallow_unknown_allocated  1100/1101 (2492 and 2636 agree)
+    +99  shallow_unknown_requested u32  the last 941 print, 1099/1101 (lag-1 814)
+    +103 task_remainder        == Total - Dedicated - Deep - Shallow, 1099/1101
+                               F3 groups and 1145/1145 records (+80 == +85 + +88
+                               + +93 + +103). It is NOT F3 ``Search Tasks``
+                               (834/1101; Search == Total - Dedicated), so the
+                               v0x05 ``task_search`` name does not carry over.
+F3 acq-run ``DedicatedCount`` (3866) == popcount(+32) on 1100/1101 groups, but
+the acq-run values themselves are not in the record (15 distinct AcqModeCount
+values match no offset), nor are the SrchStrategySelect lists (832): neither
+fits in 114 B. +1..+3 (cycle counter), +6/+7, +78 (0x40) and +79 (0x5a) stay
+raw. Oracles: 0x60 events silent (40 IDs incl. GPS PD/LM session events; none
+carries an SV list).
+
+v0x03 (199B, MDM9615 Sierra EM7355, SWI9X15C_05.05.58.01) — F3-grounded on its
+own legacy-QSR 0x92 prints (hash-only: no qdb or INDEX for this build, but each
+frame carries its source line and raw args). Capture
+``em7355_..._2026-12-08_gnss_diag.bin`` (142 cycles, GPS+GLO, 283 records). The
+burst is v0x04's shape: plaintext ``mc_gnsssearchstrategy.c:4919 Strategylist -
+GNSS : X``, then 11 mask prints at lines 4921..4941 (step 2, ``(hi, lo)``) and an
+acq-run print at 4944. Pairing is by wire order (the extract's order: a plaintext
+0x79 timestamp runs ~3 ticks behind the 0x92 frames beside it, so a ts sort files
+the GLO 4921 under the GPS header). Each record goes with the last burst of its
+own constellation. Every mask print hits its slot 283/283:
+    +8 AssignNever    4921 (idx 0, as AC791L 5437), order-proof: GPS
+                      0xffffffe0_00000000, GLO 0xffffffff_ffffc000; no other slot
+    +40 Unhealthy     4925 (idx 2, as v0x05 6147 = 6143+4): GPS 0x1, GLO 0x8;
+                      no other slot
+    +48 / +88         4931 / 4935 (idx 5 / 7, as AC791L 5447 / 5451); they
+                      coincide, 4 values
+    +32 / +56         4927 / 4939; they coincide (GLO 0x0 / 0x4 / 0x6). +56
+                      popcount == acq-run DedicatedCount (4944 a1) on 141/141 GLO
+                      records, and the set is plaintext GLO tracking-job SVs 2+3
+    +16/+24/+64/+72   zero prints: consistent, not proven
+Counters (per-cycle prints; 100% at lag 0, 62–94% at lag ±1):
+    +164 Allocated     2479.a1 / 3313.a0 (GPS 63..67), 2483.a1 / 3336.a0 (GLO 13..17)
+    +165 u32 Requested 2479.a0 (GPS, 7 values, 141/142), 2483.a0 (GLO, 10 values)
+    +169 Dedicated     3313.a1 / 3336.a1 (+170 twin)
+    +187 Search        3313.a2 / 3336.a2
+    +182 / +183 u32    the second (Allocated, Requested) snapshot, == the
+                       ``[cid, requested, 0]`` print 1054 (v0x04's 1232); left raw
+The single GPS miss on each counter is one mid-update cycle. The acq-run values
+(GPS 37/0/0/37/37/0) are NOT in the record (bytes +188..+198 stay zero), and
+neither v0x04 run-list slot (+208/+216) fits in 199 B: the SrchStrategySelect
+prints 913/915 match no slot. +104..+127 hold stale scratch (``0x00dead00``,
+the SBAS activelist ``0x06a3d1``) and stay raw. No fix (BLIND_SEARCH, no sky).
+
 v0x04 (288B, MDM9x35 Netgear AirCard 791L, NTG9X35C_02.08.59.00) — F3-grounded.
 Same size as v0x05, and the same geometry, measured on v0x04's own records (not
 transferred). Two sessions with F3 (diag_capture 756 cycles, seg2b 187 cycles,
@@ -203,7 +291,9 @@ LOG_GNSS_SEARCH_STRATEGY = 0x148A
 
 # version -> fixed payload size (every record of that version in the corpus).
 _PROFILES: dict[int, int] = {
+    0x00: 114,   # Pantech UML290 (MDM9600 era), GPS-only, u32 mask slots, F3-grounded
     0x02: 182,   # MDM9600 (MC7700)
+    0x03: 199,   # MDM9615 (Sierra EM7355), F3-grounded (v0x04 sub-struct, no acq run)
     0x04: 288,   # MDM9x35 (Netgear AC791L), F3-grounded (v0x05 geometry)
     0x05: 288,   # MDM9230 (EM7455/MC7455)
     0x07: 258,   # MDM9607 (EG25-G)
@@ -232,11 +322,30 @@ _NAMED_MASKS: dict[int, str] = {
     56: "sv_dedicated",
     96: "sv_above_5_degrees",
 }
+# v0x00 (UML290): the same 12 slots as u32 at +8..+52 (GPS PRN 1..32 only).
+_MASK_BLOCK_V00: tuple[int, ...] = tuple(range(8, 56, 4))
+_NAMED_MASKS_V00: dict[int, str] = {
+    8: "sv_assign_never",
+    12: "sv_no_exist",
+    16: "sv_known_not_visible",
+    20: "sv_known_visible",
+    24: "sv_unhealthy",
+    32: "sv_dedicated",
+    52: "sv_above_5_degrees",
+}
+# version -> (mask-block offsets, struct fmt, named slots); default = the u64 family.
+_MASK_LAYOUT: dict[int, tuple[tuple[int, ...], str, dict[int, str]]] = {
+    0x00: (_MASK_BLOCK_V00, "<I", _NAMED_MASKS_V00),
+}
+_DEFAULT_MASK_LAYOUT = (_MASK_BLOCK, "<Q", _NAMED_MASKS)
+
 # Per-version extra named masks, where that version's own F3 separates slots the
 # family leaves raw (v0x78: SDX24 tells Unknown from ShallowUnknown, Deep from
 # ShallowKnown). Exposed in ``extra_masks`` / to_dict.
 _VERSION_MASKS: dict[int, dict[int, str]] = {
     0x78: {48: "sv_unknown", 64: "sv_deep", 80: "sv_shallow_known", 88: "sv_shallow_unknown"},
+    # UML290 F3 prints q_SvUnknown / q_ShallowKnown / q_Shallow (u32 slots 5, 9, 10).
+    0x00: {28: "sv_unknown", 44: "sv_shallow_known", 48: "sv_shallow"},
 }
 # SrchStrategySelect (ShouldRunList, RunningList) u64 slots.
 _RUN_LISTS: dict[int, tuple[int, int]] = {
@@ -254,7 +363,18 @@ _RAW_RUN_LISTS: dict[int, tuple[int, int]] = {0x7b: (172, 180)}
 # Per-version task-allocation counters: name -> (offset, struct fmt).
 _ACQ_RUN = ("acq_count", "dedicated_count", "first_sv_count", "tsw_count", "sv_assignable")
 _COUNTERS: dict[int, dict[str, tuple[int, str]]] = {
+    # UML290: v0x78's per-class {u8 allocated, u32 requested} run at base +80.
+    0x00: {"task_allocated": (80, "B"), "task_requested": (81, "<I"),
+           "task_dedicated": (85, "B"), "dedicated_requested": (86, "<H"),
+           "deep_allocated": (88, "B"), "deep_requested": (89, "<I"),
+           "shallow_allocated": (93, "B"), "shallow_requested": (94, "<I"),
+           "shallow_unknown_allocated": (98, "B"), "shallow_unknown_requested": (99, "<I"),
+           "task_remainder": (103, "B")},
     0x02: {"task_allocated": (148, "B"), "task_dedicated": (153, "B"), "task_search": (171, "B")},
+    # MDM9615 EM7355: v0x04's +164 sub-struct in a 199 B record (no acq run, no
+    # run lists: both fall past the end). Re-measured on v0x03's own F3.
+    0x03: {"task_allocated": (164, "B"), "task_requested": (165, "<I"),
+           "task_dedicated": (169, "B"), "task_search": (187, "B")},
     0x05: {"task_allocated": (164, "B"), "task_requested": (165, "<I"),
            "task_dedicated": (169, "B"), "task_search": (187, "B"),
            **{n: (195 + i, "B") for i, n in enumerate(_ACQ_RUN)}},
@@ -289,7 +409,8 @@ class Diag0x148A:
     """GNSS search-strategy task-allocation record (0x148A) — one constellation.
 
     ``sv_masks`` maps every mask-block slot (+8..+96) and the version's
-    SrchStrategySelect slots to its raw LE u64 (bit i = PRN i+1); the grounded
+    SrchStrategySelect slots to its raw LE u64 (bit i = PRN i+1; on v0x00 the
+    slots are LE u32 at +8..+52, GPS PRN 1..32); the grounded
     slots are also exposed by name. Counters are per-version (``_COUNTERS``);
     a counter not grounded for this version is None.
     """
@@ -342,17 +463,17 @@ class Diag0x148A:
     name="0x148A",
     description=(
         "GNSS search-strategy task-allocation (0x148A) — one record per "
-        "constellation (+5); 11-version family (0x02/04/05/07/68/6a/78/79/7a/7b/7c) sharing a "
-        "u64 SV-category mask block at +8..+96 (AssignNever/NoExist/KnownNotVisible/"
+        "constellation (+5); 13-version family (0x00/02/03/04/05/07/68/6a/78/79/7a/7b/7c) sharing a "
+        "u64 (v0x00: u32) SV-category mask block at +8..+96 (AssignNever/NoExist/KnownNotVisible/"
         "KnownVisible/Unhealthy/Dedicated/Above5Degrees named) + per-version task "
         "counters and SrchStrategySelect run lists; F3/AT/0x1477-grounded"
     ),
-    version=7,
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Clean-room RE. One per-constellation family layout across 11 "
+        "Clean-room RE. One per-constellation family layout across 12 "
         "versions (MDM9600 through SDX72): a u64 SV-category mask block at "
         "+8..+96 (F3 prints masks hi,lo; the record stores LE u64) plus "
         "per-version task counters and run lists. Grounded on each version's "
@@ -369,7 +490,17 @@ class Diag0x148A:
         "identities of a task sub-struct 16 B below v0x68's. v0x04 (MDM9x35 "
         "AC791L) is grounded on its own plaintext + legacy-QSR F3 (2 sessions, "
         "943 cycles): +8 AssignNever order-proof, and the v0x05 task "
-        "sub-struct (+164/+165/+169/+187, acq run +195) lag-exact. Structural invariants "
+        "sub-struct (+164/+165/+169/+187, acq run +195) lag-exact. v0x03 "
+        "(MDM9615 EM7355, 199 B) is grounded on its own legacy-QSR F3 (142 "
+        "cycles): all 11 mask prints hit their slot 283/283, +8 AssignNever "
+        "order-proof, +40 Unhealthy, and the v0x04 task sub-struct "
+        "(+164/+165/+169/+187, +182/+183 snapshot) lag-exact; no acq run or "
+        "run lists fit in 199 B. v0x00 (Pantech UML290, 114 B, GPS-only) is "
+        "grounded on its own plaintext F3 (6 captures, 5 units, 2 builds, "
+        "1,101 bursts): a u32[12] mask block in the family slot order "
+        "(+20 KnownVisible / +32 Dedicated and +28 Unknown / +48 Shallow "
+        "separated on 333 bursts, 0 swaps) and v0x78's per-class task "
+        "run at base +80. Structural invariants "
         "hold on all 1,053,850 records of a 676-capture corpus walk. Raw "
         "slots: +48/+64/+72/+80/+88 outside v0x78, and v0x7b run lists."
     ),
@@ -389,7 +520,7 @@ def parse_0x148a(log_time: int, data: bytes) -> Diag0x148A | None:
     unknown version or a size that doesn't match the version's profile (the
     registry WARNs on that drop).
     """
-    if len(data) < 104:
+    if len(data) < 56:
         return None
     version = data[0]
     size = len(data)
@@ -405,9 +536,10 @@ def parse_0x148a(log_time: int, data: bytes) -> Diag0x148A | None:
         constellation=_CONSTELLATIONS.get(cid),
         body_raw=data[1:],
     )
-    for off in _MASK_BLOCK:
-        rec.sv_masks[off] = unpack_from("<Q", data, off)[0]
-    for off, name in _NAMED_MASKS.items():
+    block, mfmt, named = _MASK_LAYOUT.get(version, _DEFAULT_MASK_LAYOUT)
+    for off in block:
+        rec.sv_masks[off] = unpack_from(mfmt, data, off)[0]
+    for off, name in named.items():
         setattr(rec, name, rec.sv_masks[off])
     run = _RUN_LISTS.get(version)
     for off in run or _RAW_RUN_LISTS.get(version, ()):

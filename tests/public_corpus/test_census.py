@@ -120,28 +120,28 @@ class TestChannels:
         assert list(c.versions) == [0x07] and c.total == 16
 
 
-class TestQcsuperJoin:
+class TestOracleJoin:
     def test_read_gsmtap(self, tmp_path):
         p = _pcap_gsmtap(tmp_path, [(6, PCCH), (5, SIB)])
         assert list(read_gsmtap_lte_rrc(p)) == [(6, PCCH), (5, SIB)]
 
     def test_join_maps_ct_to_subtype(self, tmp_path, v7_cap):
         q = _pcap_gsmtap(tmp_path, [(6, PCCH)] * 14 + [(5, SIB)] * 2)
-        c = census(v7_cap, CODE, qcsuper_pcap=q)
-        assert dict(c.qcsuper[0x07]) == {(4, 6): 14, (2, 5): 2}
-        assert c.qcsuper_unmatched[0x07] == 0
+        c = census(v7_cap, CODE, oracle_pcap=q)
+        assert dict(c.oracle_join[0x07]) == {(4, 6): 14, (2, 5): 2}
+        assert c.oracle_unmatched[0x07] == 0
         assert GSMTAP_LTE_RRC_SUBTYPES[6] == "PCCH"
 
     def test_unmatched_counted(self, tmp_path, v7_cap):
         q = _pcap_gsmtap(tmp_path, [(6, PCCH)])
-        c = census(v7_cap, CODE, qcsuper_pcap=q)
-        assert c.qcsuper_unmatched[0x07] == 2   # the two SIB records
+        c = census(v7_cap, CODE, oracle_pcap=q)
+        assert c.oracle_unmatched[0x07] == 2   # the two SIB records
 
     def test_pcapng_refused(self, tmp_path, v7_cap):
         p = tmp_path / "x.pcapng"
         p.write_bytes(b"\x0a\x0d\x0d\x0a" + bytes(40))
         with pytest.raises(ValueError, match="pcapng"):
-            census(v7_cap, CODE, qcsuper_pcap=p)
+            census(v7_cap, CODE, oracle_pcap=p)
 
 
 class TestGate:

@@ -357,7 +357,9 @@ def _classify_size(payload_size: int, version: int) -> str:
 # value-equality.
 
 @register(
-    LOG_GNSS_ME_RF_GLO_BP, domain="gnss",
+    # Undomained: F3 shows TCXO-manager temperature / rotator
+    # samples, not GLONASS bandpass status, so it is not GNSS evidence.
+    LOG_GNSS_ME_RF_GLO_BP,
     name="0x1646",
     description="GLONASS L1/L2 RF front-end + per-FCN state — header + 9-slot internals decoded (v2 + v3)",
     version=7,

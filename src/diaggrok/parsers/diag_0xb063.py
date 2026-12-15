@@ -90,8 +90,8 @@ with an unknown id / version is kept raw in align_raw but WARNed.
   (MAC -> LTE_RRC_MH_SM) LTE_MAC_RRC_PCCH_DL_DATA_IND` prints and the 69 0xB0C0
   PCCH messages; mac_hdr is byte-identical to the PCCH PDU 69/69. The record
   trails both by ~29 ms (batched log flush).
-* **v0x01, black-box:** SCAT MAC-LTE frames byte-join 9/9 on an EG18-NA
-  (timing word == SCAT's sfn<<4|sf tag, mac_hdr == PDU, rnti_type 2 -> P-RNTI)
+* **v0x01, black-box:** oracle MAC-LTE frames byte-join 9/9 on an EG18-NA
+  (timing word == the oracle's sfn<<4|sf tag, mac_hdr == PDU, rnti_type 2 -> P-RNTI)
   and 6/6 SI-RNTI frames on an EM7565 (rnti_type 5 -> SI-RNTI).
 * **v0x01 rnti_type 0/3/4, in-capture, EM7565 F3 capture:** the RA-RNTI TB is
   the MAC RAR (RAPID == 0xB167 preamble_index, TC-RNTI == 0xB168 tc_rnti, timing
@@ -113,9 +113,9 @@ with an unknown id / version is kept raw in align_raw but WARNed.
   sfn*10+subframe == the `pag_sf` arg of ML1's `lte_ml1_common_paging_drx.c`
   "Next Pag Occ" print in the 3 s before the record on sp07.v1 12/12, sp07.v2
   103/103, sp07.v4 302/302 (LM960A18) and 129/135 (EM060K-GL); the same
-  subframe + 10 matches pag_sf 0 times (control). SCAT MAC-LTE (timing tag +
+  subframe + 10 matches pag_sf 0 times (control). Black-box oracle MAC-LTE (timing tag +
   bytes): sp07.v2 92/92, sp07.v4 167/167 DL frames with the RNTI type agreeing
-  on P/RA/C(TC)/SI; SCAT emits no MAC frame on the MC7700 (sp07.v1).
+  on P/RA/C(TC)/SI; the oracle emits no MAC frame on the MC7700 (sp07.v1).
   0xB0C0 content join, 338 bearing captures, head-aware: P-RNTI == PCCH
   sp07.v1 409/409, sp07.v2 6,200/6,207, sp07.v4 7,307/7,475; SI-RNTI == BCCH
   sp07.v2 6,114/6,121, sp07.v4 1,630/1,875; TC-RNTI CRI == Msg3 sp07.v2
@@ -129,9 +129,9 @@ with an unknown id / version is kept raw in align_raw but WARNed.
   (record 3.1-4.1 ms after the print). tbs == 32 + 7 + 2 on the 41 B Msg4s.
 * **v0x31, same test, LV55 SDX55 F3 capture:** 2/2 on every check, F3
   `lte_rrc_stm.c:866 LTE_MAC_RRC_CCCH_DL_DATA_IND` 3.9-4.4 ms before.
-* **v0x32, black-box:** SCAT rebuilds a MAC subheader block per entry; on 62,660
-  entries (1,541 RM520N-GL records anchored by the SCAT sfn<<4|sf tags) the
-  data elements' (lcid, length) list equals SCAT's 57,539/57,540, and the CE LCID
+* **v0x32, black-box:** the oracle rebuilds a MAC subheader block per entry; on 62,660
+  entries (1,541 RM520N-GL records anchored by the oracle sfn<<4|sf tags) the
+  data elements' (lcid, length) list equals the oracle's 57,539/57,540, and the CE LCID
   set 57,510/57,540.
 * **All bearing captures (346 captures, 23,608 records):** 0 rejected,
   0 invariant violations. v0x01 14,013 records, every subpacket walks (sver
@@ -514,10 +514,10 @@ def _parse_entries(data: bytes, base: int, n: int):
         "head bytes). v0x31/v0x32 = TB entry list (tbs, sfn/subframe bits 0-9/10-13, "
         "harq_id, elements: is_mac_ce, lcid, length bits 7-22, CE payload; RLC "
         "extension raw, constraint-framed). Grounding: EM7455 v0x01 F3 "
-        "LTE_MAC_RRC_PCCH_DL_DATA_IND 69/69 + 0xB0C0 PCCH byte-join 69/69; SCAT "
+        "LTE_MAC_RRC_PCCH_DL_DATA_IND 69/69 + 0xB0C0 PCCH byte-join 69/69; black-box oracle "
         "MAC-LTE 9/9 (EG18-NA) + SI 6/6 (EM7565); RM520N-GL v0x32 46 Msg4s: CRI == "
         "Msg3 46/46, CCCH L == DL-CCCH len 46/46, F3 LTE_MAC_RRC_CCCH_DL_DATA_IND "
-        "1:1; LV55 v0x31 2/2; SCAT (lcid, L) 57,539/57,540 entries. RLC "
+        "1:1; LV55 v0x31 2/2; black-box oracle (lcid, L) 57,539/57,540 entries. RLC "
         "extension = n item words + T trailer words; primary T in [n, 2n], "
         "relaxed fallback T in [1, min(3, 2n)] with harq_id < 8 (R500L5 v0x31, "
         "RG650V-NA v0x32; framing_relaxed). Truncated payloads return None with "

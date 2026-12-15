@@ -30,6 +30,9 @@ from diaggrok.registry import register
 #   A third, older version — 197B / v=0x03 (236 rec / 4 caps, MDM9625: HP X5 /
 #   Foxconn T77W595) — is v0x08's struct with three cuts; see the
 #   v0x03 block below.
+#   A fourth, oldest version — 194B / v=0x01 (1,672 rec / 16 caps, MDM9615:
+#   Sierra EM7355 SWI9X15C) — is v0x03's struct with three more single-byte
+#   cuts; see the v0x01 block below.
 #
 # byte1 (`state`) is an RF/session-state discriminator, not a counter (0x05 /
 #   0x02 dominant, 0x01 / 0x03 trace, intra-capture variance). byte2/byte3 mean
@@ -155,6 +158,51 @@ from diaggrok.registry import register
 #   Raw: [173:187], [196:198] (0xffff const), [198], [209] (== 1 iff state 0x05),
 #   [210], [212:214] (0xffff const).
 #
+# --- 194B / v0x01 body: the MDM9615 ancestor of v0x03 ----------------------
+# Ground truth: 1,672 records / 16 captures, all one Sierra EM7355 (MDM9615,
+#   SWI9X15C_05.05.58.01). Same TLE serving-
+#   cell record as v0x03 (197 - 194 = 3 single-byte cuts):
+#   [0:38]   byte-identical to v0x03 / v0x08 — mcc [4:6], mnc [6:8], tac_lac
+#            [8:10], rat [10] (3 in every record), 0x07 [11], cell_id [12:16],
+#            220 [26:30], LTE pci [30:34] / earfcn [34:38]. The six equal the
+#            nearest-before F3 `tle_log.c:562` "MCC, MNC, CellId, Physical
+#            CellId, TAC, DL Freq" in 1,648/1,659 and are a printed tuple in
+#            1,657/1,659 (13 records precede any print). 0x60
+#            EVENT_GNSS_TLE_CELL_CHANGE_C (1947) mcc/mnc/tac/eci is a record
+#            identity 11/11 (within +/-1 s 10/11).
+#   cut -1   v0x03 [40] (the 0x04 byte) is absent: [38] = byte2 copy, [39] 0,
+#            [40:42] 0xffff (v0x03 [41:43]).
+#   [42:82]  Block A, zero in every record — offsets unverified, not decoded.
+#   cut -1   somewhere in that zero run (cannot be placed).
+#   [82:84]  u16 raw — v0x03 [84:86]; here 1 / 2 / 4, a function of byte2.
+#   [84:88] / [88:92] / [92:94] cell_lat_deg / cell_lon_deg / cell_alt_m
+#            (v0x08 encoding, v0x03 -2) — the co-emitted (<= 10 ms) 0x1476
+#            carries the same lat/lon as f64 radians at its [36:52] in
+#            1,597/1,597; F3 "Serving cell position updated" Lat/Long/Alt in
+#            every capture that prints it (1,110 records); 0x60
+#            EVENT_GNSS_TLE_POS_UPDATE_C (1948) f32 radians == it 16/16.
+#   [94:97]  raw — per-cell (a function of byte2), NOT the printed Punc
+#            (one Punc across cells whose [94:97] differ).
+#   [97]     cell_pos_time_type — 2 in every record (modem ms tick).
+#   [98:102] cell_pos_time_ms — a past tick in 1,672/1,672, constant per cell
+#            (the cell-DB entry's learn time; no print in-window labels it);
+#            [102:104] week (0).
+#   [104:152] zero.
+#   [152:168] aux1_lat / aux2_lat / aux1_lon / aux2_lon (v0x08 [157:173]
+#            order and encoding) — the first version that populates them:
+#            1,009 records (all byte2 0), each slot == the cell position
+#            exactly in 1,009/1,009; zero otherwise. Semantics stay CANDIDATE.
+#   [168]    raw — 1 iff the aux slots are populated; [170:174] raw.
+#   [174]    aux_time_type (2 in every record).
+#   cut -1   between [168] and [174] relative to v0x03's aux time at 177.
+#   [175:179] aux_time_ms — modem ms tick: on state-2 records the next F3
+#            "TPC: SendPosReport: TimeTickMsec" is +1 ms (1,220) or +2 ms (371)
+#            later, 1,591/1,644; [179:181] aux_time_gps_week (0);
+#            [183:185] 0xffff (v0x03 [186:188]); [185] raw (9 with aux, else 1).
+#   Raw: byte2 (0 / 1 / 3 / 5 — selects the cell-DB entry: [82], [94:97],
+#   [168], [185] are all functions of it), [1] state (2; 5 on the first copy
+#   after a cell print, whose aux_time_ms is the previous one; 1 once).
+#
 # --- 391B / v0x0a body: TLE FIX-TAGGED SERVING-CELL RECORD -------------------
 # What it is: the GNSS fix handed to the Terrestrial Location Engine, tagged
 #   with the serving cell it was taken in. Emission is co-timed with the
@@ -237,7 +285,7 @@ from diaggrok.registry import register
 #   present (every such record) and [43:383] is zero — the cell is known, the
 #   TLE has no fix to tag it with.
 #
-# Oracles: QCSuper / SCAT do not decode 0x14FD (silent for both versions).
+# Oracles:
 #   0x60: LABELED for both — v0x08 via TLE_POS_UPDATE_C /
 #   TLE_TIME_TAG_C (1948/1949, MDM9x07/SDX20 builds), v0x0a via
 #   TLE_CELL_CHANGE_C (1947; a 4-capture SDX55/SDX62/SDX65/SDX72 event census
@@ -249,7 +297,7 @@ _RAT_GSM = 1
 _RAT_LTE = 3
 # version -> minimum record size. v0x0a is 391 B on SDX55..SDX72 and 390 B on
 # SDX24 / SDX50M (see the v0x0a block); both decode through the same offsets.
-_RECORD_LEN = {0x03: 197, 0x08: 218, 0x0a: 390}
+_RECORD_LEN = {0x01: 194, 0x03: 197, 0x08: 218, 0x0a: 390}
 # version -> the byte runs this parser does not name, as (.ksy field, start,
 # end); end None = to the end of the payload. With the named fields they tile
 # each payload exactly (the 0x14FD Kaitai layout). cell_head's
@@ -264,6 +312,10 @@ _RAW_SPANS: dict[int, tuple[tuple[str, int, int | None], ...]] = {
            ("raw_43", 43, 84), ("raw_84", 84, 86), ("raw_96", 96, 99),
            ("raw_106", 106, 173), ("raw_173", 173, 177), ("raw_184", 184, 197),
            ("trailing", 197, None)),
+    0x01: (("raw_11", 11, 12), ("raw_26", 26, 30), ("raw_38", 38, 42),
+           ("raw_42", 42, 82), ("raw_82", 82, 84), ("raw_94", 94, 97),
+           ("raw_104", 104, 152), ("raw_168", 168, 174), ("raw_181", 181, 194),
+           ("trailing", 194, None)),
     0x0a: (("raw_12", 12, 13), ("raw_37", 37, 39), ("raw_64", 64, 65),
            ("raw_69", 69, 73), ("raw_77", 77, 81), ("raw_87", 87, 89),
            ("raw_104", 104, 112), ("tail_112", 112, None)),
@@ -286,11 +338,14 @@ class Diag0x14FD:
     197B variant (v=0x03, MDM9625): v0x08's record with three cuts — the same
     serving-cell identity (LTE), cell position and its time, and the aux time;
     its time anchor and aux positions are never populated and stay undecoded.
+    194B variant (v=0x01, MDM9615): v0x03's record with three more cuts — the
+    same identity, cell position + time and aux time, plus the aux positions
+    (populated on this silicon).
     Fields that do not apply to a record's version are ``None``; undecoded bytes
     stay in ``body_raw``.
     """
     log_time: int
-    version: int       # byte 0 — 0x03 197B / 0x08 218B / 0x0a 391B variant
+    version: int       # byte 0 — 0x01 194B / 0x03 197B / 0x08 218B / 0x0a 391B variant
     state: int         # byte 1 — RF/session-state discriminator (0x05/0x02/0x01/0x03)
     byte2: int         # byte 2 — v0x0a: MCC low byte; v0x08: unknown (copied at [40])
     byte3: int         # byte 3 — v0x0a: MCC high byte; v0x08: 0x00
@@ -345,7 +400,8 @@ class Diag0x14FD:
     aux_time_ms: int | None = None
     aux_time_gps_week: int | None = None
     aux_tac_lac: int | None = None
-    # The i32 behind each scaled lat/lon (v0x08 / v0x03; the aux pair v0x08 only).
+    # The i32 behind each scaled lat/lon (v0x08 / v0x03 / v0x01; the aux pair
+    # v0x08 / v0x01 only).
     cell_lat_raw: int | None = None
     cell_lon_raw: int | None = None
     aux1_lat_raw: int | None = None
@@ -420,7 +476,7 @@ class Diag0x14FD:
             d['aux_time_ms'] = self.aux_time_ms
             d['aux_time_gps_week'] = self.aux_time_gps_week
             d['aux_tac_lac'] = self.aux_tac_lac
-        elif self.version == 0x03 and self.mcc is not None:
+        elif self.version in (0x03, 0x01) and self.mcc is not None:
             d['mcc'] = self.mcc
             d['mnc'] = self.mnc
             d['tac_lac'] = self.tac_lac
@@ -436,6 +492,11 @@ class Diag0x14FD:
             d['cell_pos_time_type'] = self.cell_pos_time_type
             d['cell_pos_time_ms'] = self.cell_pos_time_ms
             d['cell_pos_gps_week'] = self.cell_pos_gps_week
+            if self.version == 0x01:
+                d['aux1_lat_deg'] = self.aux1_lat_deg
+                d['aux1_lon_deg'] = self.aux1_lon_deg
+                d['aux2_lat_deg'] = self.aux2_lat_deg
+                d['aux2_lon_deg'] = self.aux2_lon_deg
             d['aux_time_type'] = self.aux_time_type
             d['aux_time_ms'] = self.aux_time_ms
             d['aux_time_gps_week'] = self.aux_time_gps_week
@@ -466,7 +527,7 @@ def _decode_identity(rec: Diag0x14FD, data: bytes, *, gsm: bool) -> None:
 
 def _decode_cell_pos(rec: Diag0x14FD, data: bytes, off: int) -> None:
     """Block B — cell-DB position + its time, starting at ``off`` (v0x08 88,
-    v0x03 86); the same layout in both versions."""
+    v0x03 86, v0x01 84); the same layout in every version."""
     lat_i, lon_i, alt = unpack_from('<iih', data, off)
     rec.cell_lat_raw, rec.cell_lon_raw = lat_i, lon_i
     rec.cell_lat_deg = lat_i * _LAT_SCALE
@@ -479,10 +540,32 @@ def _decode_cell_pos(rec: Diag0x14FD, data: bytes, off: int) -> None:
 
 
 def _decode_aux_time(rec: Diag0x14FD, data: bytes, off: int) -> None:
-    """Aux time type + ms + week at ``off`` (v0x08 187, v0x03 177)."""
+    """Aux time type + ms + week at ``off`` (v0x08 187, v0x03 177, v0x01 174)."""
     rec.aux_time_type = data[off]
     rec.aux_time_ms = unpack_from('<I', data, off + 1)[0]
     rec.aux_time_gps_week = unpack_from('<H', data, off + 5)[0]
+
+
+def _decode_aux_pos(rec: Diag0x14FD, data: bytes, off: int) -> None:
+    """Block C/D aux positions — four i32 (lat1, lat2, lon1, lon2) at ``off``
+    (v0x08 157, v0x01 152); v0x03 never populates them, so does not read them."""
+    a1_lat, a2_lat, a1_lon, a2_lon = unpack_from('<iiii', data, off)
+    rec.aux1_lat_raw, rec.aux2_lat_raw = a1_lat, a2_lat
+    rec.aux1_lon_raw, rec.aux2_lon_raw = a1_lon, a2_lon
+    rec.aux1_lat_deg = a1_lat * _LAT_SCALE
+    rec.aux1_lon_deg = a1_lon * _LON_SCALE
+    rec.aux2_lat_deg = a2_lat * _LAT_SCALE
+    rec.aux2_lon_deg = a2_lon * _LON_SCALE
+
+
+def _decode_v01(rec: Diag0x14FD, data: bytes) -> None:
+    """Fill the 194B / v0x01 (MDM9615) fields — the shared head, Block B at 84,
+    the aux positions at 152 and the aux time at 174. Block A is zero in every
+    corpus record, so its offsets are unverified and it stays raw."""
+    _decode_identity(rec, data, gsm=False)
+    _decode_cell_pos(rec, data, 84)
+    _decode_aux_pos(rec, data, 152)
+    _decode_aux_time(rec, data, 174)
 
 
 def _decode_v03(rec: Diag0x14FD, data: bytes) -> None:
@@ -508,14 +591,7 @@ def _decode_v08(rec: Diag0x14FD, data: bytes) -> None:
                                  and rec.time_anchor_gps_week == 0)
 
     _decode_cell_pos(rec, data, 88)
-
-    a1_lat, a2_lat, a1_lon, a2_lon = unpack_from('<iiii', data, 157)
-    rec.aux1_lat_raw, rec.aux2_lat_raw = a1_lat, a2_lat
-    rec.aux1_lon_raw, rec.aux2_lon_raw = a1_lon, a2_lon
-    rec.aux1_lat_deg = a1_lat * _LAT_SCALE
-    rec.aux1_lon_deg = a1_lon * _LON_SCALE
-    rec.aux2_lat_deg = a2_lat * _LAT_SCALE
-    rec.aux2_lon_deg = a2_lon * _LON_SCALE
+    _decode_aux_pos(rec, data, 157)
     _decode_aux_time(rec, data, 187)
     rec.aux_tac_lac = unpack_from('<H', data, 207)[0]
 
@@ -567,9 +643,10 @@ def _decode_v0a(rec: Diag0x14FD, data: bytes) -> None:
     description=("GNSS data report (0x14FD) — TLE serving-cell records: v0x08 218B "
                  "(cell identity + time anchor + cell-DB position) / v0x03 197B "
                  "(its MDM9625 ancestor: identity + cell-DB position + times) / "
+                 "v0x01 194B (the MDM9615 ancestor of v0x03, + aux positions) / "
                  "v0x0a 391B / 390B (the GNSS fix tagged with the serving cell: identity + "
                  "position + uncertainty + velocity + fix time)"),
-    version=8,
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -583,10 +660,14 @@ def _decode_v0a(rec: Diag0x14FD, data: bytes) -> None:
                    "0x1476 and 0x60 TLE_CELL_CHANGE_C / TLE_POS_UPDATE_C. The 390 B "
                    "v0x0a form (SDX24, SDX50M) is the 391 B layout with one byte fewer "
                    "in its zero run; identity and position decode at the same offsets. "
+                   "194B v0x01 (EM7355 MDM9615, v9) byte-joined to F3 tle_log.c "
+                   "identity / SendPosReport TimeTickMsec, the co-emitted 0x1476 f64 "
+                   "position and 0x60 TLE_CELL_CHANGE_C / TLE_POS_UPDATE_C. "
                    "v8 surfaces every unnamed byte run raw (`raw`, keyed by "
                    "the .ksy field name) and refuses a 390 B record whose 02 01 "
                    "marker sits at the 391 B position [114:116]. "
-                   "A payload shorter than its version's minimum record (v0x03 197 B / "
+                   "A payload shorter than its version's minimum record (v0x01 194 B / "
+                   "v0x03 197 B / "
                    "v0x08 218 B / v0x0a 390 B) returns None (registry WARN)."),
     source_url="",
     issues=(),
@@ -608,7 +689,8 @@ def _decode_v0a(rec: Diag0x14FD, data: bytes) -> None:
     # cell_pos_gps_week) and auxiliary block (aux1/aux2 lat/lon, aux_time_type,
     # aux_time_ms, aux_time_gps_week, aux_tac_lac). The *_valid flags are
     # derived (not on-wire fields, so not counted). v0x03 adds no new names (it
-    # reuses v0x08's identity / cell_pos_* / aux_time_* fields). Raw/unnamed
+    # reuses v0x08's identity / cell_pos_* / aux_time_* fields), and neither
+    # does v0x01 (it adds v0x08's aux1/aux2 lat/lon). Raw/unnamed
     # bytes of all variants stay in body_raw and are NOT in the denominator — 44/44 means
     # "everything identified is parsed", not "100% of bytes decoded".
     fields_identified=44,
@@ -617,15 +699,16 @@ def _decode_v0a(rec: Diag0x14FD, data: bytes) -> None:
     # 310-316, 0x02 for e.g. 724), so an enum [0x00, 0x01] would reject every
     # MCC outside 256..511.
     field_invariants={
-        "version": {"enum": [0x03, 0x08, 0x0a]},
-        "payload_size": {"enum": [197, 218, 390, 391]},
+        "version": {"enum": [0x01, 0x03, 0x08, 0x0a]},
+        "payload_size": {"enum": [194, 197, 218, 390, 391]},
     },
 )
 def parse_0x14fd(log_time: int, data: bytes) -> Diag0x14FD | None:
     if len(data) < 4:
         return None
-    # Layer-1 enforcement of field_invariants version=[0x03, 0x08, 0x0a].
-    # Clean 1:1 (version, payload_size): v=0x03 @ 197B (MDM9625), v=0x08 @
+    # Layer-1 enforcement of field_invariants version=[0x01, 0x03, 0x08, 0x0a].
+    # Clean 1:1 (version, payload_size): v=0x01 @ 194B (MDM9615), v=0x03 @
+    # 197B (MDM9625), v=0x08 @
     # 218B (SDX20/MDM9x07/MDM9x30 era), v=0x0a @ 391B (SDX55/SDX62 5G-NR era).
     min_len = _RECORD_LEN.get(data[0])
     if min_len is None:
@@ -667,6 +750,8 @@ def parse_0x14fd(log_time: int, data: bytes) -> Diag0x14FD | None:
         _decode_v0a(rec, data)
     elif data[0] == 0x03:
         _decode_v03(rec, data)
+    elif data[0] == 0x01:
+        _decode_v01(rec, data)
     else:
         _decode_v08(rec, data)
     return rec

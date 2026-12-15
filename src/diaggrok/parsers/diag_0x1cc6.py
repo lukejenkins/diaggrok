@@ -52,8 +52,7 @@ carries a per-session constant 7 there), so no real record separates them.
 
 In-capture oracle verdicts: F3 labelled (above). ``0x60``: not consulted for
 a per-SV quantity (only GNSS session events fire, as on 0x1C60).
-Black-box (qcsuper / SCAT): no output for this code (neither decodes GNSS
-measurement reports).
+Black-box oracle: no output for this code.
 
 Size (fail loudly): the parser enforces ``len == 47 + 118 * byte[46]``
 with byte[46] bounded and a ``payload_size`` enum. The corpus N set is {0, 1, 3..9} (47..1109 B, 0 records

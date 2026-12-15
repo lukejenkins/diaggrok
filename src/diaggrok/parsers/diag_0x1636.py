@@ -33,6 +33,8 @@ Measured joins (print → the next 0x1636 record, F matched exactly):
 ==========================  ========  ============  ==========================
 capture                     form      site          match
 ==========================  ========  ============  ==========================
+EM7355 (MDM9615)            137B v1   :1311 RFA     56 / 56 (fixed)
+                                      :1318 SpAn    71 / 72 (lag -1: 1)
 EM7455 (MDM9x30)            225B v2   :1760 RFA     631 / 631
                                       :1767 SpAn    425 / 425
                                       :17xx PreNotch 136 / 136 (slot 0)
@@ -79,6 +81,22 @@ offset  type   field         ground
 +4      i32    freq_hz       ``NotchF`` / ``NotchF(preXO)`` / ``F``, Hz
 ======  =====  ============  ==================================================
 
+* **v1 (137 B, MDM9615 — Sierra EM7355 SWI9X15C_05.05.58.01)**: ONE bank,
+  GPS only: 7 entries at +9 (slot 0 = an empty idx-0 entry, never a 0x32
+  PreNotch; slots 1-4 RFA, 5-6 SpAn), then 72 B (9 × 8) of stale log-buffer
+  memory kept as ``trailer_raw``. The firmware prints a GLONASS bank
+  (``RFA Notch GNSS 1, Idx 1..6`` 10 / 15.6 / 14.4 / 13.15 / 13.82 / 8.87 MHz,
+  ``SpAn … Idx 7``) and a third GPS SpAn notch (``GNSS 0, Idx 7``) every
+  cycle, and **none** of those i32 values occurs at any offset of any of 56
+  records, so the tail is not a GLONASS bank. F3 join (plaintext
+  ``gpsfft_spannotchmgr.c:1311`` RFA / ``:1318`` SpAn — older line numbers
+  than the EM7455's 1760/1767): RFA slots 1-4 = the printed fixed notches on
+  56 / 56; the drifting SpAn slots 5-6 = the print → next record on 71 / 72
+  at lag 0 vs 1 / 72 at lag -1 (2 sessions; the one miss is a print whose
+  next record came after a further 13 Hz drift). ``rtc_ms`` advances exactly
+  1.000 × DIAG wall time (59,368 / 59,368 and 58,254 / 58,254 ms),
+  monotonic on 56 / 56; the word at +5 is not ``xo_offset`` here and is
+  surfaced raw as ``header_word_5`` (as on v2).
 * **v2 (225 B, MDM9x07/9x30)** and **v3 (232 B, MDM9x40/9x50/SDX20)**: three
   fixed-capacity banks of 7 / 13 / 7 entries at +9, bank index = the printed
   ``GNSS %d`` (bank 1 is GLONASS, confirmed by ``Band center= %d, GLO IF``).
@@ -113,6 +131,8 @@ _ENTRY = 8
 _V2_BANKS = (7, 13, 7)          # fixed-capacity banks, slot 0 = PreNotch
 _V2_SIZE = _HDR + _ENTRY * sum(_V2_BANKS)   # 225
 _V3_SIZE = _V2_SIZE + 7                     # 232: + 7-byte trailer
+_V1_BANK = 7                                # MDM9615: GPS bank only
+_V1_SIZE = _HDR + _ENTRY * 16               # 137: 7 entries + 72 B stale
 _V4_SLOTS = 13
 _V4_BANK = 1 + _ENTRY * _V4_SLOTS           # 105: [count][13 x entry]
 PRENOTCH_IDX = 0x32
@@ -199,12 +219,14 @@ def _entry(data: bytes, off: int, slot: int) -> Notch1636:
         "table (RFA / SpAn / PreNotch notches, freq Hz), header GNSS RTC ms + "
         "XO offset; every notch mirrored by the notch-manager F3 prints"
     ),
-    version=3,
+    version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Full layout on all 3 versions, F3-joined. "
+        "Full layout on all 4 versions, F3-joined. "
+        "v1 (MDM9615 EM7355): gpsfft_spannotchmgr.c:1311/1318 0x79, GPS bank "
+        "only, SpAn slots 71/72 at lag 0. "
         "gpsfft_spannotchmgr.c:1760/1767/17xx RFA/SpAn/PreNotch Notch prints "
         "(EM7455 0x79; EG25-G 0x92:f4bd8b61) and navrx_digGen9[VTv4]Otfsa.cpp "
         "RFA/SpAn/Final Meas/XoCompensateNotch prints (EG18-NA, RM500Q, "
@@ -214,14 +236,16 @@ def _entry(data: bytes, off: int, slot: int) -> Notch1636:
     issues=(),
     fields_identified=11,
     fields_parsed=11,
-    field_invariants={"version": {"enum": [2, 3, 4]}},
+    field_invariants={"version": {"enum": [1, 2, 3, 4]}},
 )
 def parse_0x1636(log_time: int, data: bytes) -> Diag0x1636 | None:
     # Layer-1 version gate.
-    if len(data) < _HDR or data[0] not in (2, 3, 4):
+    if len(data) < _HDR or data[0] not in (1, 2, 3, 4):
         return None
     version = data[0]
     n = len(data)
+    if version == 1 and n != _V1_SIZE:
+        return None
     if version == 2 and n != _V2_SIZE:
         return None
     if version == 3 and n != _V3_SIZE:
@@ -232,7 +256,12 @@ def parse_0x1636(log_time: int, data: bytes) -> Diag0x1636 | None:
     rtc_ms = unpack_from('<I', data, 1)[0]
     word5 = unpack_from('<i', data, 5)[0]
     banks: list[NotchBank1636] = []
-    if version in (2, 3):
+    if version == 1:
+        bank = NotchBank1636(gnss=0, count=None)
+        for slot in range(_V1_BANK):
+            bank.notches.append(_entry(data, _HDR + slot * _ENTRY, slot))
+        banks.append(bank)
+    elif version in (2, 3):
         off = _HDR
         for gnss, cap in enumerate(_V2_BANKS):
             bank = NotchBank1636(gnss=gnss, count=None)
@@ -253,9 +282,11 @@ def parse_0x1636(log_time: int, data: bytes) -> Diag0x1636 | None:
         log_time=log_time,
         version=version,
         rtc_ms=rtc_ms,
-        xo_offset_ppm_q20=word5 if version != 2 else None,
-        header_word_5=(word5 & 0xFFFFFFFF) if version == 2 else None,
+        xo_offset_ppm_q20=word5 if version >= 3 else None,
+        header_word_5=(word5 & 0xFFFFFFFF) if version <= 2 else None,
         banks=banks,
-        trailer_raw=bytes(data[_V2_SIZE:]) if version == 3 else None,
+        trailer_raw=(bytes(data[_V2_SIZE:]) if version == 3
+                     else bytes(data[_HDR + _ENTRY * _V1_BANK:]) if version == 1
+                     else None),
         payload_size=n,
     )

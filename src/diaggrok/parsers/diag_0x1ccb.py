@@ -23,15 +23,26 @@ named slot field equals the 0x18F5 block field on 1,677 / 1,677 M3100 (SDX65)
 rows, apart from parity on not-tracking (observation_state 1) QZSS rows,
 where 0x18F5 carries noise and 0x1CCB 0.
 
-Size: header byte[46] is the SV count N. The corpus carries N=1 (165 B,
-3,485 records on RM520N-GL SDX62, Inseego M3100 SDX65 and Foxconn
-T99W640 SDX72), N=2 (283 B) and N=3 (401 B, 627 records, M3100). N is
-never 0 in the
-corpus. Accepted: N in {1, 2, 3}, coupled to ``len == 47 + 118 * N``. Any
-other N or length returns None (fail loudly).
+Size: header byte[46] is the SV count N, and the record self-describes its
+size, ``len == 47 + 118 * N``. Every 0x1CCB size in the corpus sidecars sits on
+that ladder (165 captures, 30,086 records, 0 off-ladder). N=1..3
+(165 / 283 / 401 B) are on RM520N-GL SDX62, Inseego M3100 SDX65, Foxconn
+T99W640 SDX72 and FX4200 SDX72 (v0x02 stops at N=3). N=4..12 (519..1463 B,
+2,597 v0x01 records) are almost all Inseego FX3100 THN-3.25.1.1, which tracks
+up to 12 SBAS / QZSS SVs at once, plus 29 N=4 records on the M3100. The v4
+gate took only N in {1, 2, 3}, so it dropped all 2,597 without a WARN
+. N is never 0 in the corpus.
+
+Accepted: N in 1..12, coupled to the length. Every rejection WARNs with its
+reason (1st, 10th, 100th ... per (version, len, reason)): short record,
+unknown version, N outside the attested range, or a length that does not
+tile ``47 + 118 * N``. The registry's own WARN fires once per unknown
+version only, so a size drop inside a known version was silent before.
 """
 from __future__ import annotations
 
+import logging
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,9 +55,33 @@ from diaggrok.parsers._gnss_meas118_helpers import (
 )
 from diaggrok.registry import register
 
-# Corpus-attested slot counts. Widen only against a real record.
-_SLOT_COUNTS = frozenset({1, 2, 3})
-_PAYLOAD_SIZES = trio_payload_sizes(_SLOT_COUNTS)  # [165, 283, 401]
+logger = logging.getLogger(__name__)
+_LAYOUT_ALARMS: Counter = Counter()
+
+# Corpus-attested slot counts. Widen only against a real record: N=1..3 on
+# every build, N=4..12 on Inseego FX3100 THN-3.25.1.1 / M3100.
+_SLOT_COUNTS = frozenset(range(1, 13))
+_PAYLOAD_SIZES = trio_payload_sizes(_SLOT_COUNTS)  # [165, 283, ..., 1463]
+
+
+def _layout_alarm(data: bytes, reason: str) -> None:
+    """WARN on a rejected 0x1CCB record so it is never dropped silently.
+
+    Logs the 1st, 10th, 100th, ... per (version, len, reason): the registry
+    WARN fires once per unknown version only, and is blind to a size drop
+    inside a known version.
+    """
+    b0 = data[0] if data else -1
+    key = (b0, len(data), reason)
+    _LAYOUT_ALARMS[key] += 1
+    n = _LAYOUT_ALARMS[key]
+    if str(n).rstrip("0") != "1":
+        return
+    logger.warning(
+        "diaggrok 0x1CCB layout issue #%d: version=0x%02X len=%d %s — record "
+        "rejected, investigate and add support",
+        n, b0 & 0xFF, len(data), reason,
+    )
 
 
 @dataclass
@@ -113,12 +148,12 @@ class Diag0x1CCB:
     name="0x1CCB",
     description=(
         "GNSS QZSS/SBAS L1 measurement report — 47 B header + N x "
-        "118 B per-SV slots, version=1, header byte[46] = N in {1, 2, 3} "
-        "(165/283/401 B). Shares the F3-grounded header (FC / GPS week / ms "
+        "118 B per-SV slots, version 1/2, header byte[46] = N in 1..12 "
+        "(165..1463 B). Shares the F3-grounded header (FC / GPS week / ms "
         "/ clock bias / time uncertainty / freq bias) with 0x1CCC (GPS L1) "
         "and 0x1CE1 (QZSS/SBAS L5). Slot SV ids are SBAS / QZSS."
     ),
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -133,7 +168,10 @@ class Diag0x1CCB:
         "EM9291 (also SDX62) adds 2,349 records / 15 captures. v4: v0x02 "
         "(Inseego FX4200 SDX72, 3,371 records / 29 captures, N 1..3, all "
         "47+118N): FC/Wk/Ms/CB/TMs == L1Gps_MBlk (mc_gnssmeasreport.c:7113) "
-        "on 530/530 records over two captures (GPS time base, as on v0x01)."
+        "on 530/530 records over two captures (GPS time base, as on v0x01). "
+        "v5: N=4..12 (519..1463 B, 2,597 v0x01 records, Inseego FX3100 "
+        "THN-3.25.1.1 + 29 on M3100) accepted on the self-describing "
+        "47+118N size; every slot SV id is SBAS or QZSS."
     ),
     source_url="",
     issues=(),
@@ -146,14 +184,23 @@ class Diag0x1CCB:
     },
 )
 def parse_0x1ccb(log_time: int, data: bytes) -> Diag0x1CCB | None:
-    if len(data) not in _PAYLOAD_SIZES:
+    if len(data) < _TRIO_HEADER_LEN:
+        _layout_alarm(data, f"shorter than the {_TRIO_HEADER_LEN} B header")
         return None
-    if data[0] not in (1, 2):
-        return None
-    # Also enforces len == 47 + 118 * byte[46] with byte[46] in _SLOT_COUNTS.
     # byte 0 = 2 is the Inseego FX4200 (SDX72) form, same layout (as 0x1CCC).
+    if data[0] not in (1, 2):
+        _layout_alarm(data, "unknown version")
+        return None
+    k = data[46]
+    if k not in _SLOT_COUNTS:
+        _layout_alarm(data, f"SV count N={k} outside the attested 1..12")
+        return None
+    if len(data) != _TRIO_HEADER_LEN + 118 * k:
+        _layout_alarm(data, f"length does not tile 47 + 118 * N (N={k})")
+        return None
     h = _parse_trio_header(data, _SLOT_COUNTS, versions=(1, 2))
-    if h is None:
+    if h is None:  # unreachable after the gates above; never silent
+        _layout_alarm(data, "header helper rejected the record")
         return None
     return Diag0x1CCB(
         log_time=log_time,

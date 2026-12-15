@@ -303,17 +303,50 @@ _FIX_BLOCK_LAYOUT: dict[int, tuple[int, bool]] = {
 # -117.0 deg firmware seed (not a position). That map is a structural
 # CANDIDATE until a populated (FailCode 0) v0x04 record is captured, so the
 # block stays undecoded and v=0x04 decodes the packed header only, as v=0x02.
+# v=0x03 (MDM9615, Sierra EM7355 SWI9X15C_05.05.58.01, 1561 B) is likewise
+# header-only. fcount == the plaintext mc_gnssmeasreport.c
+# 'Gps_MeasBlk(0) - N SVs, FC %u' print of the same epoch on 76/76 records that
+# have one (0 at lag +-1; the 3 others fall on epochs with no print), == the
+# co-emitted 0x1477 v0x00 u32@1 and 0x1478 v0x00 u32@3; fcount_ref == 0x1478
+# v0x00 u32@57 on 70/70. fcount runs at a fixed rtc_ms - 508 ms against the
+# 0x1636 GNSS RTC in both sessions. Its block is the v=0x04 no-Galileo map
+# with the BDS slot removed (W = 20): fail byte 1 at W-1 on every record, TUnc
+# sentinel 0x5437904D at W+6 / W+17 (GPS, GLO), leap_sec 18 / leap_aux 14 at
+# W+21 / W+22, a +1 report_seq at W+23 (77/77 steps), and f64 radian lat/lon
+# at W+27 / W+35 that equal the tle_log.c:562 'TPC: Lat:%f, Lon:%f' print to
+# 1e-4 deg on 77/77 (the WLS seed position of a failed fix is the TLE
+# cell-based position). Every record is a failed fix, so the block stays a
+# documented CANDIDATE and is left in body_raw.
+# v=0x01 (MDM9600, Pantech UML290 L0290VWBB12F.248, 1166 B, one capture of
+# 154 records) is header-only too. This build DOES print
+# the nf_wls.c 'NF: WLS result: FC=%u, FailCode=%u, altMode=%u' site: fcount ==
+# its FC on 154/154 in emission order (FailCode 1 on all), == the co-emitted
+# 0x1477 v0x00 u32@1 and 0x1478 v0x00 u32@3 on 154/154; fcount_ref == 0x1478
+# v0x00 u32@57 on 154/154. Its block is the v=0x03 GPS+GLO map one byte
+# earlier (W = 18): fail byte 1 at W-1, TUnc sentinel 0x5437904D at W+6 /
+# W+17, leap_sec 15 / leap_aux 14 at W+21 / W+22 (15 = the GPS-UTC offset of
+# 2009-2012, this firmware's era; v0x04 holds 16 and v0x03 18), a +1 u16
+# report_seq at W+23 (153/153 steps), f64 radian lat/lon at W+27 / W+35 ==
+# 38.0 / -117.0 deg == the mc_celldbcotbl.c:928 'CELLDB: Setting values from
+# CCAT: lat*1000 = 38000, lon*1000 = -117000, MAR = 4900000' print (the
+# country-code table seed, not a fix), and an f32 at W+43 that starts at that
+# MAR, 4.9e6 m, grows ~25 m per record and resets to 9,999,000 (7x) — a seed
+# position-uncertainty CANDIDATE that F3 labels only at its base value. The
+# 0x4912620F unset fill follows at W+59. Every record is a failed fix
+# (indoors, no SV acquired), so the block stays in body_raw.
 _MS_PER_DAY = 86_400_000
 _MS_PER_WEEK = 604_800_000
 
-_KNOWN_VERSIONS = (0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)
+_KNOWN_VERSIONS = (0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D)
 
 # Attested record lengths of the fixed-size versions (from a census of the
 # capture corpus). No version carries a length field, so the length is the only
 # truncation signal: below the largest attested size, only an attested size is
 # a record. v0x0D is the 44 B + 47 B-slot grid, gated in the body decode.
 _FIXED_SIZES: dict[int, tuple[int, ...]] = {
+    0x01: (1166,),
     0x02: (1559,),
+    0x03: (1561,),
     0x04: (2329,),
     0x06: (4163,),
     0x07: (4395,),
@@ -620,16 +653,22 @@ def _parse_v0a_body(
         "lat/lon/HAE) on v=0x06/07/08/0A/0B/0D, time-system-consistent and "
         "NMEA/LG290P-grounded; wls_fail_code = F3 FailCode. v=0x0D per-SV WLS "
         "records (PRN hardware-verified); v=0x0A EM9190 [488:554] state-flag "
-        "region. v=0x02 (MDM9200, no F3 in corpus) and v=0x04 (MDM9x35, "
+        "region. v=0x01 (MDM9600 UML290, fcount = F3 'NF: WLS result: FC=' "
+        "154/154; failed fixes only), v=0x02 (MDM9200, no F3 in corpus), v=0x03 (MDM9615, "
+        "fcount = F3 'Gps_MeasBlk FC') and v=0x04 (MDM9x35, "
         "fcount = F3 'Gps_MeasBlk FC'; failed fixes only) decode "
         "fcount/fcount_ref only"
     ),
-    version=12,
+    version=14,
+    # v13 admitted v0x03 (MDM9615 EM7355, 1561 B), header only; F3-VERDICT v0x03 GROUND on 'Gps_MeasBlk FC'
+    # v12 admitted v0x04 (Netgear AC791L MDM9x35, 2329 B), header only; F3-VERDICT v0x04 GROUND on 'Gps_MeasBlk FC'
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Nine versions observed, attributed by chipset: v=0x02 MDM9200, "
+        "Eleven versions observed, attributed by chipset: v=0x01 MDM9600 "
+        "(Pantech UML290), v=0x02 MDM9200, "
+        "v=0x03 MDM9615 (Sierra EM7355), "
         "v=0x04 MDM9x35 (Netgear AC791L), v=0x06 MDM9x30 (EM7455), v=0x07 MDM9x07 (EG25-G), v=0x08 "
         "SDX20/MDM9150/MDM9250, v=0x0A SDX55, v=0x0B Inseego M3100, v=0x0C "
         "T99W373, v=0x0D SDX62. The record is a PACKED struct: [1:5] u32 "
@@ -637,7 +676,8 @@ def _parse_v0a_body(
         "'NF: WLS result: FC=%u, FailCode=%u, altMode=%u', co-emitted 1:1: "
         "v=0x0D 163/163 (RM520N-GL), v=0x0A 94/94 + 240 (RM500Q-AE), v=0x08 "
         "256/256 (MDM9250), v=0x07 354/354 (EG25-G), v=0x0B 5/5 + 443/461 "
-        "(Inseego M3100), v=0x0C 179/179 (T99W373); v=0x06 (EM7455) co-emits "
+        "(Inseego M3100), v=0x0C 179/179 (T99W373), v=0x01 154/154 (Pantech "
+        "UML290, FailCode 1 on every record); v=0x06 (EM7455) co-emits "
         "nf_navsolution.c 'Clock Adj: FC=' 155/155; v=0x04 (AC791L, no "
         "nf_wls result print on that build) equals mc_gnssmeasreport.c "
         "'Gps_MeasBlk(0) - N SVs, FC %u' 755/755 + 187/187 over two sessions, "
@@ -709,7 +749,7 @@ def _parse_v0a_body(
         "of ext_f32_* are not established. "
         "Length checks: the fixed-size versions return None (registry WARN) "
         "on a length below their attested size that is not itself attested "
-        "(v0x02 1559, v0x04 2329, v0x06 4163, v0x07 4395, v0x08 3521/4579, v0x0A 4641, "
+        "(v0x01 1166, v0x02 1559, v0x04 2329, v0x06 4163, v0x07 4395, v0x08 3521/4579, v0x0A 4641, "
         "v0x0B 9530, v0x0C 9538 B; longer payloads are accepted, and an "
         "off-size v0x0A keeps its body undecoded). A v=0x0D record that is "
         "not the 44 B preamble + a whole number of 47 B slots, or any record "

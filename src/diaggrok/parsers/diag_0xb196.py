@@ -7,11 +7,11 @@ record's frequency layer.
 ## Structure (cross-version)
 
     4B header
-      byte0  version       0x02 (mc7700) | 0x03 (eg25g) | 0x20 (mc7411) |
-                           0x29 (rm520ngl, fn980m) | 0x2A (fx4200 SDX72)
+      byte0  version       0x01 (UML290 MDM9600) | 0x02 (mc7700) | 0x03 (eg25g) |
+                           0x20 (mc7411) | 0x29 (rm520ngl, fn980m) | 0x2A (fx4200 SDX72)
       byte1  num_cells     count of populated cell entries (see below)
-      byte2  reserved      0x00 (stale, non-zero on v0x2A)
-      byte3  reserved      0x00 (stale, non-zero on v0x2A)
+      byte2  reserved      0x00 (stale, non-zero on v0x01 / v0x2A)
+      byte3  reserved      0x00 (stale, non-zero on v0x01 / v0x2A)
     cell array: num_slots = (len - 4) / cell_size entries of cell_size bytes,
       the first `num_cells` populated, any remaining slots zero-padded
       (stale buffer contents on v0x2A — see below).
@@ -21,6 +21,7 @@ record's frequency layer.
 `cell_size` is **version-dependent**:
 
     version  cell_size  attested on
+    0x01     24 B       Pantech UML290 (MDM9600) — u16 earfcn + u16 pci, 3 words
     0x02     36 B       mc7700 (Sierra SWI9200X MDM9200) — u16 earfcn + u16 pci
     0x03     40 B       eg25g (Quectel MDM9207), LM960, EG18
     0x29     40 B       rm520ngl (SDX62), fn980m (Telit SDX55)
@@ -31,6 +32,54 @@ record's frequency layer.
 fn980m (1408/1408), eg25g (909/909) and mc7411 (486/486) — so num_cells is
 a hard semantic, not a heuristic. Note num_slots ≥ num_cells: e.g. an 84B
 fn980m record carries num_cells=1 but 2×40B slots (1 real + 1 zero-pad).
+
+## v0x01 — MDM9600 / Pantech UML290: a 24-byte cell (v18)
+
+**F3-VERDICT v0x01: GROUND.** 687 records / 11 captures, two firmware builds
+(L0290VWB522F.242, L0290VWBB12F.248), all 4 + k x 24 B (k 1..6). byte1 ==
+the populated-slot count and == num_slots on 687/687 (no tail slots). Header
+bytes 2..3 vary freely (stale, as on v0x2A). The 24-byte cell:
+
+    cell+0   u16  earfcn
+    cell+2   u16  pci = & 0x1FF   (bits 9..15 vary 0..127; masked, unnamed)
+    cell+4   u32  raw — its low 16 bits == cell+8's on 2114/2114 cells
+    cell+8   u32  raw
+    cell+12  bits 0..10  rsrp_dbm = raw/16 - 141
+    cell+16  bits 0..8   rsrq_db  = raw/16 -  30
+    cell+20  bits 0..10  rssi_dbm = raw/16 - 141
+
+The scales are 0xB17F v0x01's (rsrp /4-141, rsrq /4-30, rssi /2-141) at a
+four-times finer step. No per-antenna rsrp: `rsrp_rx0_dbm` / `rsrp_rx1_dbm`
+are None. Grounding:
+
+- **0xB17F v0x01, the serving record co-emitted before it, same (earfcn,
+  pci):** its quarter-dB value is this one rounded UP, bit-exact:
+  (rsrp_raw + 3) >> 2 == 0xB17F rsrp_raw on 679/686, likewise rsrq 679/686,
+  and (rssi_raw + 7) >> 3 == 0xB17F rssi_raw on 680/686. A floor
+  ((raw >> 2)) matches only 146/686.
+- **F3 identity:** cell0 (earfcn, pci) == the nearest-before
+  `lte_ml1_mdb.c:3885` "Serving Cell: (%d,%d) SNR log (10xdB) rx0 %d rx1 %d"
+  arguments on 142/142 (B522F.242) and 47/47 (B12F.248).
+- **F3 measurement (CM layer):** `cmss.c:3561` "[CMK]SYS_SYS_MODE_LTE:
+  current_rssi: %d,current_rsrp: %d" after a record: trunc(rsrp_dbm) ==
+  current_rsrp 61/61 and 20/20, -trunc(rssi_dbm) == current_rssi 59/61 and
+  20/20. Rounding scores 36/61 for both, so the 1/16-dB step is what the CM
+  truncates.
+- **Neighbours:** cells[1..] all share cell0's EARFCN and every neighbour PCI
+  is in the 0xB180 v0x02 neighbour set before it (1417/1417). Their rsrp
+  agrees with 0xB180's in level (median -0.25 dB) but is a separate sample,
+  not a copy (66% bit-exact under the ceiling).
+- **Not labeled:** the SNR rx0/rx1 and the CM SINR prints match no bit field
+  in cell+4/cell+8 (the best SINR fit has a -4,200 dB offset over a 1.8 dB
+  range: coincidence), so both words stay raw in `u32`. 0x60 carries no cell
+  or measurement event on this build; the black box does
+  not decode 0xB196.
+
+Fills: neighbour rssi raw 0x600 (-45.0) on 1417/1427 neighbour cells and
+0/687 serving cells — a "not measured" fill, emitted as None. The 10 real
+neighbour rssi values equal the serving cell's rssi within 0.7 dB (the
+same carrier). A neighbour with rsrp and rsrq both raw 0 (3 cells) is
+unmeasured: rsrp_dbm / rsrq_db None.
 
 ## v0x02 — older MDM9200 / Sierra MC7700 packing (u16 identity, 36-byte cell)
 
@@ -99,7 +148,7 @@ stream order:
   (cell+20 b0..11) 339/349, rsrq (cell+28 b20..29) 333/349, rssi (cell+36
   b0..11) 333/349 bit-exact; every rsrp miss is within 0.7 dB (adjacent
   filter iterations). rsrp == max(rsrp_rx0, rsrp_rx1) on 349/349.
-- **Black box (SCAT):** its "LTE SCell" serving measurement (its 0xB17F
+- **Black box:** its "LTE SCell" serving measurement (its 0xB17F
   decode) equals a v0x2A serving cells[0] (rsrp, rssi, rsrq) triple on 210/219
   within its 2-decimal rounding; a +0.5 dB-shifted null scores 0/219.
 - **0xB0C0 RRC serving cell:** cells[0] == the latest RRC (earfcn, pci) on
@@ -182,6 +231,7 @@ _HEADER_SIZE = 4
 # Version -> per-cell tuple size (bytes). Only ground-truthed versions listed;
 # an unaligned record returns None.
 _CELL_SIZE_BY_VERSION = {
+    0x01: 24,
     0x02: 36,
     0x03: 40,
     0x20: 44,
@@ -206,6 +256,13 @@ _STALE_TAIL_VERSIONS = (0x2A,)
 # QSH/QSR4). The 36-byte cell (u16 earfcn, u16 pci, then the 40-byte layout's
 # measurement block 4 bytes lower) matches 0xB17F v0x03 bit-exact.
 _MDM9200_V2_VERSION = 0x02
+
+# v0x01 is the MDM9600 / Pantech UML290 packing (v18): a 24-byte cell, u16
+# earfcn + u16 pci, two raw words, then rsrp / rsrq / rssi at 1/16 dB with
+# 0xB17F v0x01's offsets. See the module docstring for the grounding.
+_MDM9600_V1_VERSION = 0x01
+_V1_RSRP_OFF, _V1_RSRQ_OFF, _V1_RSSI_OFF = 12, 16, 20
+_V1_RSSI_FILL = 0x600   # neighbour cells: 1417/1427 neighbours, 0/687 serving
 
 # Per-cell measurement block, as offsets into the 40/44-byte cell. The 36-byte
 # v0x02 cell carries the same block 4 bytes lower (_MDM9200_V2_MEAS_SHIFT).
@@ -249,6 +306,21 @@ def _measurements(cell: bytes, shift: int) -> dict[str, float | None]:
         "rsrp_dbm": _rsrp(word(_RSRP_OFF) & 0xFFF),
         "rsrq_db": None if rsrq_raw == _RSRQ_FILL else rsrq_raw / 16 - 30,
         "rssi_dbm": None if rssi_raw == _RSSI_FILL else rssi_raw / 16 - 110,
+    }
+
+
+def _measurements_v1(cell: bytes) -> dict[str, float | None]:
+    """The v0x01 (24-byte) cell's rsrp / rsrq / rssi; no per-antenna rsrp."""
+    rsrp_raw = unpack_from('<I', cell, _V1_RSRP_OFF)[0] & 0x7FF
+    rsrq_raw = unpack_from('<I', cell, _V1_RSRQ_OFF)[0] & 0x1FF
+    rssi_raw = unpack_from('<I', cell, _V1_RSSI_OFF)[0] & 0x7FF
+    unmeasured = rsrp_raw == 0 and rsrq_raw == 0
+    return {
+        "rsrp_rx0_dbm": None,
+        "rsrp_rx1_dbm": None,
+        "rsrp_dbm": None if unmeasured else rsrp_raw / 16 - 141,
+        "rsrq_db": None if unmeasured else rsrq_raw / 16 - 30,
+        "rssi_dbm": None if rssi_raw == _V1_RSSI_FILL else rssi_raw / 16 - 141,
     }
 
 
@@ -321,7 +393,8 @@ class Diag0xB196:
 # '0x29': 145740}). Any other version returns None so the registry dispatch
 # WARN fires instead of a silent record.
 # v0x2A (FX4200 SDX72, 788 records / 8 captures) admitted in v17.
-_VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29, 0x2A)
+# v0x01 (UML290 MDM9600, 687 records / 11 captures) admitted in v18.
+_VERSIONS_B196_4918: tuple[int, ...] = (0x01, 0x02, 0x03, 0x20, 0x29, 0x2A)
 
 
 @register(
@@ -333,16 +406,19 @@ _VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29, 0x2A)
         "0xB196 -- LTE ML1 cell-measurement results (LOG_LTE_ML1_CELL_MEASUREMENT_RESULTS); "
         "4B header (byte1=num_cells) + version-sized per-cell array (36/40/44 B); "
         "earfcn=cell0 EARFCN; per-cell earfcn, pci and rsrp_rx0/rsrp_rx1/rsrp/rsrq/rssi "
-        "on all versions (v0x02 MDM9200 u16 identity; v0x03/v0x29/v0x2A 40 B; v0x20 44 B)"
+        "on all versions (v0x01 MDM9600 24 B, no per-antenna rsrp; v0x02 MDM9200 u16 "
+        "identity; v0x03/v0x29/v0x2A 40 B; v0x20 44 B)"
     ),
-    version=17,
+    version=18,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
         "4B header (byte0=version, byte1=num_cells, bytes2-3=0) + num_slots="
         "(len-4)/cell_size cell entries, first num_cells populated, rest zero-padded. "
-        "cell_size by version: {0x02:36 (MDM9200, u16 earfcn + u16 pci), 0x03:40, "
+        "cell_size by version: {0x01:24 (MDM9600, u16 earfcn + u16 pci; rsrp/rsrq/rssi "
+        "1/16 dB at cell+12/+16/+20, 0xB17F v0x01 = it rounded up 679/686), "
+        "0x02:36 (MDM9200, u16 earfcn + u16 pci), 0x03:40, "
         "0x29:40 (SDX5x/SDX62), 0x2A:40 (FX4200 SDX72), 0x20:44 (Sierra SWI9X50C "
         "SDX55)}. byte1==populated-cell-count holds 100% across fn980m/eg25g/mc7411; "
         "on v0x2A the slots past byte1 hold stale memory, so only the first byte1 "
@@ -369,7 +445,7 @@ _VERSIONS_B196_4918: tuple[int, ...] = (0x02, 0x03, 0x20, 0x29, 0x2A)
     primary_issue=None,
     fields_identified=9,
     fields_parsed=11,
-    field_invariants={"version": {"enum": [0x02, 0x03, 0x20, 0x29, 0x2A]}, "earfcn": {"range": (0, 262143)}},
+    field_invariants={"version": {"enum": [0x01, 0x02, 0x03, 0x20, 0x29, 0x2A]}, "earfcn": {"range": (0, 262143)}},
 )
 def parse_0xb196(log_time: int, data: bytes) -> Diag0xB196 | None:
     if not data or data[0] not in _VERSIONS_B196_4918:  # loud version gate
@@ -398,6 +474,7 @@ def parse_0xb196(log_time: int, data: bytes) -> Diag0xB196 | None:
     num_slots = (len(data) - _HEADER_SIZE) // cell_size
     n_u32 = cell_size // 4
     v2 = version == _MDM9200_V2_VERSION
+    v1 = version == _MDM9600_V1_VERSION
     shift = _MDM9200_V2_MEAS_SHIFT if v2 else 0
     cells: list[dict[str, Any]] = []
     # v0x2A: the slots past byte1 are stale memory, not zero padding.
@@ -406,8 +483,8 @@ def parse_0xb196(log_time: int, data: bytes) -> Diag0xB196 | None:
         off = _HEADER_SIZE + s * cell_size
         raw = data[off:off + cell_size]
         words = unpack_from(f'<{n_u32}I', raw)
-        if v2:
-            # 36-byte MDM9200 cell: u16 earfcn, u16 pci.
+        if v2 or v1:
+            # 36-byte MDM9200 / 24-byte MDM9600 cell: u16 earfcn, u16 pci.
             cell_earfcn, pci_word = unpack_from('<HH', raw)
         else:
             cell_earfcn, pci_word = words[0], words[1]
@@ -435,13 +512,13 @@ def parse_0xb196(log_time: int, data: bytes) -> Diag0xB196 | None:
         #     co-emitted 0xB17F v0x03 record 468/468.
         # The upper bits are treated as a separate field and masked off.
         cell["pci"] = pci_word & 0x1FF
-        cell.update(_measurements(raw, shift))
+        cell.update(_measurements_v1(raw) if v1 else _measurements(raw, shift))
         cell["u32"] = list(words)
         cells.append(cell)
 
     if cells:
         earfcn = cells[0]["earfcn"]
-    elif v2:
+    elif v2 or v1:
         earfcn = unpack_from('<H', data, 4)[0] if len(data) >= 6 else 0
     else:
         earfcn = unpack_from('<I', data, 4)[0] if len(data) >= 8 else 0

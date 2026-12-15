@@ -28,7 +28,7 @@ F3 grounding:
   * ``seq_num`` — equals the Count in the adjacent ``mutils_security.c:188``
     "integrity_maci function Direction = 1 Bearer = 0x0 Count= 0x%0x"
     (Direction 1 = downlink, Bearer 0 = NAS per TS 33.401). 6/6.
-  * Black-box A/B: tshark on the qcsuper pcap of an RM520N-GL capture (NAS
+  * Black-box A/B: tshark on the black-box oracle pcap of an RM520N-GL capture (NAS
     carried in RRC DLInformationTransfer, i.e. NOT decoded from this code)
     shows the same (sec_hdr_type, MAC, SQN) triples as this code's records.
   * ``inner_nas`` — for sec_hdr_type 3 (integrity protected with new EPS
@@ -128,7 +128,7 @@ class Diag0xB0EA:
         "and prot_disc=7 on every record, sec_hdr_type {2,3}. F3-grounded on "
         "RM520N-GL (SDX62) and RM500Q-AE (SDX55): mac == mutils_security.c:627 "
         "computed MAC-I (32-bit exact), seq_num == :188 DL Bearer-0 Count, 6/6. "
-        "qcsuper/tshark A/B (RRC-carried NAS) agrees on sec_hdr/MAC/SQN. "
+        "Black-box oracle/tshark A/B (RRC-carried NAS) agrees on sec_hdr/MAC/SQN. "
         "sec_hdr_type 3 inner == the following 0xB0EC Security Mode Command "
         "byte-for-byte. For integrity-only headers (1/3) the plaintext inner "
         "message is structure-checked by the shared _parse_nas_ota (TS 24.301 "

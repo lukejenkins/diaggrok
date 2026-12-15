@@ -99,8 +99,8 @@ F3 attribution, per version
     (+19/+34, card=256) by chance — header stays raw.
   v=0x05 (MDM9x30 Sierra MC7455, fixed 29B, 4,530 records / 15
     captures): no F3 available — all 15 MC7455 captures are LOG-only masks
-    (0/15 carry any 0x79/0x99/0x98/0x92 F3 frame, 0/15 a 0x60 event), and
-    QCSuper/SCAT do not decode 0x4177. Attribution rests on the in-capture
+    (0/15 carry any 0x79/0x99/0x98/0x92 F3 frame, 0/15 a 0x60 event).
+    Attribution rests on the in-capture
     LOG-code family: v0x05 co-occurs with a dense LTE-ML1 measurement set —
     0xB193 (serving/measured cells: 5 distinct PCIs, EARFCN
     8665/2050/5230), 0xB126, 0xB192 (neighbour meas), 0xB0C0 (LTE RRC

@@ -62,9 +62,9 @@ synthetic test fixtures):
    the active context (58 keyed DL PDUs logged 7/7 never verify under EIA2).
    EIA1 (SNOW 3G) is not cryptographically checked here.
 5. Sub-packet version 0x01 (EM7565 9x50): F3 MAC-I join 2/2, Direction 1,
-   COUNT equal, rb 33 -> Bearer 0, F3 integrity Algo = 1. Black-box SCAT on
+   COUNT equal, rb 33 -> Bearer 0, F3 integrity Algo = 1. The black-box oracle on
    an EG25-G capture emits 4/6 of these RRC bodies byte-exact; the 2 it lacks
-   share no prefix with any SCAT frame (SCAT's framer drops them), 0 conflict.
+   share no prefix with any oracle frame (the oracle's framer drops them), 0 conflict.
 
 Any other version byte, a sub-packet id other than 0xC6, or a PDU table that
 overruns the record returns ``None``.

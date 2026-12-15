@@ -58,7 +58,7 @@ violations (minor 0x30: 4,306; 0x33: 20; 0x34: 2,550). Minor 0x30 on EM9190,
 RM500Q, M2000, RXM-G1, SIM8202G-M2, FN980, LV55, FT980m; 0x34 on EM9291,
 RM520N (newer firmware), T99W373; 0x33 on M3100 and RM520N (older firmware).
 
-Reference decode (QCSuper on the co-emitted LTE RRC ``0xB0C0``), per capture:
+Reference decode (black-box oracle on the co-emitted LTE RRC ``0xB0C0``), per capture:
 
 * **NR-ARFCN.** Every ``nr_arfcn`` and ``list_arfcns`` value appears in the same
   capture's RRC ``carrierFreq-r15`` (SIB24 ``carrierFreqListNR-r15`` or
@@ -378,7 +378,7 @@ def _parse_variable(data: bytes, minor: int) -> tuple[int, tuple[int, ...], list
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "GROUND v0x01 against QCSuper's decode of the co-emitted LTE RRC "
+        "GROUND v0x01 against the black-box oracle's decode of the co-emitted LTE RRC "
         "0xB0C0. NR-ARFCN (freq blocks + ML1 list) is a subset of the "
         "capture's carrierFreq-r15 (SIB24 / measObjectNR) in 57/57 captures "
         "that carry one, all three minors. PCI + cell rsrp/128 and rsrq/128 "

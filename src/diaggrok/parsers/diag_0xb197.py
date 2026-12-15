@@ -16,17 +16,17 @@ end). The serving-cell identity fields are exposed:
                                         count (see below); the value 3 coincides
                                         exactly with the byte-1 no-measurement sentinel
 
-## The ``num_antennas`` field — SCAT grounded
+## The ``num_antennas`` field — oracle grounded
 
-Offset 34 is an **antenna count**, located by an A/B against the SCAT decoder
-on a Sierra **EM9291** (SDX62) drive capture. SCAT renders 0xB197 as *"LTE ML1
+Offset 34 is an **antenna count**, located by an A/B against the black-box oracle
+on a Sierra **EM9291** (SDX62) drive capture. The oracle renders 0xB197 as *"LTE ML1
 Cell Info … Num antennas: N"*; a per-record composite-key join (``earfcn``/
-``pci``/``dl_bandwidth``) against 265 corpus records matched byte-34 to SCAT's
-``Num antennas`` on **237 / 237** records that SCAT rendered (28 SCAT-deduped
+``pci``/``dl_bandwidth``) against 265 corpus records matched byte-34 to the oracle's
+``Num antennas`` on **237 / 237** records that the oracle rendered (28 oracle-deduped
 records had no join key), with **zero mismatches**:
 
 - populated cells: byte-34 ∈ {1, 2} — 12× ``1``, 171× ``2`` — and the 1-vs-2
-  split tracks SCAT per serving cell (e.g. B4 EARFCN 5230/PCI <pci> → 1 antenna).
+  split tracks the oracle per serving cell (e.g. B4 EARFCN 5230/PCI <pci> → 1 antenna).
 - the ``101`` no-measurement sentinel records: byte-34 == **3** on all 82, and 3
   never appears on a populated cell. LTE CRS antenna ports are {1, 2, 4}, so 3 is
   not a real port count — it is the antenna field's "no valid measurement"
@@ -43,7 +43,7 @@ handling).
 ## ``num_antennas`` is not the eNB's Tx antenna-port count
 
 On an SDX24 EM120R-GL survey (8 x 0xB197 v0x02) byte-34 reads **2** on both
-serving carriers (5035/PCI <pci> and 66786/PCI <pci>), while SCAT's **MIB** render of
+serving carriers (5035/PCI <pci> and 66786/PCI <pci>), while an independent decoder's **MIB** render of
 the same capture reads **"TX antennas: 4"** on both carriers. A Tx-port count
 cannot disagree with the MIB's. The same survey's QMI reports exactly **2 UE Rx
 chains tuned**, so byte-34 fits the UE Rx-chain count (or an effective
@@ -58,7 +58,7 @@ applies either way. The same records' identity is grounded by F3
 
 ``earfcn`` and ``pci`` are grounded against the firmware's **own F3 prints** on a
 Foxconn T99W175 (SDX55) RF-state capture (23 × 0xB197 records, F3 100%-resolved),
-in addition to SCAT and ``AT#CSURV``:
+in addition to the black-box oracle output and ``AT#CSURV``:
 
 - serving cell during the ``earfcn=800 / pci=<pci>`` records ↔ F3
   ``tm_cm_iface_nonship.c:257`` *"LTE CID Update: TAC=<tac> Freq=800 PSC=<pci>"* and
@@ -85,7 +85,7 @@ in addition to SCAT and ``AT#CSURV``:
 ## The earfcn truncation — a decoded caveat, not a parse guard
 
 Offsets 6–7 are ``0x00`` in **all 7,470 corpus records**, including B66/B71 cells
-whose true EARFCN exceeds 65535 (e.g. SCAT ``EARFCN 66786`` renders here as
+whose true EARFCN exceeds 65535 (e.g. the oracle's ``EARFCN 66786`` renders here as
 ``66786 & 0xFFFF == 1250``). The high 16 bits are gone before the record leaves
 the modem, so ``earfcn`` below is the **low-16-truncated** value. It is exposed
 (the low bits are still useful for cross-code correlation) but must not be trusted
@@ -119,14 +119,14 @@ records / 3 captures, cells 2300/<pci> and 5035/<pci>) and the BandLuxe C505
   before the MIB decode it would match.
 * **Sibling code**: ``sfn`` == 0xB0C1 v0x01 ``sfn`` on every co-emitted pair
   (same TTI-start semantics).
-* **SCAT** "LTE ML1 Cell Info": 11/11 T77W595 renders and **5/5** C505 renders
+* **Black-box oracle** "LTE ML1 Cell Info": 11/11 T77W595 renders and **5/5** C505 renders
   equal this decode on earfcn, pci, bandwidth and num_antennas, including the
-  two C505 no-measurement records (byte-1 0, byte-30 3 ↔ SCAT "0 PRBs, Num
+  two C505 no-measurement records (byte-1 0, byte-30 3 ↔ oracle "0 PRBs, Num
   antennas: 3"). C505 plaintext F3 ``cmss.c`` "earfcn 2300" / "pci:<pci>" names
   the serving cell; its sentinel records are on EARFCN 5780, where
   ``lte_ml1_md.c:1323`` logs "Sent Init Acq Req; earfcn 5780".
 * ``num_antennas`` is 2 on every populated record while the MIB (F3 n_tx arg,
-  SCAT "TX antennas: 4") says 4 Tx ports on both T77W595 cells: a third chipset
+  oracle "TX antennas: 4") says 4 Tx ports on both T77W595 cells: a third chipset
   where this field is not the eNB Tx-port count.
 * Unlike v=0x02, ``meas_region_zeroed`` is not exclusive to the sentinels on
   MDM9625: the first record of a camp carries a valid bandwidth (100) with the
@@ -158,9 +158,10 @@ _B197_LAYOUTS = {
 # byte 1 ∈ {0, 101} are the two "no-measurement" sentinels (0 on older chipsets,
 # 101 == max-valid-RB + 1 on SDX55/SDX65-class NR parts) → decoded to None so a
 # sentinel can never be mistaken for a bandwidth.
-# Corroborated by SCAT, which labels byte-1
-# "Bandwidth"/unit "PRBs", maps {25,50,100}→{5,10,20} MHz (this exact map), and
-# passes the 101 sentinel through as raw "101 PRBs" — never a MHz value.
+# The {25,50,100}→{5,10,20} MHz map is the LTE channel-bandwidth table of
+# 3GPP TS 36.101 Table 5.6-1 (N_RB 25/50/100 = 5/10/20 MHz). The black-box
+# oracle's output agrees: it labels byte-1 "Bandwidth"/unit "PRBs", prints this
+# exact map, and passes the 101 sentinel through as raw "101 PRBs" — never a MHz value.
 _VALID_DL_BANDWIDTH_RB = frozenset({6, 15, 25, 50, 75, 100})
 
 # LTE CRS Tx antenna ports are {1, 2, 4} (36.211 §6.10). byte-34 == 3 is not a
@@ -211,7 +212,7 @@ class Diag0xB197:
     name="0xB197",
     wigle_direct=False,
     wigle_roles=("pci-earfcn-bridge", "rat-context"),
-    description="0xB197 — LTE ML1 Serving Cell Information (v0x02 36B / v0x01 32B; earfcn/pci/dl_bandwidth/num_antennas, F3+SCAT-grounded)",
+    description="0xB197 — LTE ML1 Serving Cell Information (v0x02 36B / v0x01 32B; earfcn/pci/dl_bandwidth/num_antennas, F3+oracle-grounded)",
     version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
@@ -221,10 +222,10 @@ class Diag0xB197:
         "the low 16 bits) + pci@8&0x1FF F3-grounded on a T99W175 RF-state "
         "capture (tm_cm_iface_nonship.c 'Freq=800 PSC=<pci>' ↔ decoded "
         "earfcn=800/pci=<pci>); byte-1 dl_bandwidth {0,101}→None sentinels; "
-        "num_antennas@34 SCAT-grounded on EM9291 (237/237 per-record match, "
+        "num_antennas@34 oracle-grounded on EM9291 (237/237 per-record match, "
         "{1,2,4}→value else None, 3⟺sentinel). v=0x02/36B on 7,470 records; "
         "v=0x01/32B (MDM9625, u16 earfcn, +sfn@2) F3-grounded on T77W595 "
-        "(lte_ml1_dlm_sib.c / lte_ml1_md.c MIB decode) and SCAT on C505."
+        "(lte_ml1_dlm_sib.c / lte_ml1_md.c MIB decode) and the black-box oracle on C505."
     ),
     source_url="",
     issues=(),
@@ -256,7 +257,7 @@ def parse_0xb197(log_time: int, data: bytes) -> Diag0xB197 | None:
     pci = pci_word & 0x1FF
     pci_word_hi = pci_word >> 9
 
-    num_antennas_raw = data[ant_off]  # SCAT "Num antennas" (237/237 EM9291 match)
+    num_antennas_raw = data[ant_off]  # oracle "Num antennas" (237/237 EM9291 match)
     num_antennas = num_antennas_raw if num_antennas_raw in _VALID_ANTENNA_PORTS else None
 
     meas_region_zeroed = not any(data[meas])

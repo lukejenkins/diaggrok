@@ -53,7 +53,7 @@ sleep/wake prints — `tcxomgr_rot_client_handling.c:805` 96%,
 `slpc.c:1785`/`:1866` (VSTMR_READ / SLAM wake) 82%, `fws_sleep.c:190`
 ("FWS resume command") 82%, `fws_sleep.c:240` ("FWS sleep request") 73% —
 against a 1.3% baseline. So the report is flushed on the modem's sleep/wake
-cycle. QCSuper and SCAT do not decode 0x18E8.
+cycle.
 
 Semantics still OPEN: what each stat_id counts. The "LTE ML1 DL Stats" title
 (and the LOG_LTE_ML1_DL_STATS constant) is a working name with no external

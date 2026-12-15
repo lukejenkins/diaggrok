@@ -56,9 +56,9 @@ generations** — MC7700 8,911 (SWI9200X, MDM9200), MC7455 5,879 and EM7455
 4. **``0x60 DIAG_EVENT_REPORT_F`` — ABSENT.**  No 0x60 frames in any of the
    12 v0x32 captures (outer opcodes are 0x10/0x79/0x92 only).  Absent, not
    silent — there is nothing to read here.
-5. **QCSuper / SCAT — no output.**  Both exit 0 on an MC7700 capture holding
-   429 v0x32 records and emit no NMEA/0x1384 output (QCSuper's geo dump is
-   0xB0C0-only; SCAT's stdout has zero mentions).  Neither covers this code.
+5. **Black-box oracle — no output.**  It exits 0 on an MC7700 capture holding
+   429 v0x32 records and emits no NMEA/0x1384 output (its geo dump is
+   0xB0C0-only).  It does not cover this code.
 
 Structural facts measured over all 15,875 v0x32 records:
 
@@ -130,9 +130,9 @@ firmwares of different F3 vintage**:
    0x10/0x79/0x92 only).  Present as a subsystem on the EG18-NA capture
    but carries LOC lifecycle events, not the NMEA sentence — the sentence lives in
    the 0x1384 log frame + the ``loc_pd`` F3 prints, nowhere else.
-4. **QCSuper / SCAT — no output.**  QCSuper exits 0 and emits a geo dump sourced
-   **only** from 0xB0C0 (``log_type 45248``), zero 0x1384/NMEA output; SCAT
-   skips the code at preflight.  Neither covers 0x1384.
+4. **Black-box oracle — no output.**  It exits 0 and emits a geo dump sourced
+   **only** from 0xB0C0 (``log_type 45248``), zero 0x1384/NMEA output.
+   It does not cover 0x1384.
 
 **``nmea_bitmap`` is the low 16 bits of a wider firmware ``nmea_type``.**
 The F3 ``nmea_type`` on EG18-NA takes values ``0x10000`` /

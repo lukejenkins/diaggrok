@@ -62,9 +62,9 @@ Grounding:
     INITIATED record. 2 (5U3 ROAMING NOT ALLOWED) is set in the
     ``forced_reject`` captures after a Registration reject. 1 (5U2) is the
     no-registration default.
-  * SCAT A/B: SCAT's "5GMM State: s/sub/upd, MCC/MNC, TAC, GUTI
+  * Black-box A/B: the oracle's "5GMM State: s/sub/upd, MCC/MNC, TAC, GUTI
     plmn-region-set-ptr-tmsi" equals this decode on 10/10 emitted lines
-    (RXM-G1 v0x01 2/2, T99W640 v0x00 8/8); SCAT drops a few records to its
+    (RXM-G1 v0x01 2/2, T99W640 v0x00 8/8); the oracle drops a few records to its
     framer dialect gap.
   * The F3 state-setter sites ``mm5g_database.c:986`` "MM State changed
     from %d to %d" / ``:1041`` "MM sub state changed" exist in the RM520N
@@ -187,7 +187,7 @@ class Diag0xB80C:
         "[23:26] BE / [7:10] 32/32 while REGISTERED (RM520N-GL v0x01), 1/1 "
         "comparable on T99W640 v0x00. States 1-5 named from OTA sequencing "
         "(Registration / Service / Deregistration request). Update status per "
-        "TS 31.102 EF 5GS3GPPLOCI. SCAT agrees on 10/10 emitted lines. The "
+        "TS 31.102 EF 5GS3GPPLOCI. The black-box oracle agrees on 10/10 emitted lines. The "
         "MM5G F3 state-change sites are silent corpus-wide, so the substate "
         "stays raw."
     ),

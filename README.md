@@ -4,7 +4,7 @@
 
 A 100% reverse engineered library for parsing the diagnostic (DIAG) logs of mobile devices — specifically the `LOG_F` records that modern cell modems built on Qualcomm chipsets emit when you put them into diagnostic mode.
 
-If you've ever pointed a vendor log viewer, QCSuper, or SCAT at a modem and wondered what all those `0x1526`-style log codes actually *mean*, that's the itch this scratches. diaggrok takes the raw bytes of a DIAG log record and hands you back named, typed fields.
+If you've ever pointed a vendor log viewer or an open-source DIAG decoder at a modem and wondered what all those `0x1526`-style log codes actually *mean*, that's the itch this scratches. diaggrok takes the raw bytes of a DIAG log record and hands you back named, typed fields.
 
 ## What's in here
 
@@ -106,7 +106,7 @@ diaggrok.load_plugins()
 
 ### Helping add a wire version (`diagcensus`)
 
-When diaggrok returns `None` for a record because its wire version is new, we
+When diaggrok returns `None` for a record because its wire version is new, I
 need two facts to add it: where the header ends, and what its channel or type
 byte means. A raw capture would answer both, but it holds real cell
 identities, so please don't post one. The `diagcensus` command, installed with
@@ -124,25 +124,25 @@ offsets that carry no identity, and never payload bytes, PCI, EARFCN, TAC, cell
 ID, PLMN, IMSI or IMEI. Every line passes an identity gate; `--self-check` also
 holds back any line with a count equal to a PCI or EARFCN in your capture.
 
-Two optional cross-checks make the answer much stronger. `--qcsuper-pcap`
-joins each record to [QCSuper](https://github.com/P1sec/QCSuper)'s GSMTAP
-output of the same capture, and `--tshark` dissects each channel's messages
-with stock Wireshark. QCSuper reads flat DLF records, so convert a raw HDLC
-capture (such as [diaggulp](https://pypi.org/project/diaggulp/)'s) first:
+Two optional cross-checks make the answer much stronger. `--oracle-pcap`
+joins each record to the GSMTAP output that an independent DIAG decoder of your
+choice wrote for the same capture, and `--tshark` dissects each channel's
+messages with stock Wireshark. Many decoders read flat DLF records, so convert a
+raw HDLC capture (such as [diaggulp](https://pypi.org/project/diaggulp/)'s) first:
 
 ```sh
 python -c "import sys; from diaggrok.dlf import iter_records, pack_records; \
 open(sys.argv[2], 'wb').write(pack_records(iter_records(open(sys.argv[1], 'rb').read())))" \
     capture.dlf capture.flat.dlf
-qcsuper --dlf-read capture.flat.dlf --pcap-dump capture.qcsuper.pcap
-diagcensus capture.dlf --code 0xB0C0 --qcsuper-pcap capture.qcsuper.pcap --tshark --self-check
+# decode capture.flat.dlf to capture.gsmtap.pcap with your decoder, then:
+diagcensus capture.dlf --code 0xB0C0 --oracle-pcap capture.gsmtap.pcap --tshark --self-check
 ```
 
 Read the output before you paste it: it should hold only counts (`n=`), shares
 (`pct=`), offsets (`@10`), one-byte tags (`ct=0x04`) and message names. Never
 post the capture, a converted file, a pcap or any hex. A layout is pinned when
 one row of the fit table reads `pct=100.0`; a channel byte is pinned when
-QCSuper maps it to one channel and tshark decodes it with coherent names (all
+the decoder's GSMTAP output maps it to one channel and tshark decodes it with coherent names (all
 `Paging`, or all `SystemInformation…`). A clean decode alone proves little,
 because RRC's packed encoding also decodes under the wrong channel.
 
@@ -160,17 +160,7 @@ This is carved out of an active reverse-engineering project, so a few things are
 
 * It only covers modems built on Qualcomm chipsets. Other basebands aren't in scope here.
 * A parser makes it into this repo only once it's been checked against real captures. Plenty of log codes I've looked at aren't here yet, and the ones that are don't all decode every field. Unknown bytes stay as raw values rather than getting a guessed name.
-* 2G/3G is thin — those technologies had been sunset before I got into cellular based tech, and the projects in Kudos below do that far better, so use them for it.
-
-## Kudos
-
-This software is strongly inspired by a few other projects. In many cases they still do a better job parsing logs into usable data. This is especially true for 2G and 3G technologies that had been sunset before I got into cellular based tech. They also have a much longer track record and support ecosystem, so check them out:
-
-* https://osmocom.org/projects/baseband/wiki/Ccch_scan
-* https://github.com/p1sec/qcsuper
-* https://github.com/fgsect/scat
-
-None of the code from these projects is in diaggrok.
+* 2G/3G is thin — those technologies had been sunset before I got into cellular based tech, and older open-source DIAG decoders do that far better, so use them for it.
 
 ## AI Disclaimer
 

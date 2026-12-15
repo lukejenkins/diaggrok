@@ -324,6 +324,52 @@ class V3SubRecord:
 
 
 @dataclass
+class V1SubRecord:
+    """MDM9615 (v=1) per-sub-record fields: 27 bytes each, 10 per payload.
+
+    A v=1 payload (275 B, Sierra EM7355 SWI9X15C_05.05.58.01) is the v=2
+    5-byte header + 10 sub-records of **27** bytes: the v=2 layout without
+    ``byte_27``. Measured on 72 records / 720 sub-records (2 sessions):
+
+    | off     | name          | measured                                            |
+    |---------|---------------|-----------------------------------------------------|
+    | [0:4]   | ``time_s``    | u32 whole SECONDS of the DIAG ts64 clock: the LAST sub-record equals ``floor(ts64 s)`` of its own record in 72/72 (as v=2) |
+    | [4:8]   | ``word_4``    | u32, nonzero; two alternating values per capture, raw |
+    | [8:12]  | ``word_8``    | u32, nonzero; alternates with ``aux_byte``, raw     |
+    | [12:14] | ``field_x``   | u16, slowly rising (as v=2/v=3)                      |
+    | [14:16] | ``flag_14``   | u16, 0 on 720/720                                  |
+    | [16:20] | ``field_y``/``field_z`` | i16, as v=2/v=3. The plaintext ``tm_nmea.c`` ``$PQME1`` sentence carries a co-varying pair, but no print equals them (F3 silent) |
+    | [20:24] | zeros         | 720/720                                             |
+    | [24]    | 1             | 720/720 (``end_tag_a``)                              |
+    | [25]    | ``end_tag_b`` | 0x0D on 720/720                                     |
+    | [26]    | ``aux_byte``  | 0 / 2 (rarely 1), alternating with ``word_8``        |
+    """
+
+    time_s: int
+    word_4: int
+    word_8: int
+    field_x: int
+    flag_14: int
+    field_y: int
+    field_z: int
+    end_tag_b: int
+    aux_byte: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'time_s': self.time_s,
+            'word_4': self.word_4,
+            'word_8': self.word_8,
+            'field_x': self.field_x,
+            'flag_14': self.flag_14,
+            'field_y': self.field_y,
+            'field_z': self.field_z,
+            'end_tag_b': self.end_tag_b,
+            'aux_byte': self.aux_byte,
+        }
+
+
+@dataclass
 class V2SubRecord:
     """MDM9x30/9x35 (v=2) per-sub-record fields — 28 bytes each, 10 per payload.
 
@@ -409,7 +455,7 @@ class V2SubRecord:
 
     F3 summary for v0x02: GROUND ``time_s`` (gpstask.c:957 time_stamp_local +
     ts64 243/243); CORROBORATE field_x/y/z SCFB domain. 0x60: absent on all
-    11 captures. qcsuper/SCAT: silent (0x15BD not in either table). The [25]
+    11 captures. The [25]
     class meaning remains open (v=2 shows only 0x0D/0x01/0x04, never 0x11).
 
     ## [12..25] is a COMMON interior shared with v=3
@@ -688,6 +734,8 @@ class Diag0x15BD:
     # Populated only when version == 6: SDX72 FX4200 32 B sub-records, same
     # fields as V3SubRecord with field_y/field_z widened to i32.
     v6_sub_records: list[V3SubRecord] = field(default_factory=list)
+    # Populated only when version == 1: MDM9615 27 B sub-records.
+    v1_sub_records: list[V1SubRecord] = field(default_factory=list)
 
     @property
     def counter16(self) -> int:
@@ -780,6 +828,8 @@ class Diag0x15BD:
             'param_d': self.param_d,
             'payload_size': self.payload_size,
         }
+        if self.v1_sub_records:
+            out['v1_sub_records'] = [s.to_dict() for s in self.v1_sub_records]
         if self.v2_sub_records:
             out['v2_sub_records'] = [s.to_dict() for s in self.v2_sub_records]
         if self.v3_sub_records:
@@ -858,6 +908,29 @@ def _decode_v3_sub_records(body: bytes) -> list[V3SubRecord]:
     return sub_records
 
 
+# v=1 (MDM9615 EM7355): 10 x 27 B sub-records (the v=2 layout without byte_27).
+_V1_SUB_RECORD_SZ = 27
+
+
+def _decode_v1_sub_records(body: bytes) -> list[V1SubRecord]:
+    """Decode the 10x27B sub-record body of a v=1 (MDM9615) 0x15BD payload."""
+    out: list[V1SubRecord] = []
+    for i in range(len(body) // _V1_SUB_RECORD_SZ):
+        s = body[i * _V1_SUB_RECORD_SZ:(i + 1) * _V1_SUB_RECORD_SZ]
+        out.append(V1SubRecord(
+            time_s=unpack_from('<I', s, 0)[0],
+            word_4=unpack_from('<I', s, 4)[0],
+            word_8=unpack_from('<I', s, 8)[0],
+            field_x=unpack_from('<H', s, 12)[0],
+            flag_14=unpack_from('<H', s, 14)[0],
+            field_y=unpack_from('<h', s, 16)[0],
+            field_z=unpack_from('<h', s, 18)[0],
+            end_tag_b=s[25],
+            aux_byte=s[26],
+        ))
+    return out
+
+
 # v=6 (SDX72 FX4200): 10 x 32 B sub-records.
 _V6_SUB_RECORD_SZ = 32
 
@@ -921,7 +994,7 @@ def _decode_v6_sub_records(body: bytes) -> list[V3SubRecord]:
         "Back-compat: param_a/param_b/param_c/param_d on the record and "
         "tick/field_a/field_b on V2SubRecord are @property aliases."
     ),
-    version=10,
+    version=11,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -958,6 +1031,10 @@ def _decode_v6_sub_records(body: bytes) -> list[V3SubRecord]:
         "2 sessions; EVENT_GNSS_TLE_TIME_UPDATE_C [1:5] == header_tick, "
         "median -0.08 / +0.03 ms, 232/232 + 115/115 within 50 ms, shifted "
         "controls 0) and widens field_y/field_z to i32 in a 32 B sub-record. "
+        "v=1 (MDM9615 Sierra EM7355, 275B) is the v=2 header + 10 x 27 B "
+        "sub-records, the v=2 layout without byte_27: time_s == floor(DIAG ts64 "
+        "s) on the last sub-record 72/72; [4:12] carry two raw words; no F3 "
+        "site prints field_y/field_z. "
         "A payload shorter than the fixed header + 10 sub-record array returns None."
     ),
     source_url="",
@@ -994,7 +1071,7 @@ def _decode_v6_sub_records(body: bytes) -> list[V3SubRecord]:
     #   wraps. Not asserted as an invariant (it is a running counter, exposed
     #   via counter16).
     field_invariants={
-        "version":         {"enum": [2, 3, 6]},
+        "version":         {"enum": [1, 2, 3, 6]},
         "sub_type":        {"enum": [1]},
         "record_type_tag": {"enum": [10]},
     },
@@ -1002,21 +1079,24 @@ def _decode_v6_sub_records(body: bytes) -> list[V3SubRecord]:
 def parse_0x15bd(log_time: int, data: bytes) -> Diag0x15BD | None:
     if len(data) < 16:
         return None
-    if data[0] not in (2, 3, 6):
+    if data[0] not in (1, 2, 3, 6):
         return None
     # Every version is a fixed header + 10 sub-records (v=2: 5 + 10x28 = 285
     # B; v=3: 9 + 10x28 = 289 B; v=6: 9 + 10x32 = 329 B). A shorter payload
     # is truncated and returns None (registry WARN). Only the 10 declared
     # sub-records are decoded; trailing bytes beyond them are tolerated.
-    hdr = 5 if data[0] == 2 else 9
-    sub_sz = _V6_SUB_RECORD_SZ if data[0] == 6 else _SUB_RECORD_SZ
+    hdr = 5 if data[0] in (1, 2) else 9
+    sub_sz = {1: _V1_SUB_RECORD_SZ, 6: _V6_SUB_RECORD_SZ}.get(data[0], _SUB_RECORD_SZ)
     if len(data) < hdr + _SUB_RECORDS * sub_sz:
         return None
     body = data[hdr:hdr + _SUB_RECORDS * sub_sz]
     v2_sub_records: list[V2SubRecord] = []
     v3_sub_records: list[V3SubRecord] = []
     v6_sub_records: list[V3SubRecord] = []
-    if data[0] == 2:
+    v1_sub_records: list[V1SubRecord] = []
+    if data[0] == 1:
+        v1_sub_records = _decode_v1_sub_records(body)
+    elif data[0] == 2:
         v2_sub_records = _decode_v2_sub_records(body)
     elif data[0] == 6:
         v6_sub_records = _decode_v6_sub_records(body)
@@ -1035,4 +1115,5 @@ def parse_0x15bd(log_time: int, data: bytes) -> Diag0x15BD | None:
         v2_sub_records=v2_sub_records,
         v3_sub_records=v3_sub_records,
         v6_sub_records=v6_sub_records,
+        v1_sub_records=v1_sub_records,
     )

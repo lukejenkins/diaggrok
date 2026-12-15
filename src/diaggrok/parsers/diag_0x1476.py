@@ -40,8 +40,7 @@ Per-version status
   which also identify 500.0 as the "no-DOP" sentinel) and the LM960 lat/lon
   labels (``gm_core.c`` / ``tle_log.c``). On the GNSS-only bench captures F3
   is 0x79-plaintext-only (69 non-position records; the 0x99 position prints
-  need a build-matched QShrink database), and neither QCSuper nor SCAT
-  decodes 0x1476 into coordinates, so the v10 F3 position label rests on the
+  need a build-matched QShrink database), so the v10 F3 position label rests on the
   ``dsatm2mgpsif.c`` sites rather than a re-observation on those captures.
 
 - **v0x18 (24), SDX62 layout.** Variable length (corpus 1245-2895 B); the
@@ -123,8 +122,7 @@ Per-version status
 
   F3 is silent on the T99W640 GNSS captures (no 0x79 or 0x99 frames; only
   0x98 multi-radio wrappers whose inner payload needs a build-matched
-  QShrink database), ``0x60`` events are absent, and QCSuper / SCAT do not
-  decode 0x1476. The v26 field labels therefore rest on the field-level DOP
+  QShrink database), and ``0x60`` events are absent. The v26 field labels therefore rest on the field-level DOP
   identity, the position drive track, and the ``dsatm2mgpsif.c`` QMI_LOC /
   ``tle_base.cpp`` ``PTM:ALE pos`` F3 sites established on v0x0a/v0x0d.
   Caveat: v26 records (1245-1365 B) are **shorter** than the v24 records
@@ -191,6 +189,10 @@ _POS_V13_MIN_SZ = 407  # header(65) + floats(260) + tail(82), excluding SV array
 # bytes (garbage lat≈1e-129, week≈3880). The (version, size) pair is the
 # discriminator.
 _POS_MDM9600_SZ = 797
+# v0 (Pantech UML290, MDM9600, L0290VWB522F.242 / L0290VWBB12F.248): 777 B on
+# 161 / 161 corpus records. Header = the MDM9600 one; see
+# _parse_0x1476_v0_uml290.
+_POS_V0_UML290_SZ = 777
 
 _POS_FIELDS = [
     # Header (17 fields)
@@ -337,13 +339,24 @@ class Diag0x1476:
     sv_block_612_raw: bytes | None = None
     # v21 only (v28): [481:647], between the float block and the SV array.
     v21_tail_raw: bytes | None = None
+    # v0 only, since v30: [56:777], the UML290 trailer after alt_m. Every v0
+    # record in the corpus is a no-fix seed report, so each value there is a
+    # firmware default (-999 @56, 577.35 = 1000/sqrt(3) @72/76/80, 302400 @112)
+    # and its layout differs from the v2 MDM9600 trailer (599584.9 sits at
+    # @96/@104 here, @100 on v2). Raw until a v0 record with a fix exists.
+    v0_trailer_raw: bytes | None = None
 
     # Known GNSS-engine cold-start seed positions (lat_rad, lon_rad).
     # These are hardcoded prediction positions emitted before the first
     # real satellite fix, typically for 10-30 seconds after AT$GPSP=1
     # or AT$GPSR=1 cold reset.
     _COLD_START_SEEDS = [
-        (38.0 * math.pi / 180.0, -117.0 * math.pi / 180.0),  # Nevada default
+        # The US entry of the firmware's MCC country-area table (CCAT), not a
+        # "Nevada default": on the Pantech UML290 (0x1476 v0) F3 prints
+        # mc_celldbcotbl.c 'CELLDB: MCC CCAT lookup succeeded ... MAR = 4900000'
+        # then 'Setting values from CCAT: lat*1000 = 38000, lon*1000 = -117000'
+        # in the same burst as every record that carries this position (12/12).
+        (38.0 * math.pi / 180.0, -117.0 * math.pi / 180.0),
     ]
 
     @property
@@ -483,7 +496,7 @@ _STRUCT_RAW_FIELDS = (
     'pos_count', 'reserved1', 'pos_vel_flag', 'pos_vel_flag2', 'failure_code',
     'fix_events', 'fake_align', 'hdr_gap_raw', 'clock_block_raw', 'post_dop_raw',
     'ellipse_sensor_raw', 'sv_pad_566', 'sv_block_568_raw', 'sv_pad_600',
-    'sv_block_602_raw', 'sv_block_612_raw', 'v21_tail_raw',
+    'sv_block_602_raw', 'sv_block_612_raw', 'v21_tail_raw', 'v0_trailer_raw',
 )
 
 
@@ -1361,6 +1374,61 @@ def _parse_0x1476_mdm9600(log_time: int, data: bytes) -> Diag0x1476:
     )
 
 
+def _parse_0x1476_v0_uml290(log_time: int, data: bytes) -> Diag0x1476 | None:
+    """Parse v0 (0x00): the Pantech UML290 (MDM9600) gpsOne report, 777 B.
+
+    The header [0:56] is the MDM9600 one (no fake_align): f_count u32@1,
+    pos_source@5, the _POS_FMT header ints [6:19], gps_week u16@19,
+    gps_tow_ms u32@21, the GLONASS triplet @25/26/28, pos_count u32@32,
+    lat/lon f64@36/44 (rad), alt f32@52. Every v0 record in the corpus (161, two
+    units, two firmwares, 16 captures) is a NO-FIX seed report, grounded per
+    record against the firmware's own mc_celldb F3 burst:
+
+    * gps_week == 0xFFFF on 161/161, with 'Latest GPS fix in not valid or GPS
+      Time not valid' in the burst. gnss_gate reads that week as "no time
+      solution", so no v0 position is ever emitted as a fix.
+    * lat/lon == the CCAT print ('Setting values from CCAT: lat*1000 = A,
+      lon*1000 = B', the US MCC centroid) when the burst's SEED_GET chose
+      option 3 (12/12), and (0, 0) when it chose option 4, no seed (30/30).
+    * pos_count steps 0, 1, 2 ... from boot (strictly increasing in 16/16
+      captures).
+
+    pos_source is 4 on all 161 and does NOT follow the SEED_GET option (3 and 4
+    both occur), so it stays the raw byte. The trailer [56:777] is kept raw
+    (v0_trailer_raw): its values are firmware defaults on no-fix records and
+    its layout is not v2's, so heading / velocity / DOP / SV slots are not read.
+    """
+    if len(data) != _POS_V0_UML290_SZ:
+        return None
+    lat_rad = unpack_from('<d', data, 36)[0]
+    lon_rad = unpack_from('<d', data, 44)[0]
+    if not (-math.pi / 2 <= lat_rad <= math.pi / 2 and -math.pi <= lon_rad <= math.pi):
+        return None
+    return Diag0x1476(
+        log_time=log_time, version=0, f_count=unpack_from('<I', data, 1)[0],
+        pos_source=data[5],
+        gps_week=unpack_from('<H', data, 19)[0],
+        gps_tow_ms=unpack_from('<I', data, 21)[0],
+        lat_rad=lat_rad, lon_rad=lon_rad, alt_m=unpack_from('<f', data, 52)[0],
+        heading_rad=0.0, heading_unc_rad=0.0,
+        vel_e=0.0, vel_n=0.0, vel_u=0.0,
+        vel_sigma_e=0.0, vel_sigma_n=0.0, vel_sigma_u=0.0,
+        pdop=0.0, hdop=0.0, vdop=0.0,
+        num_gps_svs=0, total_gps_svs=0, num_glo_svs=0, total_glo_svs=0,
+        num_bds_svs=0, total_bds_svs=0,
+        reserved1=unpack_from('<I', data, 6)[0],
+        pos_vel_flag=unpack_from('<H', data, 10)[0],
+        pos_vel_flag2=unpack_from('<I', data, 12)[0],
+        failure_code=data[16],
+        fix_events=unpack_from('<H', data, 17)[0],
+        pos_count=unpack_from('<I', data, 32)[0],
+        glo_four_year=data[25],
+        glo_days=unpack_from('<H', data, 26)[0],
+        glo_tow_ms=unpack_from('<I', data, 28)[0],
+        v0_trailer_raw=bytes(data[56:]),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Ground-truth recipe
 # ---------------------------------------------------------------------------
@@ -1375,7 +1443,7 @@ def _parse_0x1476_mdm9600(log_time: int, data: bytes) -> Diag0x1476:
 
 # Layer-1 gate on the DECLARED version enum: an undeclared version returns
 # None so the registry WARN fires instead of a silent mis-decode.
-_VERSIONS_1476_4918: tuple[int, ...] = (0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x15, 0x18, 0x1A, 0x1E)
+_VERSIONS_1476_4918: tuple[int, ...] = (0x00, 0x02, 0x04, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x15, 0x18, 0x1A, 0x1E)
 
 
 # Layout-implied minimum sizes / SV-array geometry.
@@ -1470,6 +1538,8 @@ def _length_fits_layout(version: int, n: int) -> bool:
     """False when ``n`` bytes cannot hold the layout ``version`` implies."""
     if version in _COMPACT_FIXED_SZ:
         return n == _COMPACT_FIXED_SZ[version]
+    if version == 0:
+        return n == _POS_V0_UML290_SZ
     if version == 2:
         return not (_POS_SZ < n < _POS_MDM9600_SZ)
     if version == 13:
@@ -1487,7 +1557,7 @@ def _length_fits_layout(version: int, n: int) -> bool:
 @register(LOG_GNSS_POSITION_REPORT, domain="gnss",
     name="0x1476",
     description="Fix position, velocity, DOP, SV counts; v10 (SDX20 V2) trailer decoded with per-SV Kalman residuals, intermediate block and multi-constellation secondary SV block (all 7 observed const_ids named — GPS/GLONASS/BeiDou/Galileo/SBAS; odd const_ids are measurement-engine tracks); v2/v4/v6/v7/v8/v11/v12/v13/v21/v24/v26/v30 layouts; MDM9600/SWI9200X 797B legacy gpsOne variant — header, velocity block (heading/vel/vel_sigma), DOP triple (pdop²=hdop²+vdop² pinned) and per-SV GPS PRN array (offset-198 stride-20) — supported",
-    version=29,
+    version=30,
 
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
@@ -1530,7 +1600,8 @@ def _length_fits_layout(version: int, n: int) -> bool:
     field_invariants={
         # 2 includes the MDM9600/SWI9200X legacy gpsOne variant (797 B record,
         # fake_align-removed layout) — Sierra MC7700, three SWI9200X firmwares.
-        "version": {"enum": [2, 4, 6, 7, 8, 10, 11, 12, 13, 21, 24, 26, 30]},
+        # 0: Pantech UML290 (MDM9600) no-fix seed report, 777 B.
+        "version": {"enum": [0, 2, 4, 6, 7, 8, 10, 11, 12, 13, 21, 24, 26, 30]},
         "pos_source": {"enum": [0, 1, 2, 4, 8]},
     },
     issues=(),
@@ -1623,6 +1694,8 @@ def parse_0x1476(log_time: int, data: bytes) -> Diag0x1476 | None:
     # mis-parse it (the 291 B struct lands week/tow/lat/lon on wrong bytes).
     if version == 2 and len(data) == _POS_MDM9600_SZ:
         return _parse_0x1476_mdm9600(log_time, data)
+    if version == 0:
+        return _parse_0x1476_v0_uml290(log_time, data)
 
     # v4 / v6 / v11 / v12 compact header: before the v13 / 291 B paths, neither
     # of which fits (both read f_count/time/position off the wrong bytes).

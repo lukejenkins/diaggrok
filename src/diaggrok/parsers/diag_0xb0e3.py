@@ -30,7 +30,7 @@ from diaggrok.registry import register
     source_type="re",
     source_detail=(
         "Clean-room: DIAG NAS-OTA wrapper derived from DIAG captures and a "
-        "vendor decoder's rendered output, not from QCSuper source; msg names "
+        "vendor decoder's rendered output; msg names "
         "from 3GPP TS 24.301. Byte[2]/byte[3] are rrc_ver_major/rrc_ver_minor "
         "in that order. Byte 0 is `version`, gated to {0x01}, the sole byte-0 "
         "across all 159 captured records (as for 0xB0E1/0xB0E2). The NAS PDU "

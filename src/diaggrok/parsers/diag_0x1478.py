@@ -153,15 +153,13 @@ class Diag0x1478:
     itself labels it "NAVIC ms". No-fix v0x05 records (gps_week=0xFFFF,
     flags=0x0009, 1854 of 1933 unique corpus records) carry the same
     ``f_count - 15`` placeholder in every constellation's ms slot.
-    Neither QCSuper nor SCAT decodes 0x1478, so no decoder cross-check is
-    available.
 
     **F3-VERDICT v0x00: GROUND (without F3).** The 85 B Sierra MC7700
     (MDM9600, SWI9200X firmware) variant is grounded by non-F3 in-capture
     references. The 764 corpus records (5 captures, 2 units, two firmware
     builds) come from DLF files that kept LOG records only, so F3
     (0x79/0x99) and ``0x60`` events are absent; the one MC7700 HDLC capture
-    carries no F3 and no 0x1478. QCSuper and SCAT emit nothing for 0x1478.
+    carries no F3 and no 0x1478.
     Grounding, all exact or sub-second, on two bench comparison runs:
 
       - GPS week-number rollover (WNRO). ``gps_week`` == 1397 on
@@ -279,7 +277,7 @@ class Diag0x1478:
     bds_ms == f_count - 65536·k`` (k = 1, 2), a placeholder like v0x00's cold
     start, not a time-of-week. ``0x60`` is silent on every v0x01 capture: no
     GNSS time event (1951 / 3204) occurs, and no event payload carries either
-    FC. Neither QCSuper nor SCAT decodes 0x1478.
+    FC.
 
     CANDIDATEs, left in ``raw``: u8@47 is the GPS−UTC leap count (18 on fix
     records, where the GLONASS closed form needs it; 16, a pre-2015 default,

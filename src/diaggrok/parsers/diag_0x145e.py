@@ -29,7 +29,7 @@ Two on-wire versions share one layout. v0x02 has a 4-byte-wider mask field:
 ## Grounding
 
 Neither bearing capture has F3 (0x79/0x99/0x98/0x92 all 0) or a 0x60 event
-frame (outer opcodes are only 0x10), and QCSuper/SCAT do not decode 0x145E. So
+frame (outer opcodes are only 0x10). So
 the references here are the **co-emitted, already-grounded GNSS logs in the same
 capture**, matched by stream order. Stream order is used because the MC7455's
 per-code DIAG timestamps use different epochs:
@@ -170,8 +170,8 @@ class Diag0x145E:
         "Clean-room RE, 13 records / 2 captures: MC7455 MDM9x30 (4, v0x01) + "
         "EG95-NA MDM9607 (9, v0x02). Header = u32 detected-SV "
         "mask @1 (+ raw u32 @5 on v0x02) + u32 num_entries; body = 4-B entries "
-        "(sv_id, flags, u16 sort key). No F3, 0x60 events or QCSuper/SCAT "
-        "output on either capture. Grounded on co-emitted logs in stream order: each new mask bit "
+        "(sv_id, flags, u16 sort key). No F3 or 0x60 events "
+        "on either capture. Grounded on co-emitted logs in stream order: each new mask bit "
         "is promoted Unknown->KnownVisible+Dedicated in the next 0x148A GPS record "
         "and has its first valid 0x1526 task-1 (verify) C/N0 4..15 records earlier, "
         "for 12/13. The 13th (MC7455 PRN 16) is a false alarm: later verifies all "

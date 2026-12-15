@@ -290,14 +290,32 @@ def credential_tokens(text: str) -> list[str]:
 # (``pci=0x64``) is deliberately not a pair hit: that is the fixture convention
 # for a synthetic cell in a test.
 _CELL_ID_LABEL_RE = re.compile(
-    r"(?i)\b(?:tac|lac|nci|eci|ecgi|ncgi|cgi|cell_?id(?:entity)?|cellid|"
+    # ``Cell ID`` with a space is how Sierra ``!GSTATUS`` / ``!NRINFO`` print it.
+    # Only ``cell id``: ``cell identity`` with a space is prose
+    # (``cell identity 0xB0C0`` names a log code). A ``phys``/``physical``
+    # prefix makes it a PCI, which the pair rules below own (an NR PCI of
+    # 1000-1007 is four digits).
+    r"(?i)(?<!phy )(?<!phys )(?<!physical )"
+    r"\b(?:tac|lac|nci|eci|ecgi|ncgi|cgi|cell_?id(?:entity)?|cellid|cell id|"
     r"serving_cell_?id|global_cell_?id|henb[_ ]?name)(?:_[a-z0-9]+)?"
+    # The label ends at a word end, so the suffix cannot stop inside a word and
+    # hand the rest to the value: ``tac_off96`` is a field name, not
+    # ``tac_o`` + ``ff96`` (a lower-case hex value made that reachable).
+    r"(?![a-z0-9])"
+    # ``Cell ID (cell 1): <hex>`` — a short qualifier between label and value.
+    r"(?:\s*\([^()\n]{1,16}\))?"
     # ``TAC=<digits>``, ``TAC: <HEX>`` (bare hex as the firmware prints it),
     # ``TAC 0x<hex>`` (prose, no separator). The all-F word is the firmware's
-    # "no cell" sentinel, not an identity; FFFE is the 3GPP "TAC deleted" value
+    # "no cell" sentinel, not an identity, and so is all-zero (``TAC: 0000``,
+    # ``Cell ID: 00000000``); FFFE is the 3GPP "TAC deleted" value
     # (TS 31.102 EF_EPSLOCI), reserved, so it never names a real paging area.
-    r"\s*[:=]?\s*(?!0xf+\b)(?!(?:0x)?fffe\b)"
-    r"(0x[0-9a-f]{3,}|\d{4,}|(?-i:[0-9A-F]{4,8}))\b")
+    r"\s*[:=]?\s*(?!(?:0x)?(?:f+|0+)\b)(?!(?:0x)?fffe\b)"
+    # Bare hex in either case (several Sierra firmwares print lower
+    # case). The lower-case form needs a digit, so an English word (``face``,
+    # ``added``) is not a value; an all-digit run is taken by ``\d{4,}`` first.
+    # Up to 9 hex digits: a 36-bit NR NCI prints as 9.
+    r"(0x[0-9a-f]{3,}|\d{4,}|(?-i:[0-9A-F]{4,9})"
+    r"|(?-i:(?=[0-9a-f]{0,8}[0-9])[0-9a-f]{4,9}))\b")
 _HENB_NAME_RE = re.compile(
     r"(?i)\b([a-z]{2,4}-(?:\d{1,4}-)?(?:outdoor-|indoor-)?cbs\d{1,2}(?:-[a-z])?)\b")
 # LTE ``EARFCN … PCI`` and NR ``NR-ARFCN … NRPCI`` alike (an NR PCI runs to
@@ -313,6 +331,21 @@ _PCI_EARFCN_RE = re.compile(
     r"(?i)\b(" + _PCI_LABEL + r"\s*[:=]?\s*\d{1,4}\b[^\n]{0,30}?"
     r"\b" + _FREQ_LABEL + r"\s*[:=]?\s*\d{3,7})\b")
 
+# A BARE ``(earfcn, pci)`` tuple, as the F3 format ``"Serv cell (%d,%d)"``
+# prints it and as it gets copied into grounding prose with no label.
+# A bare tuple alone is usually an offset, a size or a version pair, so it
+# counts only with a cell word within 40 characters on the same line. EARFCN /
+# NR-ARFCN: 3-7 digits; PCI: 0..1007 (NR's range). Both orders, since some
+# grounding prose writes ``(pci, earfcn)``.
+_CELL_WORD = r"(?:\bcells?\b|NEW_CELL_IND|\bMIB\b|\bserving\b|\bcamped\b|\bneighbou?rs?\b)"
+_PCI_NUM = r"(?:100[0-7]|[1-9]\d{0,2}|0)"
+# ``range=(0,503)`` is the PCI range, not a cell: no tuple straight after "range".
+_BARE_PAIR = (r"(?<!range=)(?<!range )(?<!range: )"
+              r"(\(\s*(?:\d{3,7}\s*,\s*" + _PCI_NUM + r"|" + _PCI_NUM
+              + r"\s*,\s*\d{3,7})\s*\))(?![\d.])")
+_CTX_BEFORE_PAIR_RE = re.compile(r"(?i)" + _CELL_WORD + r"[^\n]{0,40}?" + _BARE_PAIR)
+_PAIR_BEFORE_CTX_RE = re.compile(r"(?i)" + _BARE_PAIR + r"[^\n]{0,40}?" + _CELL_WORD)
+
 #: ``(rule, regex, why)``; the identity (or the pair text) is group 1.
 CELL_IDENTITY_RULES = (
     ("labeled-cell-identity", _CELL_ID_LABEL_RE,
@@ -323,6 +356,10 @@ CELL_IDENTITY_RULES = (
      "an EARFCN written next to a PCI (one cell)"),
     ("earfcn-pci-pair", _PCI_EARFCN_RE,
      "a PCI written next to an EARFCN (one cell)"),
+    ("earfcn-pci-tuple", _CTX_BEFORE_PAIR_RE,
+     "a bare (EARFCN, PCI) tuple beside a cell word (one cell)"),
+    ("earfcn-pci-tuple", _PAIR_BEFORE_CTX_RE,
+     "a bare (EARFCN, PCI) tuple beside a cell word (one cell)"),
 )
 
 

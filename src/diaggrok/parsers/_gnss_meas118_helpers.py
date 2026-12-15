@@ -142,8 +142,6 @@ bytes per SV`` allocator). Treat those as CANDIDATE.
 
 In-capture oracle verdicts: F3 labelled (above). ``0x60`` not consulted for a
 per-SV quantity: only GNSS session events fire, as on 0x1C60.
-QCSuper / SCAT: not applicable, since neither decodes GNSS measurement
-reports.
 
 No ``mc_gnssmeasreport.c`` string in the M3100 or T99W640 qdb names a
 ``LOG_...`` symbol for these three codes, so the names used here are

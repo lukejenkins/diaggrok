@@ -58,8 +58,6 @@ from diaggrok.registry import register
 #     values are exposed raw. Candidate reads: off 50/54/60 as timeout tiers
 #     in s (cf. F3 "START FIX … timeout[30000]" = 30 s); off 14/34 as
 #     elevation/PDOP masks (deg). Not asserted.
-#   * QCSuper and SCAT do not decode 0x1516 (0 records; the code is absent
-#     from both tools' tables).
 #
 # v=0x03  (295 B) — SDP SENSOR-CALIBRATION REGISTRY snapshot + SDP status.
 #   (F3-grounded.) "SDP" is the GNSS stack's sensor-data-processing engine
@@ -190,8 +188,7 @@ _V03_SIZE = 295
 #   v0x00 captures are .dlf, which stores demuxed LOG records only: no
 #   0x79/0x99/0x92 F3 and no 0x60 can be present. The only raw-HDLC MC7700
 #   capture (a third build) has F3 absent (outer 0x10 only) and no 0x1516.
-#   QCSuper and SCAT do not decode 0x1516, as for v0x03/v0x06. Measured
-#   instead, 5/5 captures, at the .dlf's 1.25 ms timestamp resolution:
+#   Measured instead, 5/5 captures, at the .dlf's 1.25 ms timestamp resolution:
 #   * 50 B lands 0..1.25 ms after the capture's FIRST 0x1480 (per-SV measurement
 #     report) and 0..2.5 ms after the first 0x1477. That is the v0x06 lock to the
 #     ME measurement epoch (above), on the MDM9200's first epoch.

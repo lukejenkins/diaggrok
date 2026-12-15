@@ -122,8 +122,48 @@ Serving Cell Info)** record: across all 7 v0x04 captures that also carry 0xB0C0,
 the 0xB180 v0x04 `u16@4` EARFCN equals the 0xB0C0 serving EARFCN in **100 %** of
 captures — 2175 in five captures, 2300 in one. On the 2300 capture the sibling
 0xB17F v0x03 decode gives cell `(2300, <pci>)` (earfcn 2300 == AT!GSTATUS), and
-0xB0C0's own `pci` agrees. QCSuper produces only a header-only pcap (0xB180
-is not in its GSMTAP export set), and SCAT does not decode this code.
+0xB0C0's own `pci` agrees.
+
+### Record structure (version 2 — MDM9600 / Pantech UML290, parser v12)
+
+```
+offset 0 : u32 LE  0x00000002   header tag (version=0x02; bytes 1..3 = 0)
+offset 4 : u16 LE  earfcn       measured carrier (== the F3 serving / "Adding layer" earfcn)
+offset 6 : u16 LE  count word   N << 6 | low6 (low6 = 6 on every corpus record)
+offset 8 : slots x 20B          the first N populated, the rest padding
+```
+
+637 records / 9 captures / two firmware builds, sizes 28..148 B, every one
+`8 + 20 x slots`. Slots past N have w0..w3 zero and a w4 holding uninitialised
+memory (417 of them); they decode as `populated=False`. The populated
+slots are exactly the first N on 637/637. Block layout: see
+`_decode_block_v2`.
+
+Grounding:
+- **Identity.** On the same tick, the PCI set of the N blocks equals the
+  neighbour set of the co-emitted 0xB181 v0x01 record (its serving PCI
+  removed) on 637/637. Counting the padding slots as cells breaks the match on
+  417. The serving PCI never appears in a block. The F3 `lte_ml1_cdb.c` "Adding
+  cell [ LTE: pci %d fcn %d ]" prints on this build name only one neighbour,
+  and it appears in the blocks.
+- **Measurements.** No print on this build carries neighbour RSRP or RSRQ.
+  The co-emitted 0xB196 v0x01 record (not yet decoded by diaggrok) carries the
+  serving cell and its neighbours as 24-byte rows at 1/16 dB. Its serving rows
+  match the F3/CM-grounded 0xB17F v0x01 within a mean 0.10 dB (rsrp) and
+  0.09 dB (rsrq). Its same-PCI neighbour rows, against these blocks on 1,295
+  blocks:
+  `rsrp = w1[0:9]/2 - 141`: median +0.25 dB, mean abs 1.18, 975 within 1 dB.
+  `rsrq = w1[9:16]/4 - 30`: median +0.06 dB, mean abs 1.02, 959 within 1 dB.
+  The ~1 dB spread is a filtered value against an instantaneous one. A 1/4-dB
+  rsrp reading is off by 17 dB.
+- `w1[23:28]` is a coarse copy of rsrp, `(rsrp_raw - 29) // 2` on 1284/1295.
+  It is surfaced raw. It is not a second quantity.
+- `ttl_ref_time_ant0/1` (w3/w4[11:30]) carry v0x05's w5/w6 signature: low 11
+  bits 0x7FF and the two words equal on 1243/1295. This build prints no
+  ttl_ref_time, so the names are a structural transfer.
+
+The black-box oracle declines this version ("Unknown LTE ML1 Neighbor Meas packet version
+0x02").
 
 ### Neighbour blocks — F3-GROUNDED on v0x05
 
@@ -171,8 +211,7 @@ equals pair-A on ~93 % of blocks but drifts ≤~1 dB on the rest with no F3 prin
 matching it (likely a filtered value) → CANDIDATE, surfaced raw.
 Corpus: 31,946 populated v0x05 blocks / 20 modem families — pci ≤ 503 on 100 %,
 rsrp ∈ [-144,-40] on 31,945, rssi plausible on 31,945, rsrq ∈ (-30,0] on 31,903.
-In-capture `0x60` events: absent on the F3 capture. QCSuper exports no
-ML1-neighbour packet and SCAT does not decode this code.
+In-capture `0x60` events: absent on the F3 capture.
 
 **v0x04 (MC7700, 28 B = words 0..6, no w7):** pci / rsrp / rsrq / ttl fields and the
 pair-copy invariants transfer *structurally* (no F3 plane on MDM9200), but
@@ -231,6 +270,10 @@ _STRUCT_VERSION_V4 = 0x04
 # MC7700 / SWI9200X) or 32B (BandLuxe C505, the 28B block + a raw w7).
 _V4_TAG_MC7700 = 0x00
 _V4_TAG_T77W595 = 0x01
+# v0x02 — MDM9600 / Pantech UML290: 8B header (u16 EARFCN @4, u16 count word
+# @6 = N << 6 | low6) + 20B blocks (five u32 words). Slots past N are padding.
+_STRUCT_VERSION_V2 = 0x02
+_ENTRY_STRIDE_V2 = 20
 
 logger = logging.getLogger(__name__)
 _LAYOUT_ALARMS: Counter = Counter()
@@ -308,6 +351,45 @@ def _populated(block: bytes) -> bool:
     return any(block[:24])
 
 
+def _decode_block_v2(block: bytes) -> dict[str, Any]:
+    """Decode one v0x02 (MDM9600) 20-byte neighbour block, since v12.
+
+      w0[0:9]   pci                   == 0xB181 v0x01 neighbour set, same tick
+      w0[15:17] w0_flags_raw          0b11 on every corpus block
+      w0[17:24]                       == rsrp_raw (low 7 bits; a copy)
+      w1[0:9]   rsrp  /2 - 141 dBm    vs 0xB196 v0x01 neighbour rows (see docstring)
+      w1[9:16]  rsrq  /4 - 30 dB      == w1[16:23] (copy)
+      w1[23:28] rsrp_coarse_raw       == (rsrp_raw - 29) // 2 on 1284/1295
+      w1[28:32] w1_hi_raw             1 on every corpus block
+      w2        w2_raw                0 except 3 blocks
+      w3[11:30] ttl_ref_time_ant0     structural transfer from v0x05 w5
+      w4[11:30] ttl_ref_time_ant1     structural transfer from v0x05 w6
+      w3/w4[0:11], [30:32]            RAW (0x7FF / 0)
+
+    A padding slot (past the count word's N) has w0..w3 zero. Its w4 holds
+    uninitialised memory, so it is returned as ``populated=False`` with that
+    word raw.
+    """
+    w = unpack_from("<5I", block, 0)
+    if not any(block[:16]):
+        return {"populated": False, "w4_raw": w[4]}
+    rsrp_raw = _bits(w[1], 0, 9)
+    return {
+        "populated": True,
+        "pci": _bits(w[0], 0, 9),
+        "rsrp_dbm": rsrp_raw / 2 - 141,
+        "rsrq_db": _bits(w[1], 9, 7) / 4 - 30,
+        "rsrp_coarse_raw": _bits(w[1], 23, 5),
+        "w0_flags_raw": _bits(w[0], 15, 2),
+        "w1_hi_raw": _bits(w[1], 28, 4),
+        "w2_raw": w[2],
+        "ttl_ref_time_ant0": _bits(w[3], 11, 19),
+        "ttl_ref_time_ant1": _bits(w[4], 11, 19),
+        "w3_flags_raw": (_bits(w[3], 0, 11), _bits(w[3], 30, 2)),
+        "w4_flags_raw": (_bits(w[4], 0, 11), _bits(w[4], 30, 2)),
+    }
+
+
 @dataclass
 class Diag0xB180:
     """0xB180 — LTE ML1 Neighbor Measurements packet.
@@ -365,12 +447,12 @@ class Diag0xB180:
     wigle_direct=True,
     wigle_roles=("signal", "pci-earfcn-bridge", "rat-context"),
     description="0xB180 — LTE ML1 Neighbor Measurements packet (per-neighbour pci/rsrp/rsrq/rssi blocks, F3-grounded; v0x05: 12B header + N×32B blocks; v0x04: 8B header + N×28B blocks (MC7700, byte 1 = 0x00), N×32B MC7700-shaped blocks (C505, byte 1 = 0x00, size-picked) or N×32B blocks (T77W595, byte 1 = 0x01), u16 earfcn)",
-    version=11,
+    version=12,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Two layouts keyed on byte 0. v0x05: 12B header (u32@4 earfcn, first "
+        "Three versions keyed on byte 0. v0x05: 12B header (u32@4 earfcn, first "
         "attributed by LM960A18 DIAG×AT correlation, 180/185) + N×32B blocks. "
         "v0x04 byte 1 = 0x00 (older MDM9200 / Sierra MC7700 packing, exclusively MC7700 / "
         "SWI9200X, 276 records / 9 captures): 8B header with a u16@4 EARFCN + "
@@ -390,15 +472,22 @@ class Diag0xB180:
         "grounded on the co-temporal 0xB0C0 serving-cell record: u16@4 == the "
         "0xB0C0 serving EARFCN in 100% of the 7 shared captures (2175 x5, 2300 "
         "x1), consistent with the sibling 0xB17F v0x03 decode (2300 == "
-        "AT!GSTATUS); v0x04 block fields are a structural transfer. QCSuper "
-        "produces a header-only pcap for this code (not in its export set) and "
-        "SCAT does not decode it. The v0x05 count @8 is a u16 (N << 6 | low6): "
+        "AT!GSTATUS); v0x04 block fields are a structural transfer. "
+        "The v0x05 count @8 is a u16 (N << 6 | low6): "
         "byte 9 is non-zero on exactly the N >= 4 records and word >> 6 == N on "
         "72,449/72,449 walked records. w4[0:16] is an s16 equal to the ftl_off "
         "of the co-temporal 'Ngbr meas req (earfcn,pci) ... ftl_off %d' print "
         "for the same cell on 663/663 blocks (five sessions, four chipset "
-        "families, every non-zero value). Payloads that are not exactly header "
-        "+ N whole blocks, or whose v0x05 count word disagrees with N, return "
+        "families, every non-zero value). v0x02 (v12, MDM9600 Pantech UML290, "
+        "637 records / 9 captures): 8B header (u16@4 earfcn, u16@6 = N << 6 | 6) "
+        "+ slots of 20B; the first N are populated, the rest padding. Block "
+        "pci w0[0:9]: each record's set == the 0xB181 v0x01 neighbour set of "
+        "the same tick 637/637. rsrp w1[0:9]/2-141 and rsrq w1[9:16]/4-30 vs the "
+        "same-PCI 0xB196 v0x01 neighbour row (scale anchored on the serving row, "
+        "which matches the F3/CM-grounded 0xB17F v0x01 within 0.1 dB): median "
+        "+0.25 / +0.06 dB, mean abs 1.18 / 1.02 dB over 1,295 blocks (filtered "
+        "vs instantaneous). The black-box oracle declines v0x02. Payloads that are not exactly "
+        "header + N whole blocks, or whose count word disagrees with N, return "
         "None (registry warning)."
     ),
     source_url="",
@@ -410,14 +499,16 @@ class Diag0xB180:
     # Corpus byte-0 at size>4 = {0x04, 0x05}; v0x05 decodes as the 12B header
     # + N×32B cell array, v0x04 as the 8B header + N×28B array with a u16@4
     # earfcn. Both gated below.
-    field_invariants={"version": {"enum": [0x04, 0x05]}},
+    field_invariants={"version": {"enum": [0x02, 0x04, 0x05]}},
 )
 def parse_0xb180(log_time: int, data: bytes) -> Diag0xB180 | None:
     if len(data) < 1:
         return None
     version = data[0]
-    if version not in (0x04, 0x05):
+    if version not in (0x02, 0x04, 0x05):
         return None
+    if version == _STRUCT_VERSION_V2:
+        return _parse_v2(log_time, data)
 
     # The payload must be exactly header + N whole
     # blocks (v0x05 12 + 32*N, v0x04 8 + 28*N). The block count has no explicit
@@ -525,6 +616,44 @@ def parse_0xb180(log_time: int, data: bytes) -> Diag0xB180 | None:
         cells=cells,
         neighbors=neighbors,
         data_density=density,
+        payload_size=len(data),
+        body_raw=data[1:],
+    )
+
+
+def _parse_v2(log_time: int, data: bytes) -> Diag0xB180 | None:
+    """v0x02 (MDM9600): 8B header + slots x 20B; the count word gives N (v12).
+
+    The size gives the slot count. The u16 count word @6 holds N << 6 | low6
+    (low6 = 6 on every corpus record), and N is the number of populated
+    leading slots. A size that does not tile, or an N that disagrees with the
+    populated slots, drops with a WARN.
+    """
+    hdr_len, stride = _HEADER_LEN_V4, _ENTRY_STRIDE_V2
+    if len(data) < hdr_len or (len(data) - hdr_len) % stride:
+        _layout_alarm(data, f"len is not {hdr_len} + N x {stride}B blocks (truncated or unknown size)")
+        return None
+    num_cells = (len(data) - hdr_len) // stride
+    cell_count_field = unpack_from("<H", data, 6)[0]
+    cells = [data[hdr_len + stride * k: hdr_len + stride * (k + 1)] for k in range(num_cells)]
+    neighbors = [_decode_block_v2(c) for c in cells]
+    live = cell_count_field >> 6
+    flags = [n["populated"] for n in neighbors]
+    if live > num_cells or flags != [True] * live + [False] * (num_cells - live):
+        _layout_alarm(data, f"count word @6 = 0x{cell_count_field:04X} claims N={live}, "
+                            f"populated slots are {flags}")
+        return None
+    nonzero = sum(1 for b in data[2:] if b != 0)
+    return Diag0xB180(
+        log_time=log_time,
+        version=_STRUCT_VERSION_V2,
+        subtag=data[1],
+        earfcn=unpack_from("<H", data, 4)[0],
+        num_cells=num_cells,
+        cell_count_field=cell_count_field,
+        cells=cells,
+        neighbors=neighbors,
+        data_density=round(nonzero / max(len(data) - 2, 1), 2),
         payload_size=len(data),
         body_raw=data[1:],
     )

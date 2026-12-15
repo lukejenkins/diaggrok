@@ -48,15 +48,15 @@ Grounding (EG25-G on two firmware builds, EC25, MC7700):
   moving EC25 drive capture with an SCH decode ≥ 325 s old, i.e. another cell
   that reuses the ARFCN. With bsic_known = 0 the byte keeps a stale value,
   so ``bsic`` is ``None`` there and ``bsic_raw`` keeps the byte.
-* **Black-box (SCAT).** SCAT decodes this code ("GSM Surround Cell BA").
+* **Black-box oracle.** An independent decoder decodes this code ("GSM Surround Cell BA").
   516 of its records align 1:1 with ours (it drops the rest). Count, ARFCN
   and band agree on 2361/2361 cells; its "BSIC: N/A" ⇔ bsic_known = 0 on
   2361/2361; on the 298 known cells BSIC and RX power agree 298/298. On
-  unknown cells SCAT prints the stale BSIC byte in its RxPwr column, which
-  is a SCAT output quirk, not a layout disagreement.
+  unknown cells the oracle prints the stale BSIC byte in its RxPwr column, which
+  is an oracle output quirk, not a layout disagreement.
 * ``0x60`` events: none in any capture that carries this code.
 
-CANDIDATE ``fn_offset`` / ``qbit_offset``: not printed by F3 or SCAT. They
+CANDIDATE ``fn_offset`` / ``qbit_offset``: not printed by F3 or the black-box oracle. They
 are bounded by GSM constants on 3369/3369 entries: fn_offset < 2715648
 (the hyperframe) and qbit_offset < 5000 (quarter-bits per TDMA frame). The
 non-zero pairs are (0, 2..56) and (2715647, 4994..4998), i.e. small signed
@@ -137,7 +137,7 @@ class Diag0x5071:
         "Each record twins RR MPH_SURROUND_MEAS_IND (335/347 within 1.12 ms, 1:1); "
         "2213/2213 ARFCNs are in the network's SI BA lists (0x512F); power "
         "matches same-tick 0x507B (mean +0.08 dB); BSIC matches the 0x5066 SCH "
-        "decode 81/81 when fresh; SCAT A/B 298/298 on known cells. FN/qbit "
+        "decode 81/81 when fresh; black-box A/B 298/298 on known cells. FN/qbit "
         "offset words raw (CANDIDATE)."
     ),
     source_url="",

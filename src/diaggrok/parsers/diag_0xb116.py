@@ -84,7 +84,7 @@ _B116_VERSIONS_OBSERVED = (0x01, 0x15, 0x16)
 # sfn_subfn uses the 0xB0C0 header packing (subframe 4b | SFN 10b | 2
 # reserved bits): SFN = the serving cell's radio-frame number of the
 # measurement occasion, matched against the co-emitted 0xB0C0 RRC header SFN
-# on 407/407 records and SCAT's GSMTAP frame number on 278/278.
+# on 407/407 records and the black-box oracle's GSMTAP frame number on 278/278.
 # slot_values are INVERSE to serving RSRP (AGC-gain class), not an RSRP.
 V01_VERSION = 0x01
 V15_VERSION = 0x15
@@ -148,7 +148,7 @@ _SLOT_LAYOUT = {
         "the LTE sfn_subfn (subframe 4b | SFN 10b | 2 reserved bits, the 0xB0C0 "
         "header packing). On v0x01 (28 B, MC7700 / MDM9600, all 950 corpus "
         "records) the SFN matches the co-emitted 0xB0C0 RRC header SFN on "
-        "407/407 records and SCAT's GSMTAP frame number on 278/278; the record "
+        "407/407 records and the black-box oracle's GSMTAP frame number on 278/278; the record "
         "step follows the SIB2 idle paging cycle. On v0x15 the structural "
         "signature holds on 11,845/11,845 records across SDX55 (RM500Q-AE, FN980) "
         "and SDX20 (LM960A18), and the SFN matches the co-emitted 0xB0C0 with a "

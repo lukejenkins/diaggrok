@@ -112,6 +112,7 @@ and 75B forms (SDX55: EM9190 / M2000) carry just ``compact_status``.
     # WORD of the 19.2 MHz ``timer_19m2`` (rate-measured), so sfn_counter is
     # timer/2^20 mod 4096 — a 54.6 ms tick, not an LTE SysFN value (the v0x04
     # verdict tied it to gts.c:502 by name, never by value). Kept for compat.
+    # v15: never set on event 0x08 (the GetTic record; see gettic_tic).
     sfn_counter: int | None = None
     sched_data: int | None = None
     compact_status: int | None = None  # u16 at [1:3] for compact (3B v6)
@@ -177,6 +178,14 @@ and 75B forms (SDX55: EM9190 / M2000) carry just ``compact_status``.
     gts_raw_52_75: bytes | None = None  # [52:75]: [67:75] live on v0x06
     # v0x09 (SDX72 FX4200) only: the 10 bytes past the 75 B v0x08 record.
     gts_raw_75_85: bytes | None = None  # [75:85]: rare live runs, F3 silent
+    # --- v14: event 0x08 15 B (v0x04 / v0x05 / v0x07) — the DPO "GetTic" record
+    # F3-CONFIRMED byte-exact: the firmware prints all three u32s in its
+    # ``mc_tick.c DPO11: GetTic %lu %lu %lu`` line ~1 ms before the record, in
+    # the order ([7:11], [11:15], [3:7]): BG95-M1 v0x07 45/45, MC7411 v0x04
+    # 92/92. F3 names no field, so the names follow the print.
+    gettic_tic: int | None = None     # [3:7]   u32 — GetTic arg 3; +32.764/ms of gettic_ms
+    gettic_ms: int | None = None      # [7:11]  u32 — GetTic arg 1; GNSS FCount-domain ms
+    gettic_u32_11: int | None = None  # [11:15] u32 — GetTic arg 2; unnamed, raw
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -202,7 +211,8 @@ and 75B forms (SDX55: EM9190 / M2000) carry just ``compact_status``.
                     'v8_raw_u32_35', 'v8_raw_i32_44', 'timer_19m2',
                     'full_hdr_raw', 'full_trailer_raw', 'gts_raw_2_6',
                     'gts_raw_25', 'gts_raw_34', 'gts_raw_43',
-                    'gts_raw_u32_48', 'gts_raw_52_75', 'gts_raw_75_85'):
+                    'gts_raw_u32_48', 'gts_raw_52_75', 'gts_raw_75_85',
+                    'gettic_tic', 'gettic_ms', 'gettic_u32_11'):
             val = getattr(self, key)
             if val is not None:
                 d[key] = val.hex() if isinstance(val, bytes) else val
@@ -251,6 +261,11 @@ _V9_GTS_LEN = 85
 # Events whose header is `<ver> <ev> <b2> <u64 timer @[3:11]>` (v0x04/v0x05).
 _TIMER_EVENTS_V45 = (0x04, 0x01)
 _EVENT_TIMER_V6 = 0x04  # `06 04 00 01 <u64 timer @[4:12]>`
+# Event 0x08 15 B on v0x04 / v0x05 / v0x07: `<ver> 08 01 <tic u32> <ms u32>
+# <u32>`, printed whole by ``mc_tick.c DPO11: GetTic %lu %lu %lu``.
+_EVENT_GETTIC = 0x08
+_GETTIC_VERSIONS = (0x04, 0x05, 0x07)
+_GETTIC_LEN = 15
 
 
 # --- Per-(version, event) record sizes ---------------------------------------
@@ -272,6 +287,10 @@ _EVENT_SIZES: dict[tuple[int, int], tuple[int, ...]] = {
     (0x05, 0x01): (432,), (0x05, 0x03): (7,), (0x05, 0x04): (15,),
     (0x05, 0x0a): (56,), (0x05, 0x0d): (57,),
     (0x06, 0x09): (75,), (0x06, 0x0c): (3,), (0x06, 0x0f): (11,),
+    # v0x07: Quectel BG95-M1 (MDM9205, BG95M1LAR02A04_01.006.01.006). Two
+    # captures, 180 records: event 0x08 15 B x90, event 0x0c 2 B x90 (the two
+    # share a tick, 1 Hz). Not closed: two captures do not span its events.
+    (0x07, 0x08): (15,), (0x07, 0x0c): (2,),
     (0x08, 0x01): (465, 602), (0x08, 0x09): (75,), (0x08, 0x0c): (3,),
     (0x08, 0x0e): (4,), (0x08, 0x0f): (11,), (0x08, 0x10): (600, 5976, 7013),
     (0x08, 0x14): (4,),
@@ -345,7 +364,7 @@ def _decode_v4_full_entries(data: bytes) -> list[dict[str, int]]:
     wigle_direct=True,
     wigle_roles=("signal",),
     description="GNSS Global Time Services (GTS) events — compact (15B/3B SysFN/status) and full (432B/75B GTS time-tag array) forms, version-dependent (not an LTE ML1 measurement report)",
-    version=13,
+    version=15,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -421,7 +440,17 @@ def _decode_v4_full_entries(data: bytes) -> list[dict[str, int]]:
         "sky-check records. [75:85] is surfaced raw as gts_raw_75_85. Every "
         "v0x09 event has one size on all 51 v0x09 captures (147,782 records): "
         "0x09 85, 0x0c 3, 0x10 10532, 0x01 602, 0x14 4, 0x0f 11, 0x0e 4, 0x12 "
-        "45 B; a shorter record, or an event outside that set, is rejected."
+        "45 B; a shorter record, or an event outside that set, is rejected. "
+        "v0x07 (Quectel BG95-M1, MDM9205; 2 captures, 180 records): event 0x08 "
+        "15 B and event 0x0c 2 B, one each per 1 Hz GNSS tick. Event 0x08 (also "
+        "15 B on v0x04/v0x05) is `<ver> 08 01 <u32 [3:7]> <u32 [7:11]> <u32 "
+        "[11:15]>`, printed whole by `mc_tick.c DPO11: GetTic %lu %lu %lu` in "
+        "the order [7:11], [11:15], [3:7] about 1 ms before the record: "
+        "BG95-M1 v0x07 45/45 and MC7411 v0x04 92/92, byte-exact on all three. "
+        "gettic_ms [7:11] advances 1.0000 ms per ms of DIAG time and sits at "
+        "the `$PQME4` GNSS FCount + 513/514 (45/45); gettic_tic [3:7] steps "
+        "exactly 32.764 per gettic_ms ms (±33 on the 999/1001 ms steps), on "
+        "v0x04, v0x05 and v0x07 alike. [11:15] is surfaced raw as gettic_u32_11."
     ),
     source_url="",
     issues=(),
@@ -436,10 +465,11 @@ def _decode_v4_full_entries(data: bytes) -> list[dict[str, int]]:
     #   gts_raw_2_6, gts_raw_25, gts_raw_34, gts_raw_43, gts_raw_u32_48,
     #   gts_raw_52_75 = 9 more.
     #   + v12: gts_raw_75_85 (v0x09 tail) = 1 more.
-    fields_identified=32,
-    fields_parsed=32,
+    #   + v14: gettic_tic, gettic_ms, gettic_u32_11 (event 0x08) = 3 more.
+    fields_identified=35,
+    fields_parsed=35,
     field_invariants={
-        "version": {"enum": [0x04, 0x05, 0x06, 0x08, 0x09]},
+        "version": {"enum": [0x04, 0x05, 0x06, 0x07, 0x08, 0x09]},
         "payload_size": {"enum": [
             2, 3, 4, 7, 8, 11, 15, 16, 39, 42, 45, 50, 56, 57, 65, 73, 75,
             85, 432, 433, 465, 600, 602, 3178, 5976, 7013, 10532,
@@ -491,6 +521,12 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
       ``gts_log.c:2438 TimeBuff`` (+FC, 43/43) prints; the extra [75:85] is
       ``gts_raw_75_85``. Other events (0x01 602B, 0x10 10532B, 0x0c 3B,
       0x0e/0x14 4B, 0x0f 11B, a rare 45B 0x12) are structural.
+    Version 7 (MDM9205: Quectel BG95-M1) — event 0x08 15B and event 0x0c 2B,
+      one each per 1 Hz GNSS tick. Event 0x08 (also on v0x04/v0x05) is the
+      DPO GetTic record: ``gettic_tic`` [3:7], ``gettic_ms`` [7:11],
+      ``gettic_u32_11`` [11:15], each equal to an arg of the firmware's own
+      ``mc_tick.c DPO11: GetTic %lu %lu %lu`` print (args 3, 1, 2). Event 0x0c
+      is body-less.
     Returns None for payloads shorter than 2 bytes, for a payload
     shorter than the attested record size of its (version, event-byte) pair —
     a truncated record (see ``_EVENT_SIZES``) — and, on v0x09, for an event
@@ -499,7 +535,7 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
     if len(data) < 2:
         return None
     version = data[0]
-    if version not in (0x04, 0x05, 0x06, 0x08, 0x09):
+    if version not in (0x04, 0x05, 0x06, 0x07, 0x08, 0x09):
         return None
     if _truncated(version, data):
         return None
@@ -530,6 +566,9 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
     gts_raw_u32_48: int | None = None
     gts_raw_52_75: bytes | None = None
     gts_raw_75_85: bytes | None = None
+    gettic_tic: int | None = None
+    gettic_ms: int | None = None
+    gettic_u32_11: int | None = None
 
     # Byte [1] is the GTS event type on every version (see _EVENT_SIZES).
     gts_event_type = data[1]
@@ -545,7 +584,9 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
         # form and the 26B header of the 432B full form — extract it for
         # both.
         raw = unpack_from('<I', data, 3)[0]
-        if raw != 0:
+        # v15: not on event 0x08, where [3:7] is the GetTic tic count
+        # (``gettic_tic`` below, F3-confirmed), so a bit-slice of it is noise.
+        if raw != 0 and event != _EVENT_GETTIC:
             sfn_counter = (raw >> 20) & 0xFFF  # bits 20-31: SFN counter
             sched_data = raw & 0xFFFFF          # bits 0-19: scheduling data
         if event in _TIMER_EVENTS_V45 and len(data) >= 11:
@@ -574,6 +615,15 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
             v6_value = unpack_from('<I', data, 4)[0]
         if event == _EVENT_TIMER_V6 and len(data) >= 12:
             timer_19m2 = unpack_from('<Q', data, 4)[0]
+
+    if (version in _GETTIC_VERSIONS and event == _EVENT_GETTIC
+            and len(data) >= _GETTIC_LEN):
+        # The DPO GetTic record. ``mc_tick.c DPO11: GetTic %lu %lu %lu``
+        # prints [7:11], [11:15], [3:7] (that order) ~1 ms before it, equal on
+        # every field: BG95-M1 v0x07 45/45, MC7411 v0x04 92/92. gettic_ms runs
+        # at 1.0000 ms per ms of DIAG time and sits at the GNSS FCount + 513/514
+        # ($PQME4, 45/45); gettic_tic steps exactly 32.764 per gettic_ms ms.
+        gettic_tic, gettic_ms, gettic_u32_11 = unpack_from('<III', data, 3)
 
     if version in _GTS_TIME_VERSIONS:
         # GTS events keyed on the event-type byte at [1], NOT on the payload
@@ -642,4 +692,7 @@ def parse_0x18ae(log_time: int, data: bytes) -> Diag0x18AE | None:
         gts_raw_u32_48=gts_raw_u32_48,
         gts_raw_52_75=gts_raw_52_75,
         gts_raw_75_85=gts_raw_75_85,
+        gettic_tic=gettic_tic,
+        gettic_ms=gettic_ms,
+        gettic_u32_11=gettic_u32_11,
     )

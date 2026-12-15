@@ -100,8 +100,7 @@ Grounding (F3-grounded on v0x02 and v0x00):
 * 0x60 events: none in the RXM-G1 capture; present on RM520N-GL (v0x00)
   and RM500Q (v0x02) but silent (chance-rate payload-window joins; the
   constant LTE EARFCN 66786 in ids 3266/2568/3251 collides with one timing
-  word). Open-source decoders: QCSuper emits RRC/NAS GSMTAP only; SCAT
-  decodes 0xB97F ("NR ML1 Meas Packet") but emits nothing for 0xB8CB.
+  word).
 """
 from __future__ import annotations
 

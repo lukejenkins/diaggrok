@@ -40,7 +40,7 @@ Grounding (F3 = the firmware's own debug prints, same captures):
     confirm sites) on **13,600 / 13,660 (99.56%)** sub-records timed per
     sub-frame; all 60 misses lie ≤ 26 ms from an rxmap-change print (one
     record's batch window). ``num_rx`` = 4 only on B66 (4Rx-capable band),
-    2 on B12; SCAT's MIB decode gives TX antennas = 4 on every cell, so the
+    2 on B12; the black-box oracle's MIB decode gives TX antennas = 4 on every cell, so the
     field is not the eNB Tx-port count.
   - LM960A18 drive capture: **11,198 / 11,540 (97.0%)**, every miss
     ≤ 119 ms from an rxmap-change print (HDLC stream, looser ts alignment).
@@ -197,7 +197,7 @@ def _parse_record(data: bytes, off: int) -> B141Record:
         "F3-GROUNDED vs lte_ml1_dlm_ard_new.c ARD numRx / rxmap prints: 25,183 "
         "= 25,183 1:1 co-emission (idle), 99.56% (sim_attach) and 97.0% "
         "(wardrive) per-subframe agreement with every miss at an rxmap edge; "
-        "SCAT MIB TX-antennas = 4 on every cell rules out an eNB-Tx-port reading. "
+        "Black-box oracle MIB TX-antennas = 4 on every cell rules out an eNB-Tx-port reading. "
         "sfn/subframe GROUNDED vs ARD F3 sf_now (0 +/- 1 ms on 86-88%). "
         "coef_a/b_q14 CANDIDATE (a+b = 1.0 Q14, 1/n warm-up ramp; lanes 2/3 "
         "zeroed/held on every num_rx 4->2 switch; F3-silent). word_32..48 raw. "

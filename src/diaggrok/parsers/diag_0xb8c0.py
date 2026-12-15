@@ -111,8 +111,6 @@ class Diag0xB8C0:
 #     rfmeas_mdsp.c) label RF-measurement execution (IRAT handles, script
 #     sizes), never the ML1 measurement-set config this code snapshots. No 1:1
 #     co-emission site → fields surfaced raw, not named.
-#   • QCSuper / SCAT: no decode of 0xB8C0 — proprietary L1, not an RRC/NAS OTA
-#     message; QCSuper emits only GSMTAP RRC/NAS.
 #   • 0x60 events: present (~21-30 frames in F3-armed captures), not correlated.
 #   • cluster co-emission with 0xB8C8/0xB8C9: not 1:1 synchronous on v0x07
 #     (nearest-neighbour ~900-18000 ticks; 0/378 within 2 ticks).
@@ -142,8 +140,6 @@ class Diag0xB8C0:
 #     0xB8C0's config-set fields — the NR-meas F3 sites label serving PCI /
 #     RF-measurement execution, never the ML1 measurement-set config this code
 #     snapshots. No 1:1 co-emission site → fields surfaced raw, not named.
-#   • QCSuper / SCAT: no decode of 0xB8C0 on a v0x08 capture either — SCAT does
-#     not handle this code; QCSuper emits only GSMTAP RRC/NAS frames.
 #   • content (RXM-G1 hardware run, partial): num_cell_configs varies
 #     {0,3,4,6,7,9,13}, meas_config_flags {1049854,1051650} — a real populated
 #     varying count, but a single serving cell can't pin count->cell-set; the
@@ -177,8 +173,8 @@ class Diag0xB8C0:
         "hold on all but ~4 HDLC-misframe records (kept out of hard "
         "invariants). On both versions F3 is present and build-matched but "
         "silent on this code's config fields (it labels RF-meas execution, "
-        "not the ML1 config set), and QCSuper/SCAT do not decode this "
-        "proprietary L1 code; the per-cell body stays undecoded. Cross-modem "
+        "not the ML1 config set); "
+        "the per-cell body stays undecoded. Cross-modem "
         "fixtures from RM500Q (v0x08 main-0x0C02 + sentinel) and RM520N-GL "
         "(v0x07 populated + 16B sentinel)."
     ),

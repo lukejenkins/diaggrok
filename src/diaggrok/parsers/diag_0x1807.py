@@ -101,7 +101,7 @@ occurs on populated rows). Recognized IEEE-754 config constants embedded in the
 rows/header: 1.0f (100% of records) and 0.1f (100% of v05/v0b). The lane floats are
 engine-internal measurement values, NOT dBm RSRP — shipped as structural `lanes`,
 with no invented semantic labels. (Idle corpus, RSRP≈-116 dBm,
-few rows populated; the qcsuper/SCAT oracle does not decode 0x1807 so there is no
+few rows populated; the black-box oracle does not decode 0x1807 so there is no
 external field labelling to lean on.)
 
 === subtype-2 (fine type-2) — fully field-decoded 26-byte cell records ===

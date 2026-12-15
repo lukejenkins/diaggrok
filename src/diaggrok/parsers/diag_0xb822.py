@@ -54,10 +54,10 @@ GROUNDING (all measured on the capture corpus; real, PII-free cell parameters):
    ssb-SubcarrierOffset (low 4 bits) and subCarrierSpacingCommon (bit 15 on
    v0x00, bit 14 on v0x03; the other placement scores 1,900/2,689 and
    47/275). v0x03 sfn >> 4 equals the OTA 6-bit SFN MSBs 275/275.
-2. SCAT output, whose NR MIB line
+2. The black-box oracle's output, whose NR MIB line
    reports NR-ARFCN, PCI, SFN and SCS: v0x03 33/33 exact multiset match
-   (RM500Q-AE survey); v0x00 21/21 with scat-only = 0 (RM520N network
-   scan; SCAT drops 14 records to a framing difference).
+   (RM500Q-AE survey); v0x00 21/21 with oracle-only = 0 (RM520N network
+   scan; the oracle drops 14 records to a framing difference).
 3. F3 (v0x03): ``tm_cm_iface_nonship.c:284`` "5G-NR CID Update: TAC=%d
    Freq=%d PSC=%d" — the serving cell's Freq/PSC equals a 0xB822
    (nr_arfcn, pci) within 1 s in 5/5 prints, 5 distinct PCIs, 0 disagreeing
@@ -84,7 +84,7 @@ GROUNDING (all measured on the capture corpus; real, PII-free cell parameters):
    report. A real MIB always sets bit 9, so mib_word == 0 occurs only here.
 
 intraFreqReselection is not located: every OTA MIB in the corpus reads
-``allowed``, so no bit can be tested. sfn is 0 on most SDX62 records (SCAT
+``allowed``, so no bit can be tested. sfn is 0 on most SDX62 records (the oracle
 agrees); SDX55 fills it.
 
 Size or (minor, major) outside the two layouts returns ``None`` — a misframe
@@ -195,7 +195,7 @@ class Diag0xB822:
     source_detail=(
         "Body decode, two layouts keyed by (minor, major, size) = (3, 0, 14) "
         "SDX55 / (0, 2, 15) SDX62+. Fields joined 1:1 to the co-emitted "
-        "0xB821 BCCH-BCH MIB (2689/2689, 275/275), checked against SCAT "
+        "0xB821 BCCH-BCH MIB (2689/2689, 275/275), checked against the black-box oracle "
         "(33/33; 21/21), F3 tm_cm_iface_nonship.c:284 Freq/PSC 5/5 on SDX55. "
         "not_barred = sfn_word bit 15 (12/12 barred, 2677/2677 notBarred on "
         "v0x00; CANDIDATE on v0x03; 35/35 barred on the larger corpus). An "

@@ -57,8 +57,7 @@ the capture, like the record:
 (its other prints: "Unable to allocate Log memory for device", "sample size =
 %d"). The four ``rf_cdma_time_profile.c`` sites all match on exact wire line and
 argc, and min ≤ this ≤ max, avg ∈ [min, max]. Total_SW_time (4779) and the RX
-channel (384) are not in the body. QCSuper, SCAT and rayhunter do not
-decode 0x1449; the capture has no ``0x60`` event frames.
+channel (384) are not in the body. The capture has no ``0x60`` event frames.
 
 --- v0x49 (1327 B; N=1) ---
 

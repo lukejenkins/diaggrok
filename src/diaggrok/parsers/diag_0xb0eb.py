@@ -45,7 +45,7 @@ F3 grounding:
     The ``Bearer`` printed alongside is NOT a NAS/AS discriminator: initial
     messages (Attach / TAU Request) print ``Bearer = 0x1`` and SRB1 PDCP
     checks also print ``Bearer = 0x0``; the join is by exact MAC equality.
-  * Black-box A/B: tshark on the qcsuper pcap of an RM520N-GL
+  * Black-box A/B: tshark on the black-box oracle pcap of an RM520N-GL
     capture (NAS carried in RRC UL_DCCH, i.e. NOT decoded from this code)
     gives the same (sec_hdr_type, MAC, SQN) triples for all 5 of this code's
     records it carries.
@@ -151,7 +151,7 @@ class Diag0xB0EB:
         "plus 43 all-zero 12 B empty records; 351/351 parse, 0 invariant "
         "violations. F3-grounded on RM520N-GL (SDX62, 3 captures) and LV55 (SDX55): mac == mutils_security.c:627 MAC-I "
         "(32-bit exact), seq_num == low byte of :188 Direction-0 Count, 11/11 "
-        "across sec_hdr_type 1/2/4. qcsuper/tshark A/B (RRC-carried NAS) "
+        "across sec_hdr_type 1/2/4. Black-box oracle/tshark A/B (RRC-carried NAS) "
         "agrees on sec_hdr/MAC/SQN 5/5. For integrity-only headers (1/3) the "
         "plaintext inner message is structure-checked by the shared "
         "_parse_nas_ota (TS 24.301 mandatory + known optional IEs); an inner "

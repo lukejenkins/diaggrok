@@ -40,9 +40,9 @@ to a frame number with ``FN = 51·((T3 − T2) mod 26) + T3 + 1326·T1``
 * **``0x60`` events: silent.** Only a CFUN-cycle capture carries events.
   ``EVENT_GSM_CELL_SELECTION_START/END`` bracket its records, but no event
   carries an ARFCN or BSIC.
-* **Black-box (SCAT 2.0.0).** ``GSM SCH acquistion: ARFCN: <n>/Band: <b>``
+* **Black-box oracle.** ``GSM SCH acquistion: ARFCN: <n>/Band: <b>``
   agrees on ARFCN/band. Its ``Data:`` field is 25 bits whose value is bytes
-  +14..+15 only (the top 9 bits are always 0), so SCAT does not decode BSIC/FN.
+  +14..+15 only (the top 9 bits are always 0), so the oracle does not decode BSIC/FN.
   F3 is the ground truth for the SCH word.
 
 ## Layout
@@ -51,7 +51,7 @@ to a frame number with ``FN = 51·((T3 − T2) mod 26) + T3 + 1326·T1``
 offset  type   field            ground
 ======  =====  ===============  ================================================
 +0      u16    arfcn_raw        bits 0–11 ``arfcn``, 12–15 ``band`` (as 0x5065;
-                                SCAT A/B, F3 ``Arfcn:685``)
+                                black-box A/B, F3 ``Arfcn:685``)
 +2      u16    attempt          the FCCH attempt this SCH follows (55/55)
 +4      u16    decode_status    2 = CRC pass, 0 = fail (F3 + T2/T3′ legality
                                 above). Only 0 and 2 have been seen
@@ -188,7 +188,7 @@ class Diag0x5066:
         "CRC-pass 685 records; decoded FN + 3 = F3 l1_sc_irat.c:9483 'SC init Fn' "
         "on 8/11 (the other 3 at a constant -12286 re-base); the decode-ind "
         "follows 14/14 status-2 and 0/3 status-0 records; T2/T3' are legal on "
-        "27/27 status-2 records. ARFCN/band agree with SCAT. Byte 0 is the "
+        "27/27 status-2 records. ARFCN/band agree with the black-box oracle. Byte 0 is the "
         "ARFCN low byte, not a version; payload size (26 B MDM9200 / 34 B "
         "MDM9207) is the only format key. sch_position_qs and metric are "
         "CANDIDATE; word_10, word_22 kept raw."

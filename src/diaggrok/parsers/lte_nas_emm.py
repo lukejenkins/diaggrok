@@ -731,7 +731,7 @@ _EPS_ATTACH_TYPE_NAMES: dict[int, str] = {
 # show the loss.
 #
 # ★ = named, formatted and length-confirmed by Wireshark's TS 24.301 NAS-EPS
-# dissector on that same capture (QCSuper pcap export), not from the spec
+# dissector on that same capture (black-box oracle pcap export), not from the spec
 # alone. That comparison identifies `0xC-` as MS network feature support.
 _IEI_AR_OLD_LAI = 0x13            # TV(5) — Old location area identification
 _IEI_AR_OLD_PTMSI_SIGNATURE = 0x19  # TV(3) — Old P-TMSI signature, §10.5.5.8

@@ -173,8 +173,7 @@ structurally.
       string-database-attested, NOT independently re-measured on v0x0c. An
       mcpm-armed RM520N-GL F3 capture would upgrade this to a direct bind.
     - **Oracles.** F3 0x79 plaintext = GNSS-dominated (gnss_gpm_api.cpp), no
-      mcpm; F3 0x99 QShrink4 = mcpm mask-gated off (see above). QCSuper/SCAT =
-      N/A (0x1874 not in their tables — internal MCPM log). 0x60 = not
+      mcpm; F3 0x99 QShrink4 = mcpm mask-gated off (see above). 0x60 = not
       MCPM-field-relevant.
 
 ## Layout for version=0x0b (50 bytes, SDX62 TCL MW513U)
@@ -231,7 +230,7 @@ RM520N-GL on the same silicon emits v=0x0c). Per-byte histogram over all
       constant on 97.7 % of records; measurement_b takes 7 ×75 values.
     - **Oracles.** F3: Qsleep USTMR bind above; no mcpm*.c file prints on
       this build (mask-gated, as on v0x0c). 0x60: silent (71 event ids in
-      the capture, none MCPM/sleep). QCSuper/SCAT: N/A (internal MCPM log).
+      the capture, none MCPM/sleep).
 
 ## Layout for version=0x05 (76 bytes, SDX24 EM120R-GL / EM160R-GL)
 
@@ -411,8 +410,7 @@ histogram over all 77,525 records (3 captures, one firmware build):
     - **F3 plane silent.** 97,616 F3 records (0x79/0x99, 100 % resolved)
       carry no mcpm.c session-tick print; the only MCPM-named sites are
       ``dcvsq_logger.c`` buffer warnings with no tick argument. 0x60: absent
-      (no outer 0x60 frames). QCSuper/SCAT: N/A (0x1874 is not in their
-      tables).
+      (no outer 0x60 frames).
     - **freq_field is not EARFCN.** The survey's serving cell is band 66
       EARFCN 66536 (PCI <pci>), neighbours EARFCN 975; freq_field takes only its
       ×75 set, never either.
@@ -470,8 +468,7 @@ histogram over all 77,525 records (3 captures, one firmware build):
     - Coincidental encoding near-hits are not adopted: off21 `negdiv16` ≈ −11
       resembles RSRQ but is a single byte mid-`measurement_c` with an exotic
       encoding at conf 0.81.
-    - Oracles: F3 = GROUND (mcpm); AT correlation rules out dBm; QCSuper/SCAT =
-      N/A (0x1874 not in their tables — internal MCPM log); 0x60 = present
+    - Oracles: F3 = GROUND (mcpm); AT correlation rules out dBm; 0x60 = present
       (1085) but NAS/RRC events, not MCPM-field-relevant.
 
 ## Layout for version=0x6b (56 bytes, MDM9250 Sierra + Fibocom FM101-GL)

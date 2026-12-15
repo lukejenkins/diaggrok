@@ -413,6 +413,8 @@ class SibExtract:
     sib7: Any | None = None    # LteSIB7 (GERAN/2G neighbor freqs)
     sib8: Any | None = None    # SibTimeInfo (CDMA2000 system time)
     sib9: Any | None = None    # LteSIB9 (Home eNB / femtocell name)
+    sib10: Any | None = None   # LteSIB10, ETWS primary notification
+    sib11: Any | None = None   # LteSIB11, ETWS secondary notification segment
     sib16: Any | None = None   # LteSIB16Time (UTC network time, 10ms-since-1900)
     sib24: Any | None = None   # Sib24NrReselection (NR cell reselection)
 
@@ -421,11 +423,12 @@ class SibExtract:
                 or self.sib4 is not None or self.sib5 is not None
                 or self.sib6 is not None or self.sib7 is not None
                 or self.sib8 is not None or self.sib9 is not None
+                or self.sib10 is not None or self.sib11 is not None
                 or self.sib16 is not None or self.sib24 is not None)
 
 
 def decode_si_sibs(msg_data: bytes) -> SibExtract | None:
-    """Fused SI-container walk — harvest SIB2..SIB9 + SIB16 + SIB24 in one
+    """Fused SI-container walk — harvest SIB2..SIB11 + SIB16 + SIB24 in one
     pass.
 
     SIB2 and SIB3 routinely ride in the same SystemInformation message
@@ -535,11 +538,19 @@ def decode_si_sibs(msg_data: bytes) -> SibExtract | None:
                     # losing every SIB scheduled after it in the same message.
                     from diaggrok.parsers.lte_rrc_sib9 import extract_sib9
                     out.sib9 = extract_sib9(r)
+                elif choice_idx == 8:    # SIB10 — ETWS primary notification
+                    # Base-CHOICE like SIB9: decoded in place so the walk can
+                    # reach the SIBs scheduled after it.
+                    from diaggrok.parsers.lte_rrc_etws import extract_sib10
+                    out.sib10 = extract_sib10(r)
+                elif choice_idx == 9:    # SIB11 — ETWS secondary notification
+                    from diaggrok.parsers.lte_rrc_etws import extract_sib11
+                    out.sib11 = extract_sib11(r)
                 else:
-                    # Remaining base alternatives: sib10 (8) / sib11 (9), the ETWS
-                    # primary / secondary notifications. Same no-length-prefix
-                    # problem as SIB9 — undecoded means the walk must stop
-                    # here rather than mis-align into the next SIB.
+                    # Unreachable for sib2..sib11 today (read_constrained_int(0, 9)
+                    # caps the index and every value has a branch). Kept so a
+                    # future table entry is still honoured, and so a missing one
+                    # stops the walk rather than mis-aligning into the next SIB.
                     decoder = SIB_DECODERS.get(choice_idx)
                     if decoder is None:
                         break

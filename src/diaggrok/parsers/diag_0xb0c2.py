@@ -38,7 +38,7 @@ Grounding (v0x03), all on captured records:
   (%d,%d), BW %d" → dl_bandwidth_rb **18/18**; ``lte_rrc_llcdb.c``
   "CACCInfoList: freq; band; is_pcc? 1" → band 6/6. The few misses are the
   neighbouring cell printed inside the window during a reselection.
-* **OTA oracle (SIB1/MIB from the black-box SCAT pcap, decoded by
+* **OTA oracle (SIB1/MIB from the black-box oracle pcap, decoded by
   Wireshark's ASN.1 dissector, joined on EARFCN ±10 s; 142 records / 62
   captures / ~20 models from MDM9207 to SDX65)**: cell_identity == SIB1
   cellIdentity **141/142** (52 distinct; tshark renders the 28-bit BIT
@@ -99,9 +99,9 @@ Grounding:
   nearest-instance (the miss is the other cell during the 2300↔5035
   reselection); ``lte_rrc_csp.c:17109`` / ``:23162`` ``[eci]`` 5/6;
   ``lte_rrc_sib.c:12562`` ``[band, pci, earfcn]`` → band 12 on the 5035 cell.
-* **SCAT** "LTE RRC SCell Info: EARFCN 2300/20300, Band 4, Bandwidth 20/20
+* **Black-box oracle** "LTE RRC SCell Info: EARFCN 2300/20300, Band 4, Bandwidth 20/20
   MHz, PCI <pci>, MCC 310, MNC 260, xTAC/xCID <tac>/<eci>" — every field
-  equals this decode (2/2 renders; SCAT de-duplicates).
+  equals this decode (2/2 renders; the oracle de-duplicates).
 * **Structure**: UL − DL = 18000 on 5/5; band 4 for EARFCN 2300 and 12 for
   5035 are the 3GPP bands of those EARFCNs.
 
@@ -201,8 +201,8 @@ assert _B0C2_LAYOUTS[0x03].size == 29
         "Full 29B body reverse-engineered from captures and "
         "grounded per field against in-capture F3 (lte_rrc_sib.c / "
         "lte_rrc_csp.c / emm_rrc_handler.c / lte_ml1_md.c prints) and the "
-        "SCAT-pcap SIB1/MIB OTA decode. v0x02 (MDM9625, u16 EARFCNs, 25 B) "
-        "grounded by tle_log.c / mmgsdi F3 and SCAT. Version and payload "
+        "black-box oracle pcap SIB1/MIB OTA decode. v0x02 (MDM9625, u16 EARFCNs, 25 B) "
+        "grounded by tle_log.c / mmgsdi F3 and the black-box oracle. Version and payload "
         "size are gated per version (v0x02 25 B, v0x03 29 B). allowed_access remains a CANDIDATE."
     ),
     source_url="",

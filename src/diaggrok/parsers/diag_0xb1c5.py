@@ -51,18 +51,18 @@ and 1 are empty)::
   reselection measurement, not only EN-DC reports.
 * **F3 is silent on the per-cell values** — no site prints the Q7 levels (a
   value join over 2.5 M F3 records hit only coincidental TCXO args).
-* **pci + nr_arfcn — GROUND (SCAT).** SCAT's NR RRC decode names the
+* **pci + nr_arfcn — GROUND (black-box oracle).** An independent decoder's NR RRC decode names the
   EN-DC SCell ``NR-ARFCN 501390, PCI <pci>`` in the EN-DC capture — this code's
-  ``<pci>@501390`` — and the survey's SCAT NR-MIB list carries ``<pci>@174770``,
+  ``<pci>@501390`` — and the survey's oracle NR-MIB list carries ``<pci>@174770``,
   ``<pci>@501390``, ``<pci>@387170``, ``<pci>/<pci>@125530``, every one a pair this
   code reports.
 * **rsrp /128 dBm, rsrq /128 dB — GROUND (cross-log).** Matched by
-  (PCI, NR-ARFCN) against the SCAT-grounded ``0xB97F`` cells in the same
+  (PCI, NR-ARFCN) against the oracle-grounded ``0xB97F`` cells in the same
   EN-DC capture: ΔRSRP −1.6..+2.5 dB (serving 260: +0.1..+1.1), ΔRSRQ ≤ 1.1 dB,
   23 pairs 1–3 s apart. A wrong scale would miss by tens of dB.
 * **sinr — CANDIDATE.** No oracle carries it; Q16 is inferred from every value
   being a multiple of 0x8000 (0.5 dB) and the range −11.5..+23.5 dB.
-* **cell_status — CANDIDATE.** 2 on the SCAT-confirmed SCell (<pci>, 15/15)
+* **cell_status — CANDIDATE.** 2 on the oracle-confirmed SCell (<pci>, 15/15)
   and on <pci> in the bring-up capture (SCell there not independently
   confirmed); 0 on every LTE-idle cell; 0 vs 1 among EN-DC neighbours is not
   separable on the current corpus.
@@ -217,7 +217,7 @@ def _read_meas(data: bytes, off: int) -> B1C5Meas:
         "20B hdr {arfcn, state, num_cells, meas_word} + N×36B cells {pci, "
         "SS-RSRP/RSRQ Q7, SINR Q16 (candidate), status} + u32×num_layers "
         "trailer; 210/210 exact. F3 GROUND emitter (nrfw_srch_post_proc 1:1), "
-        "pci/arfcn SCAT-GROUND, rsrp/rsrq cross-log GROUND vs 0xB97F"
+        "pci/arfcn oracle-GROUND, rsrp/rsrq cross-log GROUND vs 0xB97F"
     ),
     version=2,
     author="Luke Jenkins",
@@ -229,8 +229,8 @@ def _read_meas(data: bytes, off: int) -> B1C5Meas:
         "across 8 T99W640 (SDX72) captures. Emitter F3-grounded: 0xB1C5 "
         "follows nrfw_srch_post_proc.c:1385 by 0.22-0.61 ms, 93/93 in an "
         "LTE-idle camp capture and 7/8 in an EN-DC capture. PCI/NR-ARFCN "
-        "match SCAT NR RRC SCell (<pci>@501390) and SCAT NR-MIB pairs. "
-        "RSRP/RSRQ /128 match SCAT-grounded 0xB97F cells by (PCI, ARFCN): "
+        "match the black-box oracle's NR RRC SCell (<pci>@501390) and NR-MIB pairs. "
+        "RSRP/RSRQ /128 match oracle-grounded 0xB97F cells by (PCI, ARFCN): "
         "ΔRSRP -1.6..+2.5 dB, ΔRSRQ <=1.1 dB over 23 pairs. SINR Q16, "
         "cell_status and is_measured_layer are candidates. Canonical name "
         "LOG_LTE_ML1_NR_MEAS_RESULTS_ENHANCED."
@@ -245,7 +245,7 @@ def _read_meas(data: bytes, off: int) -> B1C5Meas:
     fields_parsed=22,
     field_invariants={"version": {"enum": [_B1C5_VERSION]}},
     # WiGLE: per-NR-cell SS-RSRP/RSRQ (cross-log GROUND
-    # vs 0xB97F) is `signal`; pci + NR-ARFCN (SCAT-GROUND) need an NR SIB1
+    # vs 0xB97F) is `signal`; pci + NR-ARFCN (oracle-GROUND) need an NR SIB1
     # join for identity (`pci-earfcn-bridge`); an LTE→NR IRAT occasion is
     # `rat-context`. Same roles as its sibling 0xB97F.
     wigle_direct=True,

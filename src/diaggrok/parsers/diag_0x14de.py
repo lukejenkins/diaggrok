@@ -628,7 +628,7 @@ def _parse_oemdre_sv(sv_fmt, sv_fields, sv_sz, sv_data, sv_count, cno_divisor):
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Clean-room: the OEMDRE measurement struct (all 34 header fields + all 36/38 per-SV fields) is derived from our own GNSS DIAG capture corpus, not from third-party decoder source. Version byte 0x02 on 100% of 269,875 records over 214 captures, in three size classes (2783 B v2-full with 24 x 112 B SV slots on SDX55; 1839 B v2-hybrid with 16 x 109 B SV slots on SDX20 V2 / MDM9607; one 1647 B record). Header f_count / week / TOW / sv_count / clock frequency bias match the firmware's own mc_gnssmeasreport.c F3 prints on an exact f_count join (EG25-G MDM9607 120/120, RM500Q-AE and SIM8202G-M2 SDX55), and per-SV cno_db matches mc_peak.c CNo 133/133. C/N0 (0.01 dB-Hz), az/el and pseudorange are independently validated against a same-antenna LG290P survey receiver. Constellation is derived from sv_id range, then gps_week, then a Telit-style seq table, because the seq ordering differs between vendors. A short header, a non-0x02 version byte, or a truncated SV body returns None. No black-box decoder (QCSuper/SCAT) covers this code.",
+    source_detail="Clean-room: the OEMDRE measurement struct (all 34 header fields + all 36/38 per-SV fields) is derived from our own GNSS DIAG capture corpus, not from third-party decoder source. Version byte 0x02 on 100% of 269,875 records over 214 captures, in three size classes (2783 B v2-full with 24 x 112 B SV slots on SDX55; 1839 B v2-hybrid with 16 x 109 B SV slots on SDX20 V2 / MDM9607; one 1647 B record). Header f_count / week / TOW / sv_count / clock frequency bias match the firmware's own mc_gnssmeasreport.c F3 prints on an exact f_count join (EG25-G MDM9607 120/120, RM500Q-AE and SIM8202G-M2 SDX55), and per-SV cno_db matches mc_peak.c CNo 133/133. C/N0 (0.01 dB-Hz), az/el and pseudorange are independently validated against a same-antenna LG290P survey receiver. Constellation is derived from sv_id range, then gps_week, then a Telit-style seq table, because the seq ordering differs between vendors. A short header, a non-0x02 version byte, or a truncated SV body returns None. No black-box decoder covers this code.",
     issues=(),
     primary_issue=None,
     # Header: 34 fields per _OEMDRE_MEAS_HDR_FIELDS (all unpacked, all exposed).
@@ -735,7 +735,7 @@ def _parse_oemdre_sv(sv_fmt, sv_fields, sv_sz, sv_data, sv_count, cno_divisor):
     #     EVENT_GPS_PD_POSITION is declared "No Payload". None carries sv_count,
     #     f_count, a week/TOW or a per-SV C/N0. Structural corroboration only:
     #     30 EVENT_GPS_PD_FIX_START == 30 measurement epochs.
-    #   black-box (qcsuper/SCAT) ... NO COVERAGE. qcsuper on the same capture
+    #   black-box ... NO COVERAGE. The black-box oracle on the same capture
     #     emitted 3 records, all 0xB0C0 (LTE RRC OTA), and a header-only pcap;
     #     zero 0x14DE. F3 is the only in-capture oracle for this code.
     #

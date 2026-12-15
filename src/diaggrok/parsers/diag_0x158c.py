@@ -169,7 +169,9 @@ class Diag0x158C:
 # VADC conversion results, so that grounding target does not apply.
 
 @register(
-    LOG_GNSS_RF_STATS, domain="gnss",
+    # Undomained: F3 identifies the record as PMIC VADC conversion
+    # results (canonical LOG_XO_ADC), so it is not GNSS evidence.
+    LOG_GNSS_RF_STATS,
     name="0x158C",
     primary_issue=None,  #
     description="Per-constellation RF signal statistics (0x158C)",

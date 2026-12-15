@@ -56,12 +56,12 @@ entry 0 / the shell at top level); the raw fields are unchanged. An all-zero
     cc_idx i. T99W373 (v3 28B + 44B): 26/26 entries (24 equal the current cc
     band, 2 at a band change equal the outgoing one — the stats close on the
     old carrier). FT980M SDX55 (v2 98B): 2/2 (n77).
-  * **0xB825 RRC config band list** (its parser is F3/QCSuper-grounded), full
+  * **0xB825 RRC config band list** (its parser is F3/oracle-grounded), full
     1,858-record / 88-capture walk: every populated entry or shell is in the
     nearest B825 band set — 986 the previous one, 9 the next (the record leads
     the RRC snapshot at a band change). Bands seen: n5/n25/n41/n66/n71/n77.
   * **v0x00030001** (T99W640 bring-up, a log-only DLF: F3 and 0x60 absent): 11
-    records, bands n25/n41 — the capture's own 0xB825 and QCSuper NR-RRC
+    records, bands n25/n41 — the capture's own 0xB825 and the black-box oracle NR-RRC
     (NR-ARFCN 521310/501390 = n41, 387170 = n25) agree.
   * The 2-entry records are NR UL CA: n71 PCell + n41 SCell on T99W373.
 
@@ -258,7 +258,7 @@ class Diag0xB8B5:
         "rfe_nr5g_txpl.c 'cc_idx %d ... nr_band %d' (entry i == cc_idx i): "
         "T99W373 26/26, FT980M 2/2; the 0xB825 band list agrees on every "
         "populated record of the 1,858-record / 88-capture corpus; v0x00030001 "
-        "(T99W640, log-only DLF) agrees with its own 0xB825 and QCSuper "
+        "(T99W640, log-only DLF) agrees with its own 0xB825 and the black-box oracle "
         "NR-ARFCNs. An all-zero entry is an empty slot (None). The NR5G "
         "subversion (byte[2]) is surfaced as its own field (0x03 v3 / 0x02 v2; "
         "u32 version == subversion << 16), matching 0xB971. Per-field value "

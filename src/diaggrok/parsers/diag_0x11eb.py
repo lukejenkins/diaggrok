@@ -31,7 +31,7 @@ summarised here:
   step. On v0x00 a real TCP flow on an MC7455 agrees the same way (TX SYN TTL
   255, RX SYN-ACK TTL 240, addresses reversed).
 
-QCSuper and SCAT each emit ~1 IP frame per record (54/58 from 53 records),
+Two independent decoders each emit ~1 IP frame per record (54/58 from 53 records),
 corroborating *one DPL record == one IP datagram*, though they placeholder the
 addresses (127.0.0.1 / 0.0.0.0) and do **not** recover the inner header this
 decoder does.
@@ -66,7 +66,7 @@ clear and the decoder emits them in full, by design. Checked-in fixtures have
 their IPv4 addresses rewritten to RFC 5737 documentation addresses.
 
 F3-VERDICT 0x11EB v0x00: GROUND — length self-check, a coherent real TCP
-flow, and the QCSuper/SCAT record<=>datagram correspondence; F3 plaintext is
+flow, and the black-box oracle record<=>datagram correspondence; F3 plaintext is
 silent for the DPL field labels (data-plane dump).
 
 F3-VERDICT 0x11EB v0x01: INCONCLUSIVE. Across 38 F3-bearing captures, DPL /
@@ -119,7 +119,7 @@ class Diag0x11EB(DplRecord):
         "for every payload_kind: flag-set kinds 0x02 99%, 0x25 69%, 0x01 63% "
         "exact-length, flag-clear 0%; every IPv4 exact hit passes the header "
         "checksum. The exact length arithmetic (~1e-6 chance rate) is the "
-        "final gate; non-matching bodies stay raw. QCSuper/SCAT emit ~1 IP "
+        "final gate; non-matching bodies stay raw. Black-box oracles emit ~1 IP "
         "frame per record, corroborating record<=>datagram. direction (+3) "
         "0x40=TX / 0x00=RX grounded on reversed src/dst addresses, TTL 255 vs "
         "decremented, and ICMP echo-request/echo-reply agreement — 0 "

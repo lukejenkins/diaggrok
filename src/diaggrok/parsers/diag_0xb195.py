@@ -98,7 +98,7 @@ Identity grounding per layout (F3):
         lte_ml1_cdb.c:1807 "CDB get status [ LTE: pci X fcn Y ]"
         (a T77W595 attach capture, 49 records).
     sp.v56: (earfcn, pci) ⊂ the RRC measObject carriers {975, 5230, 55342,
-        55540, 66536} decoded by the qcsuper black-box oracle, and the PCI is
+        55540, 66536} decoded by the black-box oracle, and the PCI is
         the neighbour the UE names in its RRC MeasurementReports
         (an M3100 survey capture, 770 records).
     sp.v57: 4,566/4,590 entries (99.5%) contained in the co-captured
@@ -321,7 +321,7 @@ class Diag0xB195:
         "(sp.v3, MDM9625, has a 4-byte header and the same cell); "
         "num_cells = carrier word & 0x7F on 100% of records of all four, "
         "and the request subpacket echoes every response PCI. sp.v56 "
-        "identity grounded against the qcsuper RRC measObject/"
+        "identity grounded against the black-box oracle RRC measObject/"
         "MeasurementReport set (M3100), sp.v57 against AT+QENG (99.5%, "
         "RM520N-GL), sp.v3 against F3 lte_ml1_cdb.c cell-database prints "
         "(67/67, T77W595)."

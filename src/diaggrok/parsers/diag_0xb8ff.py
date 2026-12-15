@@ -30,16 +30,16 @@ Compact-format PCI grounding:
   ``gts.c:2769`` — the same ``Proc NR5G ... PCI %u %lu`` format as
   ``gts.c:2660``, at a different line in this build — prints PCI <pci>,
   NR-ARFCN 647328; u16@+64 == that PCI in **4,221/4,221** co-temporal records
-  (5,843 total). SCAT independently decodes ``NR-ARFCN 647328, SCell PCI
+  (5,843 total). An independent decoder's output reads ``NR-ARFCN 647328, SCell PCI
   <pci>``. The capture is single-cell (no handover), so the cross-capture
   spread backs it up: RM520N-GL captures carry two other PCIs.
-- **420 B (SDX55-Sierra):** the EM9190 drive captures carry no F3, so SCAT
-  is the reference. On one EM9190 drive the run-length PCI sequence of u16@+64
-  over 2,176 records is identical to SCAT's NR serving-PCI sequence on NR-ARFCN
+- **420 B (SDX55-Sierra):** the EM9190 drive captures carry no F3, so the black-box
+  oracle output is the reference. On one EM9190 drive the run-length PCI sequence of u16@+64
+  over 2,176 records is identical to the oracle's NR serving-PCI sequence on NR-ARFCN
   521310 — 11 cells / 10 handovers, in order. A second drive matches too (6
-  steps, incl. an A→B→A return), apart from SCAT's leading 65535 invalid-cell
+  steps, incl. an A→B→A return), apart from the oracle's leading 65535 invalid-cell
   sentinel before the first record.
-- The NR-ARFCN printed by F3 / decoded by SCAT does not appear as a u32
+- The NR-ARFCN printed by F3 / decoded by the oracle does not appear as a u32
   anywhere in the record (F3-silent): no ARFCN field is named.
 - ``word_58`` analogue (u16@+66): == PCI + 1008 on every SDX62 480 B
   record, 0 on every EM9190 420 B record. Raw; semantics undecoded.
@@ -93,7 +93,7 @@ artifact of filler:
 
 Reverse-engineered from RM500Q-AE (SDX55) live captures; PCI grounded
 against Compal RXM-G1 F3; compact-format PCI grounded against M3100 F3 +
-SCAT and EM9190 SCAT.
+the black-box oracle and EM9190 black-box oracle output.
 """
 from __future__ import annotations
 
@@ -203,12 +203,12 @@ class Diag0xB8FF:
     wigle_direct=False,
     wigle_roles=("pci-earfcn-bridge",),
     issues=(),
-    description="Per-SSB-beam NR5G blocks with ground-truthed serving PCI on all three v0x01 formats: 2944B (8×368B, PCI u16@+56, F3 gts.c:2660 4164/4164 Compal), 420B compact (PCI u16@+64, SCAT 11-step handover sequence exact, EM9190), 480B compact (PCI u16@+64, F3 gts.c:2769 4221/4221 + SCAT, SDX65 M3100). No RSRP.",
+    description="Per-SSB-beam NR5G blocks with ground-truthed serving PCI on all three v0x01 formats: 2944B (8×368B, PCI u16@+56, F3 gts.c:2660 4164/4164 Compal), 420B compact (PCI u16@+64, black-box oracle 11-step handover sequence exact, EM9190), 480B compact (PCI u16@+64, F3 gts.c:2769 4221/4221 + black-box oracle, SDX65 M3100). No RSRP.",
     version=5,
     author="Claude Code",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Reverse-engineered from SDX55 (RM500Q-AE) live captures. PCI is u16, F3-grounded against Compal RXM-G1 gts.c:2660 (4164/4164 co-temporal match, 6 distinct PCIs); compact 420B/480B PCI@+64 grounded by SCAT run-length handover sequences on 2 EM9190 drives and by F3 gts.c:2769 + SCAT on M3100. No RSRP is decoded: the only RSRP-like formula reads a constant filler pattern. The rest of the beam body is undecoded.",
+    source_detail="Reverse-engineered from SDX55 (RM500Q-AE) live captures. PCI is u16, F3-grounded against Compal RXM-G1 gts.c:2660 (4164/4164 co-temporal match, 6 distinct PCIs); compact 420B/480B PCI@+64 grounded by black-box oracle run-length handover sequences on 2 EM9190 drives and by F3 gts.c:2769 + the black-box oracle on M3100. No RSRP is decoded: the only RSRP-like formula reads a constant filler pattern. The rest of the beam body is undecoded.",
     source_url="https://github.com/lukejenkins",
     # byte-0 is the DIAG log version, corpus-attested invariantly 0x01
     # (n=87075, size>4). Gated below because size invariance is not format

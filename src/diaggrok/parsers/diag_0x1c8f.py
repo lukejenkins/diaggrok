@@ -243,7 +243,7 @@ Ground truth (v0x12):
   from v0x0a; that field is probably the conformity index, CANDIDATE). The
   dump's ``leapSecondsUnc`` (0) is not 0x88B (0x0E).
 * ``0x60`` events: GNSS session lifecycle only, no position field. The
-  black-box oracle (qcsuper / SCAT) ran on ``04_sim_power_cycle`` and printed
+  black-box oracle ran on ``04_sim_power_cycle`` and printed
   nothing for this code.
 
 Log name: LOG_GNSS_CLIENT_API_LOCATION_REPORT

@@ -6,8 +6,8 @@ Background
 The modem's ``0x99`` ``DIAG_QSR4_EXT_MSG_TERSE_F`` debug messages ship only a
 **hash** of the printf format string (plus the args); the human-readable text
 is recovered by looking that hash up in the build's ``qdsp6m.qdb`` hash
-database. Historically diaggrok could only do this by shelling out to ``scat``
-(PyPI ``signalcat``, GPL-2.0-or-later), which is license-firewalled into
+database. Historically diaggrok could only do this by shelling out to a
+GPL-2.0-or-later tool, which is license-firewalled into
 ``.venv-blackbox/`` and cannot be imported by Apache-2.0-licensed diaggrok.
 
 This module is a **clean-room, GPL-free** reimplementation. The ``qdsp6m.qdb``
@@ -38,7 +38,7 @@ field and are skipped. The same DB also backs the ``0x1FE8``
 Licensing
 ---------
 Apache-2.0 — lives in the primary ``.venv``. Imports nothing beyond the stdlib
-(``zlib``, ``struct``). The GPL ``scat`` path (``tools/blackbox/qsr4_decode.py``)
+(``zlib``, ``struct``). The GPL path (``tools/blackbox/qsr4_decode.py``)
 is retained only as an offline cross-check oracle, never a runtime dependency.
 
 The ``0x1FE8`` Qtrace log path reads the same database

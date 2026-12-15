@@ -73,7 +73,7 @@ from diaggrok.registry import register
         "(SDX62) msg_type/sec_hdr_type/prot_disc on a driven forced-LTE "
         "attach (uplink Detach/Attach/AuthResp/SecModeComplete/"
         "AttachComplete) with an F3 emm_security.c witness; the ESM "
-        "container against QCSuper/tshark on an LV55 attach capture (0xD0: "
+        "container against black-box oracle/tshark on an LV55 attach capture (0xD0: "
         "PDN type IPv6, Request type Initial). The EPS mobile identity that "
         "trails a detach is not broken out; its bytes remain in nas_pdu_hex. "
         "The NAS PDU has no wrapper length, so the plain EMM/ESM message's "

@@ -326,7 +326,9 @@ class Diag0x1843:
 
 
 @register(
-    LOG_GNSS_ME_GAL_E6, domain="gnss",
+    # Undomained: a USTMR-timestamped event stream, not a per-SV
+    # Galileo E6 table; every GNSS-ME F3 site sits at lift ~1.0 against it.
+    LOG_GNSS_ME_GAL_E6,
     name="0x1843",
     description=(
         "141-entry USTMR-timestamped event log (catalogue name GNSS ME GAL E6; "

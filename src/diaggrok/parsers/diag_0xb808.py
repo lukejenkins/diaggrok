@@ -37,8 +37,7 @@ from diaggrok.registry import register
         "and inner_msg_type is decoded per §9.7. In the corpus all 9 "
         "sec_hdr=3 incoming records are Security mode command (DL under a "
         "fresh context); a sec_hdr=2 (ciphered) inner message stays opaque. "
-        "Security header types from §9.3.1. SCAT output is used as a "
-        "cross-check only."
+        "Security header types from §9.3.1."
     ),
     source_url="",
     issues=(),

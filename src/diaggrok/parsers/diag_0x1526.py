@@ -109,8 +109,6 @@ on external NMEA GSV.** Both in-capture oracles were checked, not just F3:
   event channel has no container slot there, so the second in-capture oracle
   cannot co-emit with 0x1526 either (a medium limitation on top of the silicon
   one).
-- **QCSuper / SCAT: silent.** QCSuper decodes only position/RRC on these
-  captures; neither tool field-decodes 0x1526 (GNSS Nav Meas Validity).
 
 cn0_dbhz is therefore grounded on the modems' own co-captured NMEA GSV C/N0 (the
 next-best independent oracle) - the same relationship verified for v=0x02 on the
@@ -185,8 +183,6 @@ the same captures, joined on an **exact key** `(sv_id, int(rcvr_time_ms))` ==
   EM9190 the figure is 67/68. That ties `rcvr_time` to the same 1 kHz ME
   counter on SDX72. Every other GNSS event is lifecycle-only
   (`GPS_PD_SESSION_*`, `FIX_*`, `GPS_LM_*`, `TLE_*`); none carries a per-SV C/N0.
-* **Black-box (qcsuper/SCAT): NO COVERAGE.** On EG25-G, qcsuper emits only
-  `0xB0C0` frames and SCAT prints no C/N0. Neither decodes 0x1526.
 
 **Not grounded on this version:** SDX62 C/N0 (`PeakProcess` is hashed there)
 and SDX72 C/N0 (no plaintext GNSS F3). The byte layout is identical (54 B, same

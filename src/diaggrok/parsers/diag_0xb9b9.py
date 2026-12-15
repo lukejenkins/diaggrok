@@ -74,7 +74,7 @@ subframe S, slot L, scs N" fires exactly as often as the log (185/185).
   counter. It steps in 320 ms (32-frame) units there and is constant on the
   RM520N 15 kHz camp. Its meaning is a candidate.
 * 0x60: present on the RM520N capture (84 events, 5 ids) but none is a DRX or
-  sleep event, so it is silent. QCSuper and SCAT do not decode this code.
+  sleep event, so it is silent.
 
 Every varying byte sits in [5..16] and is shared by both forms, so the tail
 carries no per-record data in the corpus. It is exposed as ``tail_raw`` and

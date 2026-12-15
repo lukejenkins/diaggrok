@@ -8,9 +8,10 @@ MC7700 MDM9200):
     [3+4i:+2]  rx_power    int16 LE, 1/16 dBm
 
 The record is exactly ``1 + 4 * num_cells`` bytes (702/702); anything else
-is rejected. The layout agrees with the open-source SRLabs diag-parser struct for
-this code (``cell_count`` + ``{arfcn_and_band, rx_power}``), used here as
-a reference for the 12/4 bit split only.
+is rejected. The ARFCN word is the packed ARFCN/band word of 0x5065 and
+0x506A, whose 12/4 bit split the black-box oracle's ARFCN and band match on
+1165/1165 bursts (see diag_0x506c); here every ARFCN lands in the network's
+own SI lists (below).
 
 **Byte 0 is a cell COUNT, not a version** (``version_less=True``). Read as
 a version it would look like an enum {0x01..0x06}, each value one list
@@ -31,7 +32,6 @@ Grounding (EG25-G F3 captures, an EC25 drive, an EG25-G survey):
 * band: 0xA on every entry (all PCS-1900). Exposed raw; the enum
   mapping for other bands is not observed.
 
-QCSuper and SCAT do not decode this code.
 ``0x60`` events: none in any capture that carries this code.
 
 Log name: LOG_GSM_L1_NEIGHBOR_CELL_AUXILIARY_MEASURMENTS
@@ -96,8 +96,8 @@ class Diag0x507B:
         "Each record twins the RR message MPH_SURROUND_MEAS_IND (305/305 within "
         "1.1 ms); 2171/2171 ARFCNs are in the network's SI BA lists (0x512F); "
         "the F3-named serving ARFCN is never listed. Power shares 0x507A's "
-        "F3-pinned 1/16 dBm scale. 12/4 ARFCN/band split agrees with the "
-        "open-source SRLabs diag-parser struct."
+        "F3-pinned 1/16 dBm scale. 12/4 ARFCN/band split is the "
+        "0x5065/0x506A packed word (oracle-grounded there)."
     ),
     source_url="",
     issues=(),

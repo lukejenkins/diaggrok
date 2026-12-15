@@ -30,13 +30,13 @@ Grounding (v0x02), all on captured records:
   RRC logs records (18): the record is the RRC-consumed MIB, not every
   PBCH attempt. RM500Q (SDX55) and T99W640 (SDX72) captures carry F3 but
   those sites were not armed — silent, not contradicting.
-* **Black-box oracle (SCAT, output-only)**: SCAT's own decode of this code
+* **Black-box oracle (output-only)**: an independent decoder's output for this code
   ("LTE MIB Info: EARFCN, SFN, Bandwidth, TX antennas") agrees with this
   parser on **307/307** lines across 35 captures (13 sequence-identical; in
-  the rest every SCAT line is one of ours — SCAT prints a subset). Includes
+  the rest every oracle line is one of ours — the oracle prints a subset). Includes
   45 ``num_tx_antennas = 1`` lines (MC74xx, EARFCN 8665, 25 RB) that F3 never
   covered.
-* **OTA oracle (MIB BCCH-BCH from the SCAT pcap, Wireshark ASN.1)**: of 412
+* **OTA oracle (MIB BCCH-BCH from the black-box oracle pcap, Wireshark ASN.1)**: of 412
   records in the same 35 captures, **220** match (dl_earfcn,
   dl_bandwidth_rb, sfn >> 2 == systemFrameNumber) exactly and 12 more match
   within one 40 ms PBCH TTI; 0 disagree on bandwidth. The rest have no OTA
@@ -54,7 +54,7 @@ Grounding (v0x02), all on captured records:
   the air interface really delivered it. A 15 RB / 1-port MIB on EARFCN 9260,
   whose other MIBs are 50 RB / 4-port, has no oracle — plausibly a false-CRC
   PBCH decode. EARFCN 43690 (0xAAAA, PCI <pci>, 100 RB, 2 ports) recurs on
-  EM9291 and SCAT decodes the same bytes, but no OTA MIB exists for it; it is
+  EM9291 and the black-box oracle decodes the same bytes, but no OTA MIB exists for it; it is
   unexplained, not a layout error.
 
 **v0x01 (9 B, MDM9625).** The HP X5 / Foxconn T77W595 (Verizon) logs an
@@ -77,9 +77,9 @@ Grounding (v0x01: 11 records, 3 captures, all with plaintext 0x79 F3):
   (11/11). Those transitions number 3+4+4 = 11 in the three captures, so there
   is one record per RRC-consumed MIB, as on v0x02. 9/11 also follow
   ``lte_ml1_dlm_sib.c:2162`` "MIB DECODE status 2" within 20k ticks.
-* **Black-box (SCAT)**: "LTE MIB Info: EARFCN, SFN, Bandwidth, TX antennas"
-  agrees on every line SCAT prints (7: 5035/{0,112,128,992}, 2300/{256,1020,0}).
-* **OTA MIB (SCAT pcap BCCH-BCH)**: ``sfn`` == systemFrameNumber x 4 on every
+* **Black-box oracle**: "LTE MIB Info: EARFCN, SFN, Bandwidth, TX antennas"
+  agrees on every line the oracle prints (7: 5035/{0,112,128,992}, 2300/{256,1020,0}).
+* **OTA MIB (black-box oracle pcap BCCH-BCH)**: ``sfn`` == systemFrameNumber x 4 on every
   joinable record (112/0x1c, 128/0x20, 992/0xf8, 1020/0xff, 0/0x00, 256/0x40),
   and dl-Bandwidth n25/n100 == 25/100 RB.
 * **Sibling 0xB183 v0x01** (ML1's decode of the same PBCH, within 70k ticks
@@ -154,7 +154,7 @@ _RB_TO_MHZ = {6: 1.4, 15: 3.0, 25: 5.0, 50: 10.0, 75: 15.0, 100: 20.0}
     domain="rrc",
     wigle_direct=False,
     wigle_roles=("pci-earfcn-bridge",),
-    description="0xB0C1 — LTE RRC MIB Message (9B v0x01 / 11B v0x02; F3+SCAT+OTA-grounded pci, dl_earfcn, sfn, num_tx_antennas, dl_bandwidth_rb)",
+    description="0xB0C1 — LTE RRC MIB Message (9B v0x01 / 11B v0x02; F3+black-box+OTA-grounded pci, dl_earfcn, sfn, num_tx_antennas, dl_bandwidth_rb)",
     version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
@@ -162,11 +162,11 @@ _RB_TO_MHZ = {6: 1.4, 15: 3.0, 25: 5.0, 50: 10.0, 75: 15.0, 100: 20.0}
     source_detail=(
         "Full 11B body reverse-engineered from captures and "
         "grounded per field against in-capture F3 (lte_rrc_sib.c 'MIB received' "
-        "1:1 co-emission; lte_ml1_md.c 'PBCH decode resp'), SCAT's black-box "
-        "decode of this code, and the SCAT-pcap MIB OTA decode. Version and "
+        "1:1 co-emission; lte_ml1_md.c 'PBCH decode resp'), the black-box "
+        "oracle decode of this code, and the oracle-pcap MIB OTA decode. Version and "
         "payload size are gated (v0x01 9 B, v0x02 11 B). v0x01 (MDM9625): "
         "u16 dl_earfcn; sfn is the TTI-start frame (OTA systemFrameNumber x 4); "
-        "1:1 with RRC LTE_CPHY_MIB_IND F3 (11/11), SCAT- and OTA-matched."
+        "1:1 with RRC LTE_CPHY_MIB_IND F3 (11/11), oracle- and OTA-matched."
     ),
     source_url="",
     issues=(),

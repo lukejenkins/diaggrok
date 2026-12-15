@@ -42,7 +42,7 @@ are 0 and both subframes 15, whatever `contention_result` says.
   oracle confirmed that here.
 * **tail_raw is not the MSG4 HARQ id.** 0xB063 TC-RNTI TBs at the MSG4 time have
   harq_id 1 on 68/69 joins while tail_raw takes 0..7.
-* **Black-box.** Not run: qcsuper and SCAT emit no MAC-LTE MSG4 PDU for these captures.
+* **Black-box.** Not run: the black-box oracle emits no MAC-LTE MSG4 PDU for these captures.
 
 Log name: LOG_LTE_ML1_RACH_CONTENTION_LOG_C
 Also known as: LOG_LTE_ML1_CONTENTION_RESOLUTION_MESSAGE_MSG4_REPORT, LOG_LTE_ML1_PUSCH_TX_REPORT, LOG_PUSCH_TX_REPORT, LOG_LTE_CONTENTION_RESOLUTION_MESSAGE_MSG4_REPORT, LTE ML1

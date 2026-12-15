@@ -1423,6 +1423,26 @@ def decode_sib9_body(r: UperReader):
     return extract_sib9(r)
 
 
+def decode_sib10_body(r: UperReader):
+    """Decode a SIB10 body (ETWS primary notification) in place.
+
+    Same reason as :func:`decode_sib9_body`: SIB10 is base-CHOICE index 8, has
+    no open-type length prefix, and so can only be passed by decoding it.
+    Delegates to ``lte_rrc_etws.extract_sib10``.
+    """
+    from diaggrok.parsers.lte_rrc_etws import extract_sib10
+    return extract_sib10(r)
+
+
+def decode_sib11_body(r: UperReader):
+    """Decode a SIB11 body (ETWS secondary notification segment) in place.
+
+    Base-CHOICE index 9; see :func:`decode_sib10_body`.
+    """
+    from diaggrok.parsers.lte_rrc_etws import extract_sib11
+    return extract_sib11(r)
+
+
 SIB_DECODERS = {
     0: decode_sib2,        # sib2
     1: decode_sib3,        # sib3
@@ -1432,7 +1452,8 @@ SIB_DECODERS = {
     5: decode_sib7_body,   # sib7
     # sib8 (index 6) — handled by the dedicated time decoder, not dispatched here
     7: decode_sib9_body,   # sib9
-    # sib10 (8) / sib11 (9) — ETWS primary/secondary notification. Still
-    # undecoded, and like SIB9 they carry no length prefix, so a walker that
-    # meets one must stop. Supporting them means adding a _body decoder here.
+    8: decode_sib10_body,  # sib10, ETWS primary notification
+    9: decode_sib11_body,  # sib11, ETWS secondary notification
+    # Every base alternative except sib8 now has an entry, so no SIB in
+    # sib2..sib11 can end an SI walk by being undecodable.
 }

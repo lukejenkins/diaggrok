@@ -94,8 +94,7 @@ says msg 85 (Identity request, as decoded). Ground on the numeric args, not on
 names from an unconfirmed string table.
 
 Sources: 3GPP TS 24.301 §9 (NAS message types + IE layout); DIAG captures
-+ a vendor decoder's rendered output (clean-room wrapper derivation). SCAT
-and QCSuper output is used as an A/B cross-check.
++ a vendor decoder's rendered output (clean-room wrapper derivation).
 """
 from __future__ import annotations
 
@@ -106,7 +105,7 @@ from typing import Any
 # 3GPP TS 24.301 §9.8.1 Table 9.8.1 — EMM message types.
 # The spec has unassigned gaps at 0x47, 0x57-0x5B, 0x65-0x67; listing names
 # sequentially without honoring those gaps shifts the upper half of the
-# table. tshark dissection of SCAT/QCSuper pcaps confirms the spec values
+# table. tshark dissection of black-box oracle pcaps confirms the spec values
 # independently: observed 0x5E records dissect as "Security mode complete".
 _EMM_MSG_NAMES: dict[int, str] = {
     0x41: "Attach request",

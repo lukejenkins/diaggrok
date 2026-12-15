@@ -66,7 +66,7 @@ No oracle labels it.
 
 Oracles: F3 as above. ``0x60`` events: ABSENT — the F3-bearing captures are
 ``.dlf`` (demuxed LOG records; structurally cannot carry an outer ``0x60``
-frame). QCSuper / SCAT / rayhunter: none of them decodes 0x1D36.
+frame).
 
 Size invariance is not format invariance: a v != 0x00 emission at the
 same 144 B size MUST be rejected, not mis-parsed.

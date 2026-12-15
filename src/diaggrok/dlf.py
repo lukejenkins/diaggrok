@@ -460,7 +460,7 @@ def _classify(data: bytes, registered_codes: set[int]) -> DiagFormat:
 def _looks_like_short_hdlc(head: bytes) -> bool:
     """True if ``head`` is a whole HDLC capture too short for the density arm.
 
-    A rayhunter recording that is started and stopped around one or two RRC
+    A recording that is started and stopped around one or two RRC
     messages holds 1–3 frames, so fewer than ``_HDLC_MIN_DELIMS`` delimiters
     . Accept it only on structure: **every** ``0x7E``-terminated
     segment de-escapes into a CRC-valid frame whose opcode is a known DIAG
@@ -723,8 +723,17 @@ def iter_records(data: bytes) -> Iterator[tuple[int, int, bytes]]:
         If the byte stream cannot be classified as any known format.
     UnsupportedFormatError
         If the format is recognized but no iterator is implemented here
-        (currently ``"pcap"``).
+        (currently ``"pcap"``, and a kismetdb / SQLite container).
     """
+    # A `.kismet` is a SQLite container whose celldiag blobs are full of 0x7E,
+    # so detect_format's last-resort "hdlc" arm claims it and the walk deframes
+    # container bytes: wrong records (30 codes where a kismetdb reader finds
+    # 63) and, on a 3.8 GB file, more than 6 GiB of deframer copies.
+    # Refuse it like pcap; a kismetdb reader walks it by path instead.
+    if data[:16] == b"SQLite format 3\x00":
+        raise UnsupportedFormatError(
+            "kismetdb (SQLite) container recognized, but iter_records does not "
+            "read it. Use tools/_kismetdb_io.iter_kismetdb_records(path).")
     fmt = detect_format(data)
     if fmt == "dlf":
         yield from iter_log_records(data)

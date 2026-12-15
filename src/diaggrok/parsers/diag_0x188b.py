@@ -79,8 +79,6 @@ from diaggrok.registry import register
 #     h_quality_scalar (7.566) argues against straightforward HEPE/VEPE (GNSS
 #     vertical error usually exceeds horizontal). Held CANDIDATE, exposed
 #     raw, pending an F3 arg-label or an AT+QGPSLOC=2 HEPE cross-check.
-#   * QCSuper and SCAT do not decode 0x188B — the code is a proprietary
-#     GNSS-ME cache absent from both tools' tables.
 #   * F3: the GNSS-ME subsystem co-emits in the same capture but does NOT
 #     arg-label the cache fields (the FN980m F3 plane is clock/time/power/
 #     coex — tcxomgr/gts/mcpm/lmtsmgr — no position-cache printf). The
@@ -160,8 +158,6 @@ from diaggrok.registry import register
 #     HEPE) BUT is NOT numerically HEPE (different range/floor: HEPE floors
 #     at 9.27 m, [36:40] at 2.5). [36:40] stays a CANDIDATE convergence/
 #     quality scalar — acquisition-linked, not HEPE-labeled.
-#   * QCSuper and SCAT do not decode 0x188B (QCSuper geo-dumps positions
-#     only from other GNSS codes it knows).
 #   * gen_marker [2]: both the cold-start EG18-NA and the EG25-G show 0x87
 #     (294/294 and 353/353), so the "0x8f = EG18-NA" attribution does not
 #     hold on every capture; gen_marker may not be strictly chipset-bound.
@@ -465,7 +461,7 @@ _V2_TAIL_ANCHOR = bytes.fromhex('1fc9293fb5b002c0')
         "emission a TLE position-cache update. h_quality_scalar/v_quality_scalar "
         "are NOT HDOP/VDOP (h reads constant 7.566 vs true HDOP 1.0); the [36:40] "
         "quality scalars stay CANDIDATE. F3 co-emits but has no lat/lon printf; "
-        "QCSuper/SCAT do not decode 0x188B. The 286B v2 form (EM120R-GL + "
+        "The 286B v2 form (EM120R-GL + "
         "EM160R-GL SDX24, 3 records / 2 captures) is the 287B layout minus one "
         "byte inside [24:85]: every populated tail region sits 1 B earlier, and "
         "174/201 tail bytes of an EM120R-GL 286B record equal a T99W640 287B "

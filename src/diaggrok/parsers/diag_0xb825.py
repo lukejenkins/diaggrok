@@ -98,7 +98,7 @@ fills in the cell list.
 **v0x04 / v0x06 ``nci`` @[4:8].** The [4:8] cell-identity word is the NR Cell
 Identity: it equals the co-captured sibling 0xB823's ``nci`` for the same cells
 (three distinct NCIs across two RM520N-GL captures; 0xB823's nci is AT+QENG /
-SCAT SIB1 / QMI verified). Zero on idle camps (→ None). On v0x06 (T99W640)
+black-box oracle SIB1 / QMI verified). Zero on idle camps (→ None). On v0x06 (T99W640)
 every nci equals a co-captured 0xB823.nci across all 3 captures (full word, or
 gNB-ID where the two codes sampled different sectors). The [8:12] upper-NCGI
 word has a constant 0x0130 high half (the same marker sibling 0xB821/0xB823
@@ -110,7 +110,7 @@ idle-vs-active discriminator.
 capture with 100%-resolved F3: (1) 0xB825 v0x04 emits one ``nci=<nci>`` (8
 records, the dominant serving camp) and a second ``nci=<nci>`` (1 record); (2)
 the co-captured 0xB823 maps those same nci words to two ``pci <pci>`` values;
-(3) QCSuper's NR-RRC decode of the capture reports the dominant camp's
+(3) the black-box oracle's NR-RRC decode of the capture reports the dominant camp's
 ``physCellId: <pci>`` (and one more) as NR serving/measured cells; and (4) F3
 prints, co-temporal with the dominant-camp ``nci=<nci>`` records,
 ``tm_cm_iface_nonship.c:293 5G-NR CID Update: TAC=<tac> Freq=501390 PSC=<pci>``
@@ -134,11 +134,11 @@ records with live alternatives to pick from:
 (2) **F3 RF driver** `rfdevice_asm_common.cpp "mode=19 … freq_khz="` tunes the
     record's DL carrier within ±5 s on 54/58, and the UL carrier (TX: n71 678000
     kHz = 135600, n25 1857500 kHz = 371500) on 18/22, fixing the DL/UL order.
-(3) **QCSuper** NR-RRC decodes the n41 serving cell's ServingCellConfigCommon:
+(3) **Black-box oracle** NR-RRC decode of the n41 serving cell's ServingCellConfigCommon:
     absoluteFrequencySSB 501390, absoluteFrequencyPointA 499374,
     carrierBandwidth 273 @ 30 kHz, offsetToCarrier 0 → centre = 499374 +
     273·12/2·6 = **509202** == carrier_arfcn_dl, independently computed.
-    Second detail entries (191 SCells, UL absent): DL == QCSuper centre 16/16
+    Second detail entries (191 SCells, UL absent): DL == oracle centre 16/16
     joinable, == a UL-present-grounded centre 191/191.
 (4) **3GPP duplex** — every UL-present pair has its band's exact duplex gap.
 (5) **Cross-code** 0xB823 — on 58 captures that carry it, the (pci, SSB) pair is
@@ -152,7 +152,7 @@ Still untyped: the near-SSB @+3 value when UL is absent (RF-tuned per F3, e.g.
 per-cell trailer and the 18 B blocks.
 
 **F3-VERDICT v0x03 — band + PCI + SSB NR-ARFCN + carrier-centre NR-ARFCN GROUND
-(F3 + 0x60 + cross-code + SCAT, all discriminating).** v0x03 is an older
+(F3 + 0x60 + cross-code + black-box oracle, all discriminating).** v0x03 is an older
 RM520N-GL firmware train's minor (SDX6x, major 0x03); the corpus holds exactly
 one record (116 B, a QSH throughput capture with no co-emitted 0xB823). It is
 the v0x04 grammar one byte earlier (budget 71+4+23+18 = 116): band n41, detail
@@ -172,22 +172,22 @@ on the 521310 segments; (3) **0x60** `EVENT_NR5G_RRC_NEW_CELL_IND_V2` payload
 `8ea60700` + u16 PCI = (501390, <pci>) at -1.25 s, with `NR5G_RRC_HO_STARTED_V2` /
 `HO_SUCCESS` carrying (<pci>, 501390); (4) **cross-code** — the co-emitted 0xB821
 header reads pci <pci> / arfcn 501390, RRC-RECONF-COMPLETE, 0.33 ms after the
-record, and QCSuper independently decodes that same nested NR
-rrcReconfigurationComplete; (5) **SCAT** NR-ML1 `NR-ARFCN: 501390, SCell PCI:
+record, and an independent decoder also decodes that same nested NR
+rrcReconfigurationComplete; (5) **black-box oracle** NR-ML1 `NR-ARFCN: 501390, SCell PCI:
 <pci>`, byte-joined (PBCH SFN 1002, RSRP -106.44, RSRQ -14.85) to the 0xB97F
 record 0.41 s before. So this record is the RRC configuration snapshot logged
 at the SCG reconfiguration onto the 501390 carrier.
 
 **F3-VERDICT v0x06 — carrier centre + multi-cell GROUND (T99W640).** The
 single-cell block is the v0x04 grammar with a 25 B detail; a band-list entry
-`29 00 03 01` is 1 band with 2 cells. **SCAT** NR-RRC SCell Info on the
+`29 00 03 01` is 1 band with 2 cells. **Black-box oracle** NR-RRC SCell Info on the
 T99W640's own captures gives PointA + bandwidth for every carrier this version
 emits: `501390/499374, 100 MHz` → 273 PRB → 509202; `521310/519324, 90 MHz` →
 245 PRB → 528144; n25 `387170/370078, 15 MHz` → UL 370078 + 79·18 = 371500, DL
 = UL + 80 MHz = 387500 — each equal to the v0x06 carrier pair; the n71 SCell's
-126400 equals the QCSuper-grounded M2000 centre for the same cell. PCI / SSB
+126400 equals the oracle-grounded M2000 centre for the same cell. PCI / SSB
 pairs equal the co-captured 0xB823's — (<pci>,501390), (<pci>,387170),
-(<pci>,501390), (<pci>,521310) — and QCSuper's NR-RRC reports the same SSB
+(<pci>,501390), (<pci>,521310) — and the oracle's NR-RRC output reports the same SSB
 NR-ARFCNs. The 180 B (1 band / 2 cells) and 213 B (3 bands / 3 cells) frames
 are typed: 16 cells, 0 out-of-range.
 
@@ -196,28 +196,28 @@ are typed: 16 cells, 0 out-of-range.
 F3, no resolvable 0x79/0x99 and no 0x60 cell events), so non-F3 sources
 converge: (1) cross-code — on an EM9190 drive capture the 6 v0x00 records'
 PCIs (5 distinct) equal the co-temporal 0xB823.pci 6/6, and their
-SSB NR-ARFCN equals 0xB823.nr_arfcn 6/6 (521310 / 501390); (2) SCAT NR-ML1 on
+SSB NR-ARFCN equals 0xB823.nr_arfcn 6/6 (521310 / 501390); (2) black-box oracle NR-ML1 on
 the same capture reports a serving SCell PCI set containing all five, and
 on a second EM9190 capture the exact (NR-ARFCN, PCI) pairings this record emits
 — five pairs on NR-ARFCNs 521310, 647328 and 125530; (3) the
 list band (0x29=41/n41, 0x47=71/n71, 0x4D=77/n77) agrees with the SSB
-NR-ARFCN's band range and SCAT's own `Band:` field across 3 EM9190 captures.
+NR-ARFCN's band range and the oracle's own `Band:` field across 3 EM9190 captures.
 Across 5 EM9190 sessions (~40 active records) the PCI is always valid. The
 EM9190 records are all UL-absent (UL slot 0), first-entry DL = SSB
 −78/−36/−30/+14 → correctly untyped. A second SDX55 module also emits v0x00 —
 Telit **FT980m** (Verizon mmWave camp): its 105 B record closes the budget
 (1/1/1) with an n77 EN-DC SCG cell (idx 7, PCI <pci>, SSB 653952) whose carrier
-655320/655320 == QCSuper PointA + carrierBandwidth/2 **1/1**; its 65 B idle
+655320/655320 == oracle PointA + carrierBandwidth/2 **1/1**; its 65 B idle
 frame is the enumerated stale-slot profile.
 
 **F3-VERDICT v0x08 — PCI GROUND, carrier centre DL/UL GROUND (SDX55-family:
 Compal RXM-G1 / Quectel RM500Q-AE / Wistron LV55).** The v0x08 detail entry
 has no SSB slot (18 B: idx/pci/DL/UL/band + trailer), so ``arfcn_dl`` is None
-on v0x08. ``pci`` is verified by SCAT NR-ML1 (`SCell PCI: <pci>`) on an RXM-G1
+on v0x08. ``pci`` is verified by black-box oracle NR-ML1 (`SCell PCI: <pci>`) on an RXM-G1
 capture and by `AT+QENG="servingcell"` (the same `PCI <pci>`) on a co-located RM500Q-AE
 capture; across all 20 active v0x08 records (5 captures / 3 modules) the field
 reads only valid PCIs (4 distinct, all <= 1007). The DL/UL pair is the carrier
-centre: QCSuper PointA + carrierBandwidth/2 == both on **7/7** joinable records
+centre: oracle PointA + carrierBandwidth/2 == both on **7/7** joinable records
 (528144), plus exact duplex on all 24 typed pairs (n41 TDD, n66 400 MHz, n71
 −46 MHz). v0x08 carries no NCI at [4:8]: the QENG NCI ``<nci>`` seen on
 the RM500Q-AE camp appears nowhere in its v0x08 records.
@@ -225,7 +225,7 @@ the RM500Q-AE camp appears nowhere in its v0x08 records.
 **F3-VERDICT v0x0a — PCI + SSB + band + carrier centre GROUND (Inseego
 M2000).** v0x0a is a minority version confined to the SDX55 Inseego M2000 (26
 records / 4 captures, header `0a 00 00 00`). F3 is silent (no F3 frames and no
-0x60 events in the capture). QCSuper's NR-RRC decode reports the exact
+0x60 events in the capture). The black-box oracle's NR-RRC decode reports the exact
 per-record `(physCellId, absoluteFrequencySSB)` pairings this record emits —
 `(<pci>, 501390)` and `(<pci>, 521310)` on n41, `(<pci>, 125530)` on n71 — and
 PointA + carrierBandwidth/2 == carrier_arfcn_dl AND carrier_arfcn_ul on
@@ -402,13 +402,13 @@ def _cell_dict(data: bytes, d: int, detail_len: int, has_ssb: bool,
     ``trailer_raw`` (bytes [17:] with the SSB slot, [13:] without) are always
     present (v15); the typed carrier fields below are the rule-gated view.
 
-    Carrier-centre typing (GROUND: QCSuper/SCAT PointA + carrierBandwidth/2 on
+    Carrier-centre typing (GROUND: black-box oracle PointA + carrierBandwidth/2 on
     v0x04/v0x06/v0x08/v0x0a, F3 RF freq_khz on v0x03/v0x04, exact 3GPP duplex on
     every UL pair): the DL/UL pair is typed whenever the UL slot is populated. With
     the UL slot absent (0 / 0x3333) the FIRST entry's DL is a near-SSB RF tune
     (SSB-36 / -78 / +14 …, no dedicated config yet — v0x00 EM9190 and v0x04
     pre-config frames), so it stays untyped; a LATER entry (an SCell, DL-only) still
-    carries its true carrier centre (QCSuper 16/16 on v0x04, SCAT on v0x06).
+    carries its true carrier centre (black-box oracle 16/16 on v0x04, and on v0x06).
     """
     pci = unpack_from("<H", data, d + 1)[0]
     band = unpack_from("<H", data, d + (15 if has_ssb else 11))[0]
@@ -444,8 +444,8 @@ def _cell_dict(data: bytes, d: int, detail_len: int, has_ssb: bool,
         "Closed length budget: an unknown version, wrong major, or a length/count "
         "combination outside the grammar returns None (registry WARN + tally). "
         "v0x04/v0x06 nci @[4:8] (cross-code 0xB823). Grounded per version: F3 gts.c "
-        "+ F3 RF freq_khz (v0x03/v0x04), qcsuper PointA+carrierBandwidth (v0x04/"
-        "v0x08/v0x0a), SCAT NR-RRC SCell Info PointA+BW (v0x06), SCAT NR-ML1 + "
+        "+ F3 RF freq_khz (v0x03/v0x04), oracle PointA+carrierBandwidth (v0x04/"
+        "v0x08/v0x0a), oracle NR-RRC SCell Info PointA+BW (v0x06), oracle NR-ML1 + "
         "0xB823 (v0x00), exact 3GPP duplex on every UL pair; per-cell trailer and "
         "18 B blocks raw. Since v15 the band list "
         "(bands[] band/b2_raw/b3_raw), every cell's raw dl_word/ul_word and "
@@ -465,19 +465,19 @@ def _cell_dict(data: bytes, d: int, detail_len: int, has_ssb: bool,
         "unseen layout fires the registry WARN instead of decoding as an "
         "untyped shell; 1,330/1,330 real records over 98 captures close. Every "
         "detail entry is typed (cells[]). Per-version grounding: v0x04 nci @[4:8] "
-        "== co-captured 0xB823.nci (itself AT+QENG / SCAT SIB1 / QMI verified), "
-        "locked by QCSuper physCellId <pci> and F3 '5G-NR CID Update: Freq=501390 "
+        "== co-captured 0xB823.nci (itself AT+QENG / oracle SIB1 / QMI verified), "
+        "locked by oracle physCellId <pci> and F3 '5G-NR CID Update: Freq=501390 "
         "PSC=<pci>'; v0x06 nci the same cross-code lock on all 3 T99W640 captures; "
         "v0x04 cell list 770/770, F3 gts.c:2768 'Proc NR5G … PCI p ssb' 58/58, F3 "
-        "RF freq_khz DL 54/58 and UL 18/22, QCSuper PointA 499374 + 273 PRB @30 "
+        "RF freq_khz DL 54/58 and UL 18/22, oracle PointA 499374 + 273 PRB @30 "
         "kHz -> centre 509202 == carrier_arfcn_dl, 0xB823 pair agreement 741/748; "
         "v0x03 (single record) F3 gts.c + F3 RF freq_khz + 0x60 NEW_CELL_IND + "
-        "co-emitted 0xB821 + SCAT NR-ML1, all on (<pci>, 501390, carrier 509202); "
-        "v0x06 SCAT NR-RRC SCell Info PointA+BW (509202, 528144, n25 UL 371500) "
-        "and 0xB823 (pci, SSB) pairs; v0x00 cross-code 0xB823 6/6 and SCAT NR-ML1 "
-        "exact (NR-ARFCN, PCI) pairs on EM9190, FT980m carrier == QCSuper 1/1; "
-        "v0x08 PCI by SCAT NR-ML1 and AT+QENG (same PCI), carrier == QCSuper 7/7; "
-        "v0x0a QCSuper (physCellId, absoluteFrequencySSB) pairs and carrier 12/12. "
+        "co-emitted 0xB821 + oracle NR-ML1, all on (<pci>, 501390, carrier 509202); "
+        "v0x06 oracle NR-RRC SCell Info PointA+BW (509202, 528144, n25 UL 371500) "
+        "and 0xB823 (pci, SSB) pairs; v0x00 cross-code 0xB823 6/6 and oracle NR-ML1 "
+        "exact (NR-ARFCN, PCI) pairs on EM9190, FT980m carrier == oracle 1/1; "
+        "v0x08 PCI by oracle NR-ML1 and AT+QENG (same PCI), carrier == oracle 7/7; "
+        "v0x0a oracle (physCellId, absoluteFrequencySSB) pairs and carrier 12/12. "
         "Exact 3GPP duplex on every UL pair (386/386). UL-absent sentinel is 0 on "
         "SDX55/SDX72, 0x3333 on SDX6x; with UL absent the first entry's DL is a "
         "near-SSB RF tune and stays untyped. Per-cell trailer and 18 B blocks "

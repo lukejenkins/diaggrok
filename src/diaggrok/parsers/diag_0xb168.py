@@ -64,7 +64,7 @@ v0x01 (MDM9x07 EG25-G / EG95, MDM9x30 MC7455, SIM7600NA):
 * **Structural.** On a stationary RM520N-GL, tc_rnti climbs monotonically across
   46 RACHs (4659 → 9963) while TA holds at 9. The MC7455 shows the same pattern
   (65, 66, 67, 68) with a slowly drifting TA (542, 543, 545, 547).
-* **Black-box.** qcsuper and SCAT produce no MAC-LTE RAR PDUs for these captures,
+* **Black-box.** The black-box oracle produces no MAC-LTE RAR PDUs for these captures,
   and 0xB063 does not log the RA-RNTI transport block, so no byte-join was available.
 
 Log name: LOG_LTE_ML1_PDCCH_PHICH_INDICATION_REPORT

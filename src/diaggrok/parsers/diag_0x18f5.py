@@ -181,7 +181,6 @@ Grounded on three FX4200 captures (633 records, 224 with N > 1):
   **499 / 499** (Coff 0 after a fresh reboot, 113,574 / 151,432 later). Both
   events are per-epoch, not per-system. They confirm the header epoch but
   are silent on N and the blocks.
-* Black-box (QCSuper / SCAT): no 0x18F5 decoder.
 
 Log name: LOG_GNSS_QZSS_SBAS_MEASUREMENT_REPORT_C
 """
