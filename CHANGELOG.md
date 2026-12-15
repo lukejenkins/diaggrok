@@ -9,6 +9,83 @@ zero-padded, `vYYYY.MM.DD`), so a tag reads exactly like the version PyPI
 shows. Releases before this file existed (`v2026.08.05`, `v2026.08.23`) carry
 no entries.
 
+## v2026.12.14
+
+197 log codes, the same set as `v2026.12.5.1`: no parser was added or removed.
+Twenty-one parsers change their decode. Several records change shape in ways
+that can break code reading them (see Breaking). Most of the rest add wire
+versions from older chipsets: MDM9600 (Pantech UML290), MDM9615 (Sierra
+EM7355), MDM9205 (Quectel BG95-M1) and SDX72 (Inseego FX4200).
+
+This release also re-grounds every decode note on evidence from the record
+bytes, the firmware's own debug prints and a black-box decoder's output. Field
+names that existed only in another decoder's source are gone, and so are channel
+ids nobody saw on the wire (see `0xB821` below).
+
+### Breaking: removed, renamed, re-typed or re-valued fields
+
+| record | change |
+|---|---|
+| `Diag0xB821` | Parser `v32`. `rrc_rel_min` (byte 5) is renamed `rrc_version_raw`. The pdu_id → channel maps are now built only from ids observed on the wire, each pinned by a byte-identical decode against a black-box decoder plus a strict UPER round trip. An id that is no longer mapped gives an empty channel name. See the table below. |
+| `Diag0x18AE` | Parser `v15`. Event `0x08` no longer emits `sfn_counter` / `sched_data`. Bytes 3..7 of that event are the GetTic tic count, already emitted as `gettic_tic`. Every other event keeps the split. |
+| `Diag0xB823` | `rel_major` is renamed `version_major`. |
+| `Diag0x506A` | `dc_offset_i`, `dc_offset_q`, `freq_offset`, `timing_offset` and `snr` become raw `word_12` … `word_20`. `gain_state` is renamed `gain_range_index`, and `snr_coarse` becomes `field_26`. The old names were not grounded on any evidence diaggrok can show. |
+| `Diag0x506C` | As `0x506A`: `word_12` … `word_20` and `gain_range_index`. `channel` becomes `header_byte0`. |
+| `diaggrok.codes` | `LOG_GNSS_SV_AGGREGATE` (`0x1544`) is renamed `LOG_QMI_MCS_QCSI_PKT`: the record is a QMI CSI packet log. `LOG_GNSS_RF_STATS` (`0x158C`) is renamed `LOG_XO_ADC`: the firmware prints it as PMIC ADC conversion results. |
+| `diagcensus` | The capture-join option is now `--oracle-pcap` (the old tool-named option is gone), and the `Census` fields are `oracle_join`, `oracle_unmatched` and `oracle_frames`. `diagcensus oracles` is not part of the public build. |
+
+`Diag0xB821` channel ids, per wire version:
+
+| version | no longer mapped | newly mapped |
+|---|---|---|
+| `v0x07` | the whole map (1..10) | |
+| `v0x09` | 7 `UL-CCCH1`, 9 `RRC-RECONF`, 10 `RRC-RECONF-COMPLETE` | 25 `RADIO-BEARER-CONFIG` |
+| `v0x0C` | 3 `DL-CCCH`, 4 `DL-DCCH`, 6 `UL-CCCH`, 7 `UL-CCCH1` | |
+| `v0x0E` | 2 `BCCH-DL-SCH`, 3 `DL-CCCH`, 4 `DL-DCCH`, 6 `UL-CCCH`, 7 `UL-CCCH1`, 8 `UL-DCCH` | 28 `RADIO-BEARER-CONFIG` |
+| `v0x11` | 7 `UL-CCCH1` | 29 `RADIO-BEARER-CONFIG` |
+| `v0x13` | 3, 4, 6, 7, 8, 9, 10 (only 1 `BCCH-BCH`, 2 `BCCH-DL-SCH` and 5 `PCCH` remain) | |
+| `v0x17` | 5 `MCCH`, 8 `UL-CCCH1` | 11 `RRC-RECONF`, 36 `RADIO-BEARER-CONFIG` |
+| `v0x1A` | 5 `MCCH`, 8 `UL-CCCH1`, 12 `RRC-RECONF-COMPLETE` | 36 `RADIO-BEARER-CONFIG`; standalone SIBs 19..22 (`SIB2`..`SIB5`) |
+
+### New wire versions decoded
+
+Each of these returned `None` before.
+
+| code | version | device / chipset | notes |
+|---|---|---|---|
+| `0x1476` | `v0x00` | Pantech UML290 (MDM9600) | header; the trailer is kept raw in `v0_trailer_raw`. Every record seen is a no-fix seed report, so no position is emitted as a fix |
+| `0x147B` | `v0x03` | Sierra EM7355 (MDM9615) | adds the Cell-DB position, `cd_lat_deg` / `cd_lon_deg` / `cd_alt_m` |
+| `0x147C` | `v0x01`, `v0x03` | UML290 (MDM9600), EM7355 (MDM9615) | header |
+| `0x147D` | `v0x09` | Inseego FX4200 (SDX72) | 46 B-stride form |
+| `0x147E` | `v0x03` | EM7355 (MDM9615) | 321 B |
+| `0x148A` | `v0x00`, `v0x03` | UML290 (MDM9600, 114 B), EM7355 (MDM9615) | |
+| `0x14FD` | `v0x01` | EM7355 (MDM9615) | 194 B |
+| `0x15BD` | `v0x01` | EM7355 (MDM9615) | 10 × 27 B sub-records in `v1_sub_records` |
+| `0x1636` | `v0x01` | EM7355 (MDM9615) | a GPS-only notch bank |
+| `0x18AB` | `v0x08` | Quectel BG95-M1 (MDM9205) | a FEST record |
+| `0x18AE` | `v0x07` | BG95-M1 (MDM9205) | events `0x08` (GetTic) and `0x0C` |
+| `0xB0C0` | `v0x01`, `v0x06` | UML290 (MDM9600), Sierra EM7305 / EM7355 (MDM9x15) | `v0x06` on the 17 B header, with its full channel enum |
+| `0xB115` | `v0x02` | EM7355 (MDM9615) | |
+| `0xB17F` | `v0x01` | UML290 (MDM9600) | |
+| `0xB180` | `v0x02` | UML290 (MDM9600) | |
+| `0xB196` | `v0x01` | UML290 (MDM9600) | 24 B cell entries |
+
+### Decode changes in existing parsers
+
+| record | change |
+|---|---|
+| `Diag0xB0C0` | Parser `v43`. `v0x0C` maps channel types 12..15 (`DL-CCCH`, `DL-DCCH`, `UL-CCCH`, `UL-DCCH`). The channel maps are re-derived from wire bytes and agree with the previous tables on every other version. |
+| `Diag0xB0C0` / SIB decode | SIB10 and SIB11 (ETWS) are decoded (new module `diaggrok.parsers.lte_rrc_etws`), so a system-information message that carries them no longer ends the SIB walk. They surface as `sib10_etws` / `sib11_etws` on the record. |
+| `Diag0x18AE` | `gettic_tic`, `gettic_ms` and `gettic_u32_11` are set on event `0x08` of `v0x04`, `v0x05` and `v0x07`. |
+| `Diag0x1CCB` | Accepts any SV count from 1 to 12 (it accepted only three sizes), and warns on every record it drops. |
+
+### Other
+
+- `diaggrok.codes` gains names for log codes seen in the corpus but not yet
+  decoded.
+- `diaggrok.pii_scan` flags a bare (EARFCN, PCI) pair written beside a cell
+  word.
+
 ## v2026.12.5.1
 
 A same-day follow-up to `v2026.12.5`: no parser changes, the same 197 log codes.

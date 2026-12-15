@@ -553,7 +553,7 @@
     "modem": null,
     "modem_mode": "intersect"
   },
-  "footprint_bytes": 5499907,
+  "footprint_bytes": 5505302,
   "generated_by": "diaggrok-extract 0.1.0",
   "modules": [
     "diaggrok._version",
@@ -1206,6 +1206,6 @@
   ],
   "schema_version": 1,
   "upstream": {
-    "diaggrok_version": "2026.12.5.1"
+    "diaggrok_version": "2026.12.14"
   }
 }
