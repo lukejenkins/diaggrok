@@ -39,6 +39,14 @@ more forms are listed below):
     (monotonic), rest zero. Not a 12+16n size, so it cannot collide with the
     entry rule.
 
+  * **140B idle form** at ``version == 0x00030000`` (TCL MW513U, SDX62; 5
+    records / 3 captures, all CRC-valid) — the 12-byte v3 header with a zero entry
+    count, then 128 zero bytes. 140 is 12 + 16 * 8, so this reads as a fixed array
+    of 8 empty entries, but no record with data in it has been seen, so that is a
+    CANDIDATE. The 128 bytes are kept raw as ``slots_raw`` and no band, counter or
+    entry is claimed. Two of the five records carry 0xCC filler in the low three
+    bytes of ``field_a``. A 140B record with a count of 1..7 is refused.
+
 Anything else returns None, so the registry WARN and tally fire: the code
 fails loudly on an unexpected size rather than dropping it silently or forcing
 it into a layout it does not match.
@@ -111,6 +119,7 @@ _B8B5_V3_HDR = 12
 _B8B5_V3_ENTRY = 16
 _B8B5_SIZE_V3_2ENTRY = 44         # 2-entry form (T99W373 SDX35, T99W640 SDX7x)
 _B8B5_SIZE_SHELL = 90             # v3 TLV-shell form (Inseego M3100, RM520N-GL)
+_B8B5_SIZE_V3_FIXED = 140         # v3 header, count 0, 128 B slot area (MW513U, idle)
 _B8B5_V3_VERSIONS = (_B8B5_PKT_VER_SDX62, _B8B5_PKT_VER_SDX62_R1)
 
 
@@ -190,6 +199,9 @@ class Diag0xB8B5:
     # shell offsets 7/8/12, plus a second monotonic u16 counter @18.
     is_tlv_shell: bool = False
     counter2: int | None = None
+    # 140B idle form: the 128 bytes after the 12-byte header, raw. They are zero on
+    # every record seen (reserved_all_zero is the flag); None on every other form.
+    slots_raw: bytes | None = None
     # NR operating band, DERIVED. Entry forms: entry 0's band (each
     # entry carries its own `nr_band` = field_d + 1). Shells: tlv_header's high
     # u16 + 1. None for an empty slot / idle shell / header-only record.
@@ -220,6 +232,7 @@ class Diag0xB8B5:
             "entries": self.entries,
             "is_tlv_shell": self.is_tlv_shell,
             "counter2": self.counter2,
+            "slots_raw": self.slots_raw.hex() if self.slots_raw is not None else None,
             "nr_band": self.nr_band,
             "marker": self.marker,
             "tlv_header": self.tlv_header,
@@ -238,21 +251,23 @@ class Diag0xB8B5:
     description=(
         "NR5G MAC Tx-power dist stats — per-carrier NR band (F3-grounded) + "
         "raw stats; v3 self-describing 12+16n B entries (+ v0x00030001), 90B "
-        "TLV shell, SDX55 v2 98B"
+        "TLV shell, 140B idle form (raw), SDX55 v2 98B"
     ),
-    version=7,
+    version=8,
     author="Claude Code",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Structural decode across four forms keyed by the u32 version and length: "
+        "Structural decode across five forms keyed by the u32 version and length: "
         "v3 (0x00030000 / 0x00030001) self-describing entries, len == 12 + "
         "16*byte[8] (12/28/44B = 0/1/2 entries; RM520N-GL, EM9291, T99W373, "
         "T99W640); a 90B v3 TLV shell (Inseego M3100, RM520N-GL under QSH) = "
         "the SDX55 98B shell minus 8 leading bytes (marker@7, tlv_header@8, "
         "counter@12, counter2 u16@18); and the SDX55 v2 98B shell (marker u8 "
         "@15, tlv_header u32 @16, counter u32 @20), locked against 35 real "
-        "EM9190 records. Any other size returns None (registry WARN). "
+        "EM9190 records; and a 140B v3 form (TCL MW513U, 5 idle records): the v3 "
+        "header with count 0, then 128 zero bytes kept raw as slots_raw (a CANDIDATE "
+        "8-slot array). Any other size returns None (registry WARN). "
         "DERIVED nr_band: each v3 entry's field_d is the NR band - 1 and the "
         "shells carry it in tlv_header's high u16 (low u16 0x0001; 0 idle). F3 "
         "rfe_nr5g_txpl.c 'cc_idx %d ... nr_band %d' (entry i == cc_idx i): "
@@ -270,7 +285,7 @@ class Diag0xB8B5:
     issues=(),
     primary_issue=None,
     fields_identified=15,
-    fields_parsed=15,
+    fields_parsed=16,
     field_invariants={
         # Structural anchors only: per-field value enums (field_d, tail,
         # tlv_header, reserved_all_zero) do not hold corpus-wide (see the
@@ -298,6 +313,7 @@ class Diag0xB8B5:
                 _B8B5_SIZE_V3_2ENTRY,
                 _B8B5_SIZE_SHELL,
                 _B8B5_SIZE_SDX55,
+                _B8B5_SIZE_V3_FIXED,
             ]
         },
     },
@@ -331,6 +347,23 @@ def parse_0xb8b5(
             reserved_all_zero=reserved_all_zero,
             is_tlv_shell=True,
             nr_band=_shell_nr_band(unpack_from("<I", data, 8)[0]),
+        )
+    if (version == _B8B5_PKT_VER_SDX62 and len(data) == _B8B5_SIZE_V3_FIXED
+            and data[8] == 0):
+        # 140B idle form: v3 header, count 0, then a 128-byte area that is zero
+        # on every record seen. Nothing in it is named.
+        slots_raw = bytes(data[_B8B5_V3_HDR:])
+        return Diag0xB8B5(
+            log_time=log_time,
+            version=version,
+            subversion=data[2],
+            payload_size=len(data),
+            field_a=unpack_from("<I", data, 4)[0],
+            field_b=unpack_from("<I", data, 8)[0],
+            entry_count=0,
+            entries=[],
+            slots_raw=slots_raw,
+            reserved_all_zero=not any(slots_raw),
         )
     if version in _B8B5_V3_VERSIONS:
         # Self-describing entry model: byte[8] (low byte of field_b) is the

@@ -34,8 +34,9 @@ class Diag0x147B:
 
     ## Header layout — two layouts (version-dependent)
 
-    **Legacy layout (v0/8/9/11/14/18, 11-byte header; F3-grounded on v8, v11,
-    v14 and v18; externally grounded on v0 and v9):**
+    **Legacy layout (v0/3/6/8/9/11/14/18, 11-byte header; F3-grounded on v8,
+    v11, v14 and v18; externally grounded on v0 and v9; attested only at its
+    no-time sentinel on v3 and v6):**
 
         byte 0:     u8   version        (11 on SDX20 V2, 18 on SDX55)
         byte 1..4:  u32  f_count        frame counter
@@ -108,6 +109,36 @@ class Diag0x147B:
     a STRUCTURAL TRANSFER only (it neither equals 0x1478 v0x00's f_count nor
     tracks gps_ms record-to-record). Consumers doing absolute-time math must
     add 1024 weeks.
+
+    v6 (0x06, 304 B, Netgear AC791L, MDM9x35): the legacy layout, seen only at
+    its no-time sentinel. All 1,029 records (3 captures, no fix in any) read
+    f_count 0, gps_week 0xFFFF, gps_ms 0, the same shape v3 shows. Zero here
+    means "no time trigger fired"; it is not a counter reading.
+
+      - The header width is fixed by what follows it. The time uncertainty
+        (f32 @15, ns), the leap-second byte @27 and the f64 position block
+        @33/@41/@49 sit at the same offsets as on every other legacy version
+        (and at +2 on the shifted ones). They read plausibly there on all
+        1,075,851 records the parser accepts.
+      - gps_week 0xFFFF == mc_gnssmeasreport.c:2684 "Gps_MeasBlk(0) - 0 SVs,
+        FC .., Wk 65535, .., TMs 3153599922176.0" on 187/187 records of one
+        capture, and f32 @15 is that same TMs in ns on 187/187.
+      - f_count and gps_ms have never been seen live on v6. Their offsets are
+        a STRUCTURAL TRANSFER from the versions on either side (v3, v8).
+      - The position block holds the firmware's built-in default (38.0,
+        -117.0, altitude 0, ~4,900 km uncertainty), the same values
+        tle_log.c:672 "TPC: Lat:.., Lon:.., Alt:.." prints. It is not a
+        location, so ``cd_lat_deg`` and its siblings stay None on v6.
+
+    v14 (0x0e) ships at two sizes with one header: 844 B (SDX24 EM160R) and
+    850 B (MDM9205 Quectel BG95-M1). On the 850 B form (690 records, 3
+    captures, no fix) (f_count, gps_week, gps_ms) == mc_gnssmeasreport.c:2906
+    "Gps_MeasBlk(0) - 0 SVs,FC ..,Wk 65535,Ms .." on 644/645 records of two
+    captures; the one left over has no such print in the F3 stream. (gps_week,
+    gps_ms) == the co-captured 0x1478 v0x03 on 690/690, and the +2-shifted
+    offsets match 0/690. f_count is a ms-rate counter (+1000 per 1000 ms) at a
+    capture-constant offset to 0x1478's f_count. Where the 6 extra body bytes
+    sit is not established; the body is raw on both sizes.
 
     **Shifted layout (v21/23/24, 13-byte header):** the newer silicon
     inserts a 2-byte u16 at [1:3], shifting the frame counter and GPS
@@ -219,13 +250,15 @@ class Diag0x147B:
     | version (hex) | records | captures | size (B) | chipset(s)                   |
     |--------------:|--------:|---------:|---------:|------------------------------|
     | 0x00 ( 0)     |  2,183  |    5     | 183      | MDM9600 (Sierra MC7700)      |
+    | 0x06 ( 6)     |  1,029  |    3     | 304      | MDM9x35 (Netgear AC791L)     |
     | 0x0E (14)     |    225  |    2     | 844      | SDX24 (Quectel EM160R)       |
+    | 0x0E (14)     |    690  |    3     | 850      | MDM9205 (Quectel BG95-M1)    |
     | 0x15 (21)     |     90  |    2     | 2248     | SDX65 (Inseego M3100)        |
     | 0x18 (24)     |  1,579  |   28     | 2472     | SDX72 (Foxconn T99W640)      |
     | 0x1C (28)     |  5,953  |   29     | 2635     | SDX72 (Inseego FX4200)       |
 
-    The version byte is declared as ``{"enum": [0, 8, 9, 11, 14, 18, 21, 23,
-    24, 28]}`` in ``field_invariants`` — a chipset-generation discriminator is
+    The version byte is declared as ``{"enum": [0, 3, 6, 8, 9, 11, 14, 18,
+    21, 23, 24, 28]}`` in ``field_invariants`` — a version discriminator is
     exactly what an enum invariant is for. Invariant checking surfaces
     previously-unseen variants (e.g., a future SDX75 v=25) instead of
     silently passing them through. The 503 B and 2464 B variants are spread
@@ -244,7 +277,8 @@ class Diag0x147B:
     gps_week: int
     gps_ms: int
     raw: bytes
-    # v3 (MDM9615) only: the Cell-DB position block, None on other versions.
+    # v3 (MDM9615) only: the Cell-DB position block, None on other versions
+    # (v6 carries the block too, but only ever the firmware's default position).
     cd_lat_deg: float | None = None
     cd_lon_deg: float | None = None
     cd_alt_m: float | None = None
@@ -265,14 +299,16 @@ class Diag0x147B:
 
 
 # Per-version payload sizes from a 43,632-record corpus walk, extended as new
-# versions appear. Size is strictly version-correlated — each
-# chipset-generation version byte ships exactly one record length. Used as a
-# Layer-1 gate so a (version, len) pair outside this set returns None rather
-# than silently mis-parsing a future-firmware layout that reuses a known
-# version byte at a new length (size-invariance is not format-invariance).
-# Mirrors the _VERSION_TO_SIZE gate in the sibling 0x1478 parser.
-_VERSION_TO_SIZE = {0x00: 183, 0x03: 215, 0x08: 445, 0x09: 503, 0x0b: 535, 0x0e: 844, 0x12: 1011,
-                    0x15: 2248, 0x17: 2464, 0x18: 2472, 0x1c: 2635}
+# versions appear. Size is version-correlated: every version byte ships one
+# record length, except v14, which has two (844 B on SDX24, 850 B on MDM9205)
+# under the same header. Used as a Layer-1 gate so a (version, len) pair
+# outside this set returns None rather than silently mis-parsing a
+# future-firmware layout that reuses a known version byte at a new length
+# (size-invariance is not format-invariance). Mirrors the _VERSION_TO_SIZE
+# gate in the sibling 0x1478 parser.
+_VERSION_TO_SIZES = {0x00: (183,), 0x03: (215,), 0x06: (304,), 0x08: (445,), 0x09: (503,),
+                     0x0b: (535,), 0x0e: (844, 850), 0x12: (1011,),
+                     0x15: (2248,), 0x17: (2464,), 0x18: (2472,), 0x1c: (2635,)}
 
 # Header field offsets are version-dependent. The legacy layout (v0..v18) packs
 # f_count(u32)@1, gps_week(u16)@5, gps_ms(u32)@7 — F3-grounded on v18 (SDX55
@@ -324,8 +360,8 @@ _VERSION_TO_SIZE = {0x00: 183, 0x03: 215, 0x08: 445, 0x09: 503, 0x0b: 535, 0x0e:
 # enum).
 #   version: (f_count_off, gps_week_off, gps_ms_off)
 _HEADER_OFFSETS = {
-    0x00: (1, 5, 7), 0x03: (1, 5, 7), 0x08: (1, 5, 7), 0x09: (1, 5, 7), 0x0b: (1, 5, 7),
-    0x0e: (1, 5, 7), 0x12: (1, 5, 7),
+    0x00: (1, 5, 7), 0x03: (1, 5, 7), 0x06: (1, 5, 7), 0x08: (1, 5, 7), 0x09: (1, 5, 7),
+    0x0b: (1, 5, 7), 0x0e: (1, 5, 7), 0x12: (1, 5, 7),
     0x15: (3, 7, 9), 0x17: (3, 7, 9), 0x18: (3, 7, 9), 0x1c: (3, 7, 9),
 }
 #   * v3 (0x03, MDM9615 Sierra EM7355, 215 B): the legacy layout. No capture
@@ -339,6 +375,15 @@ _HEADER_OFFSETS = {
 #     position update in the corpus. Byte 27 reads 18 (leap seconds,
 #     CANDIDATE); f32 @57 grows with time and resets on a TLE position update,
 #     but does not equal the printed Punc (CANDIDATE horizontal uncertainty).
+#   * v6 (0x06, MDM9x35 Netgear AC791L, 304 B): the legacy layout, sentinel-only
+#     like v3 (f_count 0, gps_week 0xFFFF, gps_ms 0 on 1,029/1,029). The body
+#     landmarks right after the header (f32 time uncertainty @15, leap byte @27,
+#     f64 position @33/@41/@49) sit at the legacy offsets, so the header is 11
+#     bytes. The position is the firmware default 38.0 / -117.0 with ~4,900 km
+#     uncertainty, so it is not surfaced as a Cell-DB position.
+#   * v14 (0x0e) at 850 B (MDM9205 Quectel BG95-M1): the 844 B form's header.
+#     (f_count, gps_week, gps_ms) == mc_gnssmeasreport.c:2906 "Gps_MeasBlk(0)"
+#     on 644/645 (the other has no print), (wk,ms) == 0x1478 v0x03 on 690/690.
 #   * v28 (0x1c, SDX72 Inseego FX4200, 2635 B): the shifted layout again —
 #     (f_count, gps_week, gps_ms) == mc_gnssmeasreport.c:7113 "L1Gps_MBlk(1Hz)
 #     .. FC ..,Wk ..,Ms .." 1333/1344 (rest: pe_MeGnssClockPut epochs); the
@@ -356,12 +401,12 @@ _HEADER_OFFSETS = {
 @register(LOG_GNSS_CD_DB_REPORT, domain="gnss",
     name="0x147B",
     primary_issue=None,
-    description="GNSS clock/cell database report; version-dependent header (legacy 11-byte v0/v8..18; +2-shifted 13-byte v21/v23/v24/v28) with f_count+gps_week+gps_ms decoded; body preserved as raw for ongoing RE",
-    version=11,
+    description="GNSS clock/cell database report; version-dependent header (legacy 11-byte v0..v18; +2-shifted 13-byte v21/v23/v24/v28) with f_count+gps_week+gps_ms decoded; body preserved as raw for ongoing RE",
+    version=12,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="The header (version, f_count, gps_week, gps_ms) is decoded on eleven chipset-generation versions: a legacy 11-byte header (v0 MDM9600, v3 MDM9615, v8 MDM9x30, v9 MDM9x07, v11 SDX20/MDM9x50/MDM9207, v14 SDX24, v18 SDX55) and a 13-byte header shifted by +2 behind a u16 at [1:3] (v21 SDX65, v23 SDX62, v24 SDX72 T99W640, v28 SDX72 FX4200). On v8, v11, v14, v18, v23, v24 and v28, f_count, gps_week and gps_ms equal the firmware's own Cell-DB and measurement-block F3 prints (cd_task.c 'consolidated NF report [Fcount=..]', cd_utils.c 'PE: Deliver PQWP [GpsWk .. GpsMs ..]', mc_gnssmeasreport.c 'Gps_MeasBlk .. FC, Wk, Ms', mgp_pe_api 'PE: Slow Clock Time', tle_ptm_mgr.cpp 'Slowclock Update') with record-level exact matches across MDM9207, MDM9x30, MDM9250, SDX20, SDX24, SDX55, SDX62 and SDX72 captures; v11 (wk,ms) also equals the 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C payload. Versions without F3 in the available captures are grounded externally: v9 decoded UTC matches an LG290P reference receiver, the modem's NMEA RMC and AT+QGPSLOC seconds; v0 matches AT!GPSLOC GPS time (its gps_week is WNRO-rolled by 1024); v21 (wk,ms) equals the co-captured 0x1478. f_count on v0, v9 and v21 is decoded by structural transfer only. On the shifted versions f_count is u32@3, not u32@1. Version/size pairs are checked over a 60K-record corpus walk. The log name is cross-checked against an external MIT-licensed reference that does not decode the body. On v3 (MDM9615) the Cell-DB position (f64 radian lat/lon @33/@41, f64 altitude @49) equals the tle_log.c TPC Lat/Lon/Alt print on 79/79 records. The body is otherwise not decoded.",
+    source_detail="The header (version, f_count, gps_week, gps_ms) is decoded on twelve chipset-generation versions: a legacy 11-byte header (v0 MDM9600, v3 MDM9615, v6 MDM9x35, v8 MDM9x30, v9 MDM9x07, v11 SDX20/MDM9x50/MDM9207, v14 SDX24 and MDM9205, v18 SDX55) and a 13-byte header shifted by +2 behind a u16 at [1:3] (v21 SDX65, v23 SDX62, v24 SDX72 T99W640, v28 SDX72 FX4200). On v8, v11, v14, v18, v23, v24 and v28, f_count, gps_week and gps_ms equal the firmware's own Cell-DB and measurement-block F3 prints (cd_task.c 'consolidated NF report [Fcount=..]', cd_utils.c 'PE: Deliver PQWP [GpsWk .. GpsMs ..]', mc_gnssmeasreport.c 'Gps_MeasBlk .. FC, Wk, Ms', mgp_pe_api 'PE: Slow Clock Time', tle_ptm_mgr.cpp 'Slowclock Update') with record-level exact matches across MDM9205, MDM9207, MDM9x30, MDM9250, SDX20, SDX24, SDX55, SDX62 and SDX72 captures; v11 (wk,ms) also equals the 0x60 EVENT_GNSS_TLE_TIME_UPDATE_C payload. Versions without F3 in the available captures are grounded externally: v9 decoded UTC matches an LG290P reference receiver, the modem's NMEA RMC and AT+QGPSLOC seconds; v0 matches AT!GPSLOC GPS time (its gps_week is WNRO-rolled by 1024); v21 (wk,ms) equals the co-captured 0x1478. f_count on v0, v9 and v21 is decoded by structural transfer only. v3 and v6 are attested only at the no-time sentinel (gps_week 0xFFFF, f_count and gps_ms 0): gps_week equals the measurement-block print, and the f_count and gps_ms offsets are a structural transfer. On the shifted versions f_count is u32@3, not u32@1. Version/size pairs are checked over a 60K-record corpus walk. The log name is cross-checked against an external MIT-licensed reference that does not decode the body. On v3 (MDM9615) the Cell-DB position (f64 radian lat/lon @33/@41, f64 altitude @49) equals the tle_log.c TPC Lat/Lon/Alt print on 79/79 records; on v6 the same block holds only the firmware default position, so it is left in the raw bytes. The body is otherwise not decoded.",
     source_url="",
     # fields_parsed/fields_identified are intentionally unset: the body
     # region is still preserved as ``raw``, so an equal-value declaration
@@ -370,12 +415,14 @@ _HEADER_OFFSETS = {
     #
     # Layer-2 plausibility (corpus walk over 43,632 records plus later
     # captures):
-    #   version (offset 0): {0x00, 0x08, 0x09, 0x0b, 0x0e, 0x12, 0x15, 0x17, 0x18, 0x1c}
+    #   version (offset 0): {0x00, 0x03, 0x06, 0x08, 0x09, 0x0b, 0x0e, 0x12, 0x15, 0x17, 0x18, 0x1c}
     #     0x00 (0)  =  183B (MDM9600: Sierra MC7700)
+    #     0x03 (3)  =  215B (MDM9615: Sierra EM7355)
+    #     0x06 (6)  =  304B (MDM9x35: Netgear AC791L)
     #     0x08 (8)  =  445B (MDM9x30: MC7455)
     #     0x09 (9)  =  503B (MDM9240 EP06A, MDM9240 EG95-NA)
     #     0x0b (11) =  535B (SDX20 V2 / MDM9650 / MDM9207-OCPU)
-    #     0x0e (14) =  844B (SDX24: EM160R)
+    #     0x0e (14) =  844B (SDX24: EM160R) or 850B (MDM9205: BG95-M1)
     #     0x12 (18) = 1011B (SDX55: FN980m, EM9190, RM500Q)
     #     0x15 (21) = 2248B (SDX65: Inseego M3100 — shifted header)
     #     0x17 (23) = 2464B (SDX62: RM520N-GL)
@@ -389,7 +436,7 @@ _HEADER_OFFSETS = {
     # gps_ms remain undeclared because they are time-varying (no enum/range
     # fits).
     field_invariants={
-        "version": {"enum": [0, 3, 8, 9, 11, 14, 18, 21, 23, 24, 28]},
+        "version": {"enum": [0, 3, 6, 8, 9, 11, 14, 18, 21, 23, 24, 28]},
     },
     # timebase_roles=("absolute-time", "ts-anchor"). Per-code, cross-chipset
     # evidence:
@@ -428,15 +475,17 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
     Preserves the full payload as ``raw`` for downstream RE of the body
     region (bytes 11..end) which contains per-SV health/nav-message data.
 
-    Eight chipset-generation variants observed (see ``Diag0x147B``
+    Twelve version bytes, thirteen (version, size) forms observed (see ``Diag0x147B``
     docstring for the full version/size matrix):
 
     - MC7700  MDM9600: v=0,  183 B (gps_week is the 1024-rolled week)
     - EM7355  MDM9615: v=3,  215 B (+ Cell-DB position lat/lon/alt)
+    - AC791L  MDM9x35: v=6,  304 B (no-time sentinel on every record)
     - MC7455  MDM9x30: v=8,  445 B
     - EP06A   MDM9240: v=9,  503 B
     - EG18-NA SDX20-V2: v=11, 535 B
     - EM160R  SDX24:   v=14, 844 B
+    - BG95-M1 MDM9205: v=14, 850 B (same header as the 844 B form)
     - FN980m  SDX55:   v=18, 1011 B
     - M3100   SDX65:   v=21, 2248 B (+2-shifted header)
     - RM520N-GL SDX62: v=23, 2464 B (+2-shifted header)
@@ -444,13 +493,13 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
     - FX4200  SDX72:   v=28, 2635 B (+2-shifted header)
 
     The header carries the same three fields on every version, at the
-    legacy offsets (v0/8/9/11/14/18) or the +2-shifted ones (v21/23/24) — see
+    legacy offsets (v0..v18) or the +2-shifted ones (v21/23/24/28) — see
     ``_HEADER_OFFSETS``.
 
     Layer-1 invariant: rejects (returns None on) any record whose
     (version, len) pair is outside the corpus-validated set
-    ``{(0,183), (8,445), (9,503), (11,535), (14,844), (18,1011), (21,2248),
-    (23,2464), (24,2472), (28,2635)}``. A v=18
+    ``{(0,183), (3,215), (6,304), (8,445), (9,503), (11,535), (14,844),
+    (14,850), (18,1011), (21,2248), (23,2464), (24,2472), (28,2635)}``. A v=18
     record at 535 bytes (wrong size for the version) would otherwise
     parse through the 11-byte header path with a mis-attributed body —
     the "same version byte, new layout" trap. A visible parse-rate drop
@@ -459,15 +508,14 @@ def parse_0x147b(log_time: int, data: bytes) -> Diag0x147B | None:
     if len(data) < 13:
         return None
     # Layer-1 version gate.
-    if data[0] not in (0, 3, 8, 9, 11, 14, 18, 21, 23, 24, 28):
+    if data[0] not in (0, 3, 6, 8, 9, 11, 14, 18, 21, 23, 24, 28):
         return None
     # Layer-1 per-version size gate. The `not in` form above keeps the
     # version gate visible to static audits; this is the semantic
-    # (version, len) pairing check — size is strictly version-correlated
-    # across the corpus.
-    if len(data) != _VERSION_TO_SIZE[data[0]]:
+    # (version, len) pairing check.
+    if len(data) not in _VERSION_TO_SIZES[data[0]]:
         return None
-    # Version-aware header offsets — v21/v23/v24 shift the header by +2.
+    # Version-aware header offsets — v21/v23/v24/v28 shift the header by +2.
     fc_off, wk_off, ms_off = _HEADER_OFFSETS[data[0]]
     cd_lat = cd_lon = cd_alt = None
     if data[0] == 0x03:

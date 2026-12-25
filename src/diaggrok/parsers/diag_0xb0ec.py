@@ -5,7 +5,7 @@ Wrapper layout + NAS PDU dispatch live in ``_lte_nas_ota_helpers.py``.
 Uses ID-only parser naming.
 
 Log name: LOG_LTE_NAS_EMM_PLAIN_OTA_INCOMING_MSG
-Also known as: LOG_LTE_NAS_EMM_PLAIN_OTA_INCOMING_MSG_LOG_C, LOG_EMM_STATE, LOG_LTE_NAS_EMM_STATE, LOG_LTE_NAS_EMM_PLAIN_OTA_INCOMING_MESSAGE, LOG_LTE_NAS_EMM_OTA_IN_MSG_LOG_C, LTE NAS EMM Plain OTA Incoming Message
+Also known as: LOG_EMM_STATE, LOG_LTE_NAS_EMM_STATE, LOG_LTE_NAS_EMM_PLAIN_OTA_INCOMING_MESSAGE, LOG_LTE_NAS_EMM_OTA_IN_MSG_LOG_C, D [EMM] OTA messages, LTE NAS EMM Plain OTA Incoming Message
 """
 from __future__ import annotations
 

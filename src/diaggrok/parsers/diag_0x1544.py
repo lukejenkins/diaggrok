@@ -75,8 +75,8 @@ the modem's own AT surface in the SAME capture (``AT+QGPSLOC=2``):
   altitude wrt mean sea level, 0x24 3×f32 (PDOP, HDOP, VDOP), 0x25 u64 UTC
   ms, 0x26 u8 leap seconds, 0x27 (u16 gps_week, u32 tow_ms).  Six
   independent agreements with AT ground truth: lat/lon to AT's 5-decimal
-  rounding; 0x1B altitude equal to AT's altitude while 0x1A sits 13 m lower
-  (the geoid separation, so the ELLIPSOID/MSL assignment is not
+  rounding; 0x1B altitude equal to AT's altitude while 0x1A differs by
+  the geoid separation (so the ELLIPSOID/MSL assignment is not
   interchangeable); 0x24's middle f32 equal to AT's HDOP; and 0x25 / 0x27 /
   0x26 mutually consistent — gps_week+tow resolves 18 s ahead of the 0x25 UTC
   stamp, which is exactly 0x26's value.
@@ -155,12 +155,55 @@ update, Lat:<rad> Long:<rad>" vs the nearest ``qmi_position_report``
 per-capture median 2.4 m.  QMI reports at exactly (0, 0) are the no-fix
 sentinel and are excluded from the join.
 
+Version 0x01: client open / close (22 bytes)
+--------------------------------------------
+
+A v0x01 record carries no QMI message.  It marks a QMI client connection
+opening or closing, and shares four fields with the v0x02 header, each two
+bytes earlier:
+
+    off  type  name                 v0x02 offset
+    0    u8    version (1)          0
+    1    u8    client event         -    (0 = open, 2 = close)
+    2    u32   service id           4
+    6    u32   format_type          8
+    10   u32   client id            12
+    14   u32   ref_value            16   (QMI client handle)
+    18   u32   open client count    -
+
+Evidence is 12 records in 5 captures, all from one SDX72 modem (FX4200) and
+one firmware, all on service 0x10 (LOC).  The firmware's own F3 prints name
+the event and the count on 12/12:
+
+* 6/6 event-0 records come 0.01-0.03 ms after loc_client.c:1087 "locClnt_Init
+  returned l_ClientHandle = .., l_MaxNumClients = N", and the u32 @18 equals N.
+* 6/6 event-2 records come 0.01-0.02 ms after loc_client.c:1147
+  "locClnt_Release for l_ClientHandle = .., l_MaxNumClients = N", itself
+  preceded by "locQmiShimClientDisconnectCb".  The u32 @18 equals N again.  N
+  falls by one on each release, so it is the number of open clients.
+* All 10 distinct ``ref_value`` values are printed as "QmiHandle=0x.." by
+  loc_qmi_shim.c in the same capture.
+
+The v0x02 stream agrees.  No earlier v0x02 record carries the handle of an
+opening client and the very next record is a request on it (6/6); none follows
+on the handle of a closing one (6/6).  Service id, format_type and client id
+equal those of the v0x02 records on the same handle (12/12).
+
+Other event values and other services have not been seen; an unlisted event
+value gives ``client_event`` None.
+
 ``ref_value`` (u32 @16)
 -----------------------
 
-F3 never prints ``ref_value`` (no reprint in 1.2M co-temporal frames), so it
-cannot be F3-grounded.  It is a per-(QMI service) CONSTANT, not a per-record
-switch and not a live timestamp:
+On the LOC service this is the QMI client handle, one value per client
+connection.  FX4200 (SDX72) captures carry five or six per capture, v0x01
+records open and close them, and loc_qmi_shim.c prints them as
+"QmiHandle=0x..".  On other services its meaning is not grounded.
+
+The two captures below carry a single value per service, and F3 there does
+not print it (no reprint in 1.2M co-temporal frames).  That is what one client
+per service looks like.  It is not a per-record switch and not a live
+timestamp:
 
     capture         svc 0x10 (LOC)          non-LOC service(s)
     --------------  ----------------------  ----------------------------
@@ -220,7 +263,7 @@ GNSS ranges on every slot inspected (elevation 0-90°, azimuth 0-360°, CN0
 
 ## Header layout (28 bytes)
 
-    Byte  0:     u8   version                (always 2)
+    Byte  0:     u8   version                (2; for 1 see "Version 0x01" above)
     Byte  1:     u8   sub_type               (QMI message type: 0, 1, 2)
     Byte  2:     u8   sequence_counter        (wrapping u8 counter, increments per record)
     Byte  3:     u8   flags                   (observed: 0, 1, 34)
@@ -230,7 +273,7 @@ GNSS ranges on every slot inspected (elevation 0-90°, azimuth 0-360°, CN0
     Bytes 9..11: u8   reserved[3]             (always 0)
     Bytes 12..13: u16  constellation_mask      (QMI client id)
     Bytes 14..15: u8   reserved[2]             (always 0)
-    Bytes 16..19: u32  ref_value               (per-service constant; see above)
+    Bytes 16..19: u32  ref_value               (LOC: QMI client handle; see above)
     Bytes 20..23: u32  counter2                (QMI message id, scoped per service)
     Bytes 24..25: u16  body_len                (exact body length = payload_size - 28)
     Bytes 26..27: u8   reserved[2]             (varies)
@@ -301,6 +344,17 @@ _HDR_SZ = calcsize(_HDR_FMT)
 assert _HDR_SZ == 28, f"Expected 28, got {_HDR_SZ}"
 
 
+# v0x01 client open / close record: version, event, then five u32 (service id,
+# format_type, client id, ref_value, open client count).
+_V1_FMT = '<BBIIIII'
+_V1_SZ = calcsize(_V1_FMT)
+assert _V1_SZ == 22, f"Expected 22, got {_V1_SZ}"
+
+# v0x01 event byte, per the firmware's locClnt_Init / locClnt_Release prints;
+# value 1 has not been seen.
+_CLIENT_EVENTS = {0: 'open', 2: 'close'}
+
+
 _TAG_01 = 0x01  # body tag — distinguishes NMEA-ASCII (v2) from binary-SV (v3)
 
 _SV_SLOT_SIZE = 28
@@ -367,7 +421,7 @@ _CONSTELLATION_CODES = {
 #     constant chipset-family key cannot explain.
 #   • Cut by service it is near-constant per service: LOC → a single big u32
 #     (0xef5401f0, the "unix_time_like" value; constant across all 3,786 LOC
-#     records, so a baked reference, not a live clock), while the small-int
+#     records, so not a live clock), while the small-int
 #     services each carry their own small int (WDS 0x09, WMS 0x14, AT 0x1c,
 #     DSD {0x20,0x3f}, NAS {0x06,0x0e,0x15}).
 #   • By (service, message_id): 11/13 groups (85%) are single-valued; the only
@@ -377,9 +431,10 @@ _CONSTELLATION_CODES = {
 #   carries 0x2c==44, NAS (0x03) a small int.
 # The 'unix_time_like' families are LOC-dominated fleets and the 'mixed'
 # families carry a broader service mix (the fn980 sample [0x20b0f580, 0x2c,
-# 0x43] is LOC's value + AT's 44 + one more service's int).  The values are
-# real (LOC does carry a firmware-baked u32), but a correct table would key
-# by service.  The per-family entries are kept as observed data for
+# 0x43] is LOC's value + AT's 44 + one more service's int).  On SDX72 the
+# firmware prints the LOC value as "QmiHandle", a client handle, so the
+# time reading of 'unix_time_like' below is doubtful: a handle can look like a
+# Unix time by accident.  A correct table would key by service.  The per-family entries are kept as observed data for
 # downstream compatibility; do NOT treat the `class` field as a semantic
 # bound.
 #
@@ -644,8 +699,8 @@ class QmiLocPositionReport:
     otherwise be interchangeable:
 
     * ``altitude_msl_m`` equals AT's altitude field exactly, while
-      ``altitude_ellipsoid_m`` sits ~13 m lower — the geoid separation at
-      the capture site. Swapping the two would break that agreement, so
+      ``altitude_ellipsoid_m`` differs from it by the geoid separation.
+      Swapping the two would break that agreement, so
       TLV 0x1A/0x1B are not assigned by convention but by measurement.
     * ``gps_week`` + ``gps_tow_ms`` resolves exactly ``leap_seconds`` ahead
       of ``utc_timestamp_ms``. Three fields mutually confirming one another
@@ -961,21 +1016,27 @@ class Diag0x1544:
 
     ``body_kind`` captures which interpretation was applied.  ``body_raw``
     is always preserved for downstream consumers.
+
+    A v0x01 record is a client open / close marker, not a message: its
+    ``body_kind`` is ``qmi_client_event``, the body is empty, and the message
+    fields it does not carry (``sub_type``, ``sequence_counter``, ``flags``,
+    ``counter2``) are None.
     """
     log_time: int
     version: int
-    sub_type: int
-    sequence_counter: int
-    flags: int
+    sub_type: int | None
+    sequence_counter: int | None
+    flags: int | None
     num_constellations: int
     format_type: int
     constellation_mask: int
     ref_value: int
-    counter2: int
+    counter2: int | None
     body_len: int
     body_raw: bytes
     # Discriminator: 'nmea' | 'binary_sv' | 'idle' | 'fn980_periodic_bundle'
     # | 'qmi_position_report' | 'qmi_at_text' | 'qmi_tlv_chain' | 'unknown'
+    # | 'qmi_client_event' (v0x01 only)
     #
     # The three qmi_* kinds cover well-formed QMI messages outside the four
     # established shapes (12-21% of records).  'unknown' means the
@@ -1063,6 +1124,18 @@ class Diag0x1544:
     # and its decoded fields when that string is a `+QGPSLOC:` response.
     at_text: str | None = None
     qgpsloc: QgpslocFix | None = None
+    # v0x01 only; None on v0x02.  `client_event_raw` is the event byte @1 and
+    # `open_client_count` the u32 @18, the service's open clients after it.
+    client_event_raw: int | None = None
+    open_client_count: int | None = None
+
+    @property
+    def client_event(self) -> str | None:
+        """'open' / 'close' on a v0x01 record; None on v0x02 and on an event
+        value that has not been seen."""
+        if self.client_event_raw is None:
+            return None
+        return _CLIENT_EVENTS.get(self.client_event_raw)
 
     @property
     def qmi_service_id(self) -> int:
@@ -1088,7 +1161,7 @@ class Diag0x1544:
         return _QMI_SERVICES.get(self.num_constellations)
 
     @property
-    def qmi_message_id(self) -> int:
+    def qmi_message_id(self) -> int | None:
         """QMI message id — the real meaning of ``counter2`` (u32 @20).
 
         The value predicts body shape with 100% purity because a message id
@@ -1106,6 +1179,8 @@ class Diag0x1544:
         Grounded on the AT service, where requests and
         responses balance exactly (204/204) in the RM500Q-AE capture.
         """
+        if self.sub_type is None:
+            return None
         return _QMI_MESSAGE_TYPES.get(self.sub_type)
 
     @property
@@ -1140,7 +1215,7 @@ class Diag0x1544:
         return self.body_header_enum
 
     @property
-    def body_format_subcode(self) -> int:
+    def body_format_subcode(self) -> int | None:
         """Legacy alias for ``counter2``; prefer ``qmi_message_id``.  The
         value is a QMI **message id**, so it predicts body
         shape for the ordinary reason that a message id determines a
@@ -1217,6 +1292,10 @@ class Diag0x1544:
             'qmi_client_id': self.qmi_client_id,
             'tlv_trailing_bytes': self.tlv_trailing_bytes,
         }
+        if self.client_event_raw is not None:
+            out['client_event_raw'] = self.client_event_raw
+            out['client_event'] = self.client_event
+            out['open_client_count'] = self.open_client_count
         if self.tlvs is not None:
             # STRUCTURE ONLY — QmiTlv.to_dict() emits (type, length) and
             # never the value, so a committed derived artifact carries the
@@ -1350,6 +1429,31 @@ def _decode_binary_sv_table(body: bytes) -> list[SvSlot] | None:
 # `gnss` is where a domain filter should surface it.  If a fleet shows
 # meaningful NON-GNSS QMI volume through 0x1544 (heavy WDS/NAS/WMS), a
 # `data`/`qmi` domain would be the better fit.
+def _parse_client_event(log_time: int, data: bytes) -> Diag0x1544 | None:
+    """Decode a v0x01 client open / close record (exactly 22 bytes)."""
+    if len(data) != _V1_SZ:
+        return None
+    (version, event, service_id, format_type,
+     client_id, ref_value, count) = unpack_from(_V1_FMT, data)
+    return Diag0x1544(
+        log_time=log_time,
+        version=version,
+        sub_type=None,
+        sequence_counter=None,
+        flags=None,
+        num_constellations=service_id,
+        format_type=format_type,
+        constellation_mask=client_id,
+        ref_value=ref_value,
+        counter2=None,
+        body_len=0,
+        body_raw=b'',
+        body_kind='qmi_client_event',
+        client_event_raw=event,
+        open_client_count=count,
+    )
+
+
 @register(
     LOG_GNSS_SV_AGGREGATE, domain="gnss",
     name="0x1544",
@@ -1360,9 +1464,10 @@ def _decode_binary_sv_table(body: bytes) -> list[SvSlot] | None:
         "fleet, hence the GNSS reputation: NMEA sentence, binary per-SV "
         "tracking table, position report (f64 lat/lon, DOP, GPS time), "
         "idle/keepalive, embedded AT text (QMI AT service), or FN980m "
-        "wardriving-mode periodic bundle sub-record."
+        "wardriving-mode periodic bundle sub-record. A 22-byte v0x01 record "
+        "marks a QMI client opening or closing."
     ),
-    version=13,
+    version=14,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -1391,10 +1496,15 @@ def _decode_binary_sv_table(body: bytes) -> list[SvSlot] | None:
         "captures).  Legacy GNSS-era field names (body_header_signature / "
         "_measurement / _enum, body_format_subcode, me_format_code, "
         "receiver_class) are kept for compatibility and documented as "
-        "misnomers.  Known gaps: ref_value is a per-service constant with "
-        "no F3 label; the AT service leaves 1-2 trailing bytes on 0.71% of "
+        "misnomers.  Known gaps: ref_value is the QMI client handle on "
+        "the LOC service (F3 'QmiHandle' on SDX72) and is not grounded on "
+        "other services; the AT service leaves 1-2 trailing bytes on 0.71% of "
         "its records; service ids 0x30 and 0x55 are unnamed.  A header "
-        "body_len overrunning the payload returns None."
+        "body_len overrunning the payload returns None.  Version 0x01 (22 B, "
+        "12 records from one SDX72 modem) is a client open / close marker, "
+        "F3-grounded on 12/12: each record follows a loc_client.c "
+        "'locClnt_Init' or 'locClnt_Release' print whose l_MaxNumClients "
+        "equals its count, and its ref_value is printed as QmiHandle."
     ),
     source_url="",
     # Field count: 11 header + 7 body-header (tag, seq_flag,
@@ -1407,16 +1517,18 @@ def _decode_binary_sv_table(body: bytes) -> list[SvSlot] | None:
     # counted: they re-decode the same bytes `at_text` already exposes, and
     # double-counting a re-parse would inflate the number.  The 5 QMI framing
     # aliases are likewise uncounted — they rename existing header fields
-    # rather than reach new bytes.  -> 42 parsed / 42 identified.
-    fields_parsed=42,
-    fields_identified=42,
+    # rather than reach new bytes.  -> 42 on v0x02, + 2 on v0x01 (the event
+    # byte and the open client count) = 44 parsed / 44 identified.
+    fields_parsed=44,
+    fields_identified=44,
     # version=0x02 holds across 451,819 records / 188 captures / 4+ chipset
     # generations (MDM9x07 / MDM9x30 / MDM9650 / SDX20 / SDX20 V2 / SDX55 /
-    # SDX62).  Size invariance is not format invariance: without this
+    # SDX62); version=0x01 is the 22 B client open / close marker (12 records,
+    # SDX72).  Size invariance is not format invariance: without this
     # invariant a future v=0x03 record with the same byte count would
     # silently mis-parse as v=0x02.
     field_invariants={
-        "version": {"enum": [0x02]},
+        "version": {"enum": [0x01, 0x02]},
     },
     # WiGLE tagging: per-SV cn0_db_hz + tracking_flag + sky geometry
     # (elevation_deg / azimuth_deg) + sv_id + constellation_name are exposed
@@ -1443,9 +1555,21 @@ def _decode_binary_sv_table(body: bytes) -> list[SvSlot] | None:
 def parse_0x1544(log_time: int, data: bytes) -> Diag0x1544 | None:
     """Parse a QMI packet-log (0x1544) payload.
 
-    Returns None if the payload is too short for the header, or
-    shorter than the header's declared body_len.
+    v0x02 is a QMI message.  It returns None if the payload is too short for
+    the header, or shorter than the header's declared body_len.  v0x01 is a
+    client open / close marker of exactly 22 bytes; any other size returns
+    None.
     """
+    # Layer-1 version gate.  Mirrors the field_invariants enum at parse
+    # time so a future v=0x03 record rejects early instead of populating a
+    # Diag0x1544 whose body-discrimination logic below was tuned against
+    # the 451,819-record v=0x02 corpus. Cheap belt-and-suspenders next to
+    # the layer-2 invariant.
+    if not data or data[0] not in (0x01, 0x02):
+        return None
+    if data[0] == 0x01:
+        return _parse_client_event(log_time, data)
+
     if len(data) < _HDR_SZ:
         return None
 
@@ -1455,14 +1579,6 @@ def parse_0x1544(log_time: int, data: bytes) -> Diag0x1544 | None:
      constellation_mask, _r6,
      ref_value, counter2,
      body_len, _r7, _r8) = unpack_from(_HDR_FMT, data)
-
-    # Layer-1 version gate. Mirrors the field_invariants enum at parse
-    # time so a future v=0x03 record rejects early instead of populating a
-    # Diag0x1544 whose body-discrimination logic below was tuned against
-    # the 451,819-record v=0x02 corpus. Cheap belt-and-suspenders next to
-    # the layer-2 invariant.
-    if version != 0x02:
-        return None
 
     # The header's u16 body_len declares the body.
     # A body_len that overruns the payload means the record is truncated —

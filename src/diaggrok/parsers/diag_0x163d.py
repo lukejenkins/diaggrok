@@ -117,8 +117,7 @@ Body-field notes:
   (890 / 604 distinct over 1,017). They are one quantity read twice:
   ``r(rf_metric_a, rf_metric_b)`` is **+0.9997** on RM500Q and **+0.9991** on
   RM520N-GL - the same "two readings of one quantity" motif as
-  ``bp_amp_i``/``bp_amp_q`` here, ``meas_block_a``/``_b`` in 0x163F and
-  ``rf_metric_1``/``_2`` in 0x1646.
+  ``bp_amp_i``/``bp_amp_q`` here and ``meas_block_a``/``_b`` in 0x163F.
 
   .. warning::
      The **unit** is still open, and the tempting reading does NOT survive a

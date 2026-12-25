@@ -1,11 +1,15 @@
-"""0x1587 — GNSS per-fix MGP report (variable: 49..416 bytes; 52/85/115 on SDX55).
+"""0x1587 — GNSS per-fix MGP report (variable size; 52/85/115 bytes on SDX55).
 
-20-byte header + size-keyed body; 6 known versions {0x09, 0x0C..0x10} with a
-per-version sentinel byte at offset 19. The header carries the GNSS
-measurement-block frame count (u32 @+1) and GPS msec (u32 @+7), F3-grounded
-on 5 versions. The 115-byte fix-detail body carries
-HEPE, vertical uncertainty and ellipsoidal altitude, F3-grounded on every
-version. The other size-classes' bodies are still exposed raw.
+20-byte header + size-keyed body; 7 known versions {0x03, 0x09, 0x0C..0x10}
+with a per-version sentinel byte at offset 19. On v0x09 and later the header
+carries the GNSS measurement-block frame count (u32 @+1) and GPS msec (u32
+@+7), F3-grounded on 5 versions. The 115-byte fix-detail body carries
+HEPE, vertical uncertainty and ellipsoidal altitude, F3-grounded on
+v0x0C..v0x10. The other size-classes' bodies are still exposed raw.
+
+v0x03 (MDM9615) is a fixed 1,218-byte record with a different header meaning:
+the frame-count slot is zero and +7 holds a millisecond tick count, not GPS
+time. It has its own decode path and leaves the v0x09+ fields None.
 
 Log name: LOG_EVENT_IPSEC_CHILD_SA_REKEY_DONE
 """
@@ -28,7 +32,16 @@ LOG_GNSS_TRACKING_1587 = 0x1587
 # When a v0x11 capture is decoded, ADD 0x11 here AND to the matching
 # field_invariants enum on @register below.
 # 0x09 (MDM9x35 Netgear AC791L survey; 2,048 records) added in v8.
-_KNOWN_VERSIONS = frozenset({0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10})
+# 0x03 (MDM9615 Sierra EM7355; 248 records) was added in v9 with its own
+# decode path: its header slots do not carry the v0x09+ values.
+_KNOWN_VERSIONS = frozenset({0x03, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10})
+
+# v0x03 has one attested length, on 248/248 records.
+_V03_VERSION = 0x03
+_V03_SIZE = 1218
+# First v0x03 byte that has been zero on every record; all of it to the end is
+# the unfilled part of the record.
+_V03_TAIL_START = 39
 
 # Record offset where the length-declared remainder begins;
 # u16 LE @+23 == len(record) - 25 (see parse_0x1587).
@@ -144,6 +157,53 @@ class Diag0x1587:
     No 115 B fix-detail record exists for v0x09 yet, so HEPE/altitude are
     not grounded on this version. A lone 414 B v0x09 record in the
     superseded segment (all-zero header) parses through the generic path.
+
+    ## v0x03 (MDM9615, Sierra EM7355) — own header meaning (v9)
+
+    248 records over 3 captures of one unit, 1,218 B each. No session had a
+    fix or GPS time (the firmware prints ``Wk 65535`` on every measurement
+    block), so only 20 byte positions are ever nonzero:
+
+        +0        u8      version 0x03
+        +1..+6            zero on 248/248 — v0x09+ keep meas_fcount, state_5
+                          and marker_6 here, v0x03 does not
+        +7..+10   u32 LE  timetick_ms    millisecond tick count, F3-grounded
+        +11..+14  u32 LE  timetick_2_ms  equal to +7 on 248/248
+        +15..+18          zero, as on every version
+        +19       u8      sentinel 0x06 (v0x09 0x0C, v0x0C 0x16, v0x0D 0x19 …)
+        +21       u8      body_class 0x05 — same slot as the later body-class id
+        +23       u16 LE  declared_len 473 — same slot as the later length word,
+                          but the record is longer (25 + 473 = 498), so here it
+                          is not the record length. CANDIDATE
+        +28..+31  u32 LE  timetick_3_ms  equal to +7 on 248/248
+        +36..+38          02 08 01 (02 07 01 on the first record of each
+                          capture) — raw
+        the rest          zero on 248/248
+
+    Oracle: one F3 message of the measurement engine (hash-only on this build,
+    so it has no text) carries the +7 value as its first argument at the same
+    instant: 242/242 records with a print within 76 ms, 0/239 against the next
+    print and 0/239 against the previous one.
+
+    The clock is the modem's millisecond tick count, not GPS time of week:
+
+    - it steps in exact multiples of 1000 with wall time (141,000 ms over
+      140,998.9 ms; 59,000 ms over 58,999.8 ms, twice);
+    - it reads 23,000 on the first record after a reboot;
+    - once the difference between the two records' own timestamps is taken out,
+      it runs 495..503 ms ahead of the u32 @+57 of the co-emitted 0x1478 and
+      500..509 ms ahead of the ``fcount_ref`` tick count of 0x147C in all three
+      sessions (the raw differences vary by session), while its distance to the measurement-block frame count and to
+      the GNSS RTC changes from session to session;
+    - it is over 250 million ms away from the GPS time of week of the record's own
+      timestamp in the two sessions that had network time. In the third the
+      timestamp itself was still counting from start-up, so the two agree
+      there and that session cannot tell them apart.
+
+    ``meas_fcount``, ``gps_msec``, ``fcount_2`` and the byte-level header
+    fields are None on v0x03. A record with a fix has not been seen, so what
+    the zero bytes hold is unknown; ``tail_all_zero`` turns False on the first
+    record that fills them.
 
     ## The small body classes are NOT per-SV measurements (F3)
 
@@ -288,16 +348,17 @@ class Diag0x1587:
       an altitude-scale constant. All of it stays raw in `body_raw`.
     """
     log_time: int
-    version: int           # byte 0 — one of {0x0C, 0x0D, 0x0E, 0x0F, 0x10}
-    counter_hi: int        # byte 1
-    counter_lo: int        # byte 2
-    byte_3: int            # byte 3 — counter/index; mirrors byte_13
-    flag_4: int            # byte 4 — state flag; mirrors flag_14
-    state_5: int           # byte 5 — GNSS tracking-state byte (parallels 0x14E0 byte+20)
-    marker_6: int          # byte 6 — marker, enum {0x05, 0x09, 0xff}
-    mid_raw: bytes         # bytes 7..12 — high-entropy counter/measurement (opaque)
-    byte_13: int           # byte 13 — mirror of byte_3
-    flag_14: int           # byte 14 — mirror of flag_4
+    version: int           # byte 0 — one of _KNOWN_VERSIONS
+    # The byte-level header fields below are None on v0x03 (see docstring).
+    counter_hi: int | None  # byte 1
+    counter_lo: int | None  # byte 2
+    byte_3: int | None      # byte 3 — counter/index; mirrors byte_13
+    flag_4: int | None      # byte 4 — state flag; mirrors flag_14
+    state_5: int | None     # byte 5 — GNSS tracking-state byte (parallels 0x14E0 byte+20)
+    marker_6: int | None    # byte 6 — marker, enum {0x05, 0x09, 0xff}
+    mid_raw: bytes | None   # bytes 7..12 — high-entropy counter/measurement (opaque)
+    byte_13: int | None     # byte 13 — mirror of byte_3
+    flag_14: int | None     # byte 14 — mirror of flag_4
     pad_15_18: bytes       # bytes 15..18 — confirmed zero-padding (corpus-wide)
     sentinel: int          # byte 19 — per-version, distribution mirrors version
     body_size: int
@@ -313,11 +374,39 @@ class Diag0x1587:
     alt_unc_m: float | None    # rec +91 LE-f32 — vertical uncertainty (m); == TLE "AltUnc:" (F3-GROUND)
     altitude_hae_m: float | None  # rec +95 LE-f32 — altitude above WGS-84 ellipsoid (m); == TLE "Alt:" (F3-GROUND)
     # --- header u32 words (v8), F3-grounded on v0x09/0D/0E/0F/10 ---
-    meas_fcount: int = 0  # rec +1 u32 LE — measurement-block FC; == F3 MeasBlk "FC"
-    gps_msec: int = 0     # rec +7 u32 LE — GPS msec; == the same F3 line's "Ms"
-    fcount_2: int = 0     # rec +11 u32 LE — second, earlier frame count (CANDIDATE)
+    # None on v0x03, whose slots hold other values.
+    meas_fcount: int | None = 0  # rec +1 u32 LE — measurement-block FC; == F3 MeasBlk "FC"
+    gps_msec: int | None = 0     # rec +7 u32 LE — GPS msec; == the same F3 line's "Ms"
+    fcount_2: int | None = 0     # rec +11 u32 LE — second, earlier frame count (CANDIDATE)
+    # --- v0x03 only (v9); None on every other version ---
+    timetick_ms: int | None = None    # rec +7 u32 LE — ms tick count (F3-GROUND)
+    timetick_2_ms: int | None = None  # rec +11 u32 LE — equal to +7 on 248/248
+    timetick_3_ms: int | None = None  # rec +28 u32 LE — equal to +7 on 248/248
+    body_class: int | None = None     # rec +21 u8 — 5 (CANDIDATE)
+    declared_len: int | None = None   # rec +23 u16 LE — 473 (CANDIDATE)
+    head_raw: bytes | None = None     # rec +1..+6 — zero on 248/248
+    tail_all_zero: bool | None = None  # rec +39..end is all zero (248/248)
 
     def to_dict(self) -> dict[str, Any]:
+        if self.version == _V03_VERSION:
+            return {
+                'type': 'Diag0x1587',
+                'log_time': self.log_time,
+                'version': self.version,
+                'timetick_ms': self.timetick_ms,
+                'timetick_2_ms': self.timetick_2_ms,
+                'timetick_3_ms': self.timetick_3_ms,
+                'head_hex': self.head_raw.hex(),
+                'pad_15_18_hex': self.pad_15_18.hex(),
+                'sentinel': self.sentinel,
+                'body_class': self.body_class,
+                'declared_len': self.declared_len,
+                # +25..+38: the last part of the record with nonzero bytes
+                'body_head_hex': self.body_raw[5:_V03_TAIL_START - 20].hex(),
+                'tail_all_zero': self.tail_all_zero,
+                'body_size': self.body_size,
+                'payload_size': 20 + self.body_size,
+            }
         d = {
             'type': 'Diag0x1587',
             'log_time': self.log_time,
@@ -349,6 +438,45 @@ class Diag0x1587:
         return d
 
 
+def _parse_v03(log_time: int, data: bytes) -> Diag0x1587 | None:
+    """v0x03 (MDM9615): fixed 1,218 bytes, tick-count header (see docstring)."""
+    if len(data) != _V03_SIZE:
+        return None
+    return Diag0x1587(
+        log_time=log_time,
+        version=data[0],
+        counter_hi=None,
+        counter_lo=None,
+        byte_3=None,
+        flag_4=None,
+        state_5=None,
+        marker_6=None,
+        mid_raw=None,
+        byte_13=None,
+        flag_14=None,
+        pad_15_18=data[15:19],
+        sentinel=data[19],
+        body_size=len(data) - 20,
+        body_raw=data[20:],
+        horiz_flag_80=None,
+        vert_flag_81=None,
+        accuracy2_m=None,
+        hepe_m=None,
+        alt_unc_m=None,
+        altitude_hae_m=None,
+        meas_fcount=None,
+        gps_msec=None,
+        fcount_2=None,
+        timetick_ms=struct.unpack_from('<I', data, 7)[0],
+        timetick_2_ms=struct.unpack_from('<I', data, 11)[0],
+        timetick_3_ms=struct.unpack_from('<I', data, 28)[0],
+        body_class=data[21],
+        declared_len=struct.unpack_from('<H', data, 23)[0],
+        head_raw=data[1:7],
+        tail_all_zero=not any(data[_V03_TAIL_START:]),
+    )
+
+
 # Ground-truth recipe — NOT hardware-verified. SIM8202G-M2 (SIMCom SDX55) is
 # the recommended target. Written for v=0x0F, the most-attested version
 # corpus-wide (49.7%); the 5 versions {0x0C..0x10} are sequential
@@ -362,8 +490,8 @@ class Diag0x1587:
 @register(
     LOG_GNSS_TRACKING_1587, domain="gnss",
     name="0x1587",
-    description="GNSS per-fix MGP report (0x1587); 20-byte header (u32 measurement FCount @+1 + u32 GPS msec @+7, F3-grounded) + size-keyed body; 6 versions {0x09, 0x0C..0x10}; size-115 fix-detail carries HEPE @+86, vertical uncertainty @+91 and ellipsoidal altitude @+95 (F3-grounded on all 5 versions)",
-    version=8,
+    description="GNSS per-fix MGP report (0x1587); 20-byte header (u32 measurement FCount @+1 + u32 GPS msec @+7, F3-grounded) + size-keyed body; 7 versions {0x03, 0x09, 0x0C..0x10}; v0x03 (MDM9615, 1218 B) carries a ms tick count @+7 instead; size-115 fix-detail carries HEPE @+86, vertical uncertainty @+91 and ellipsoidal altitude @+95 (F3-grounded on v0x0C..0x10)",
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -375,8 +503,14 @@ class Diag0x1587:
         "(MDM9x35 Netgear AC791L, 2,048 records, v8). Header u32 @+1 "
         "(measurement-block FC) and u32 @+7 (GPS msec) equal the (FC, Ms) "
         "pair of the same epoch's F3 MeasBlk line on v0x09 (1883/1885), "
-        "v0x0D, v0x0E, v0x0F and v0x10 (514/514). F3-grounded on "
-        "every version: v0x0C EM7455 (MDM9x30), v0x0D EG25-G (MDM9x07), v0x0E "
+        "v0x0D, v0x0E, v0x0F and v0x10 (514/514). v0x03 (MDM9615 Sierra "
+        "EM7355, 248 records, fixed 1218 B, no fix in any session) does not "
+        "use that header: +1..+6 are zero and the u32 @+7 (repeated @+11 and "
+        "@+28) is the modem's ms tick count, equal to the first argument of a "
+        "co-emitted F3 message on 242/242 records (0/239 one print later or "
+        "earlier); bytes +39..+1217 are zero on 248/248. The 115-byte "
+        "fix-detail body is F3-grounded on "
+        "v0x0C EM7455 (MDM9x30), v0x0D EG25-G (MDM9x07), v0x0E "
         "EG18-NA, v0x0F RM500Q-AE + SIM8202G-M2 (SDX55), v0x10 RM520N-GL "
         "(SDX62). The record is the per-fix MGP report — 100% co-emitted with "
         "mc_peak.c per-SV C/No and 1:1 with lm_mgp.c 'Received FIX REPORT "
@@ -384,7 +518,7 @@ class Diag0x1587:
         "pairs, +5 GNSS tracking-state, +6 marker enum {0x05,0x09,0xff}, "
         "+15..+18 zero padding, +19 per-version sentinel); u16 LE @+23 is a "
         "length word (len == 25 + u16@23 on 960,982/960,983 records). The "
-        "115-byte body is one slot map across all versions: +86 LE-f32 HEPE "
+        "115-byte body is one slot map across v0x0C..v0x10: +86 LE-f32 HEPE "
         "(== lm_mgp.c 'hepe:'), +91 LE-f32 vertical uncertainty (== TLE "
         "'AltUnc:'), +95 LE-f32 altitude above the ellipsoid (== TLE 'Alt:'; "
         "HAE per NMEA GGA); +80/+81 flags and +82 accuracy2 are CANDIDATE; "
@@ -398,12 +532,15 @@ class Diag0x1587:
     # 11 named header scalars (version, counter_hi, counter_lo, byte_3,
     # flag_4, state_5, marker_6, byte_13, flag_14, sentinel, body_size) +
     # hepe_m, alt_unc_m, altitude_hae_m (size-115 body, F3-grounded) = 14
-    # IDENTIFIED. accuracy2_m (+82) and the +80/+81 flag bytes are CANDIDATE —
-    # parsed but not yet named → 17 parsed. mid_raw (+7..+12) and the rest of
-    # body_raw (+20..) remain opaque — the record is NOT 100% decoded.
-    fields_parsed=20,
-    fields_identified=16,
-    # version is genuinely polymorphic — 5 sequential format revisions
+    # IDENTIFIED; + meas_fcount and gps_msec (v8) = 16. accuracy2_m (+82), the
+    # +80/+81 flag bytes and fcount_2 are CANDIDATE → 20 parsed. v0x03 adds
+    # timetick_ms and its two copies (identified) = 19, and body_class,
+    # declared_len, head_raw and tail_all_zero (not identified) → 27 parsed.
+    # mid_raw (+7..+12) and the rest of body_raw (+20..) remain opaque — the
+    # record is NOT 100% decoded.
+    fields_parsed=27,
+    fields_identified=19,
+    # version is genuinely polymorphic — 7 format revisions
     # observed across the corpus. Size invariance is not format invariance:
     # this enum is the protection against silent mis-parse on a future
     # v=0x11 record. ADD 0x11 (and any later values) here when a new
@@ -414,15 +551,16 @@ class Diag0x1587:
     # uninitialized-sentinel value. A 4th value would signal a firmware
     # format change — surfaced as an enum violation.
     field_invariants={
-        "version":  {"enum": [0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10]},
+        "version":  {"enum": [0x03, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10]},
         "marker_6": {"enum": [0x05, 0x09, 0xFF]},
     },
 )
 def parse_0x1587(log_time: int, data: bytes) -> Diag0x1587 | None:
     """Parse a 0x1587 GNSS tracking detail record.
 
-    Layer-1 first-byte version-gate: only the 5 corpus-observed versions
-    {0x0C..0x10} are accepted; anything else returns None.  The matching
+    Layer-1 first-byte version-gate: only the 7 corpus-observed versions
+    {0x03, 0x09, 0x0C..0x10} are accepted; anything else returns None. v0x03
+    also requires its one attested length.  The matching
     layer-2 ``field_invariants={"version": {"enum": [...]}}`` on the
     @register call provides a backstop via ``check_invariants()``.
     """
@@ -430,6 +568,8 @@ def parse_0x1587(log_time: int, data: bytes) -> Diag0x1587 | None:
         return None
     if data[0] not in _KNOWN_VERSIONS:
         return None
+    if data[0] == _V03_VERSION:
+        return _parse_v03(log_time, data)
     # u16 LE @+23 declares the byte count that follows the 25-byte prefix
     # (len == 25 + u16@23 on 41/41 sampled corpus records spanning all 5
     # versions and 17 size classes, 46..416 B, and consistent with the

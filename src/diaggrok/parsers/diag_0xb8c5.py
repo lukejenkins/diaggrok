@@ -9,6 +9,9 @@ ONE record per 1 ms subframe.
 Both versions wrap the same element list in a 0xFC container. Every element
 starts with a u32 header packed as ``type:8 | length:12 | flags:12``; the
 length INCLUDES the header, and the elements must tile the container exactly.
+``flags`` is a back-link: the length, in u32 words, of the TLV before this one
+(1 after the container header or a terminator, 8 after a 32 B entry). The
+framing is shared with 0xB8C8, 0xB8C9 and 0xB8CB (see ``_nr5g_fw_tlv.py``).
 
     v0x02:  [0] version=0x02, [1:4] zero, [4:8] 0xFC container header
             (12-bit length = size-4), elements from [8]
@@ -23,11 +26,17 @@ length INCLUDES the header, and the elements must tile the container exactly.
     element type 0xFE, length 4 — terminator (flags 0x008, or 0x001 twice in
         the container-only 16B record that carries no entries)
 
+Spill form (v0x02, 2,568 B): no container. A 32 B 0xFD TLV at [4] leads a flat
+list of entries and terminators to the end of the payload. All 4 such records
+found (RM500Q and R500L5, both SDX55) hold 79 entries. The lead is
+the cut-off tail of earlier data and is not decoded; ``record_descriptor``,
+``meas_config`` and ``num_entries`` are then raw reads inside it.
+
 The byte[5] values 0x28 / 0x48 / 0x0c, which track record size, are the low
 byte of the container length, and the per-element ``block_flags`` byte
-(0x10 / 0x80) is the element header's flag nibble. Walking by length decodes
-every size class; a fixed ``(size-12)//32`` entry count covers only the 32N
-family.
+(0x10 / 0x80) is the low nibble of the back-link, shifted up by 4.
+Walking by length decodes every size class; a fixed ``(size-12)//32`` entry
+count covers only the 32N family.
 
 Whole-corpus validation (168/169 sessions; the 169th, a 3,160-record EM9190
 capture, could not be read by the capture reader):
@@ -46,9 +55,9 @@ Entry words (offsets within the 24-byte entry):
              (Compal RXM-G1 v0x02). Shifted-bit-window nulls peak at
              54/924, 4/264 and 4/50.
              bits[9:6] = subframe 0..9 (steps one per record, wraps into
-             SFN+1). bits[5:0] = ``entry_tag`` and bits[31:20] =
-             ``word0_hi`` are ungrounded (tag steps by 0x20 across entries
-             of one record).
+             SFN+1). bits[5:0] = ``entry_tag``: bit 5 is the half-subframe,
+             the low bit of the 0.5 ms slot count bits[9:5]; bits[4:0] and
+             bits[31:20] = ``word0_hi`` are ungrounded.
     [+4:8]   u32 — ~0x257FFC..0x258000, slow drift; role ungrounded.
     [+8:12]  u32 — a free-running counter, not a measurement: unique on
              every record, high u16 advances exactly +75 per 1 ms record,
@@ -77,6 +86,7 @@ from struct import unpack_from
 from typing import Any
 
 from diaggrok.codes import LOG_NR5G_L1_MEAS_STATUS
+from diaggrok.parsers._nr5g_fw_tlv import FwTlvWalk, walk_fw_tlv
 from diaggrok.parsers._v0_tlv import V0TlvRecord, parse_v0_tlv
 from diaggrok.registry import register
 
@@ -100,7 +110,7 @@ class Nr5gTlvElement:
 
     elem_type: int
     length: int
-    flags: int  # header bits [31:20] — 0x001 on the first entry, 0x008 after
+    flags: int  # header bits [31:20] — previous TLV's length in u32 words
     offset: int
 
     def to_dict(self) -> dict[str, Any]:
@@ -222,6 +232,8 @@ class Diag0xB8C5:
     entries: list[Nr5gL1MeasEntry] = field(default_factory=list)
     num_blocks: int = 0  # count of TLV type-0x00 entry elements
     elements: list[Nr5gTlvElement] = field(default_factory=list)
+    spill: bool = False  # 0xFD-led flat list instead of a 0xFC container
+    spill_lead_len: int | None = None  # bytes in the undecoded 0xFD lead
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -234,6 +246,9 @@ class Diag0xB8C5:
             "num_blocks": self.num_blocks,
             "payload_size": self.payload_size,
         }
+        if self.spill:
+            d["spill"] = True
+            d["spill_lead_len"] = self.spill_lead_len
         if self.entries:
             d["entries"] = [e.to_dict() for e in self.entries]
         if self.elements:
@@ -254,7 +269,8 @@ class Diag0xB8C5:
     primary_issue=None,
     name="0xB8C5",
     description="NR5G L1 per-subframe measurement status — TLV element list, F3-grounded SFN/subframe (v=0x02 + v=0x00)",
-    version=8,
+    version=9,
+    issues=(),
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -268,7 +284,8 @@ class Diag0xB8C5:
         "free-running counter, not a measurement. A record shorter than its "
         "0xFC container length (or < 8 B on v0x02), or whose TLV elements do "
         "not tile the container, returns None (registry WARN) rather than a "
-        "header-only record with the entries silently dropped. "
+        "header-only record with the entries silently dropped. The rare "
+        "0xFD-led v0x02 spill records are a flat list of the same elements. "
         "The remaining entry words stay raw or "
         "CANDIDATE."
     ),
@@ -279,8 +296,8 @@ class Diag0xB8C5:
     # v=0x00 dispatches into the shared parse_v0_tlv decoder. Both versions
     # enforce a strong layer-1 gate before structural decode.
     field_invariants={"version": {"enum": [0x00, 0x02]}},
-    fields_identified=10,
-    fields_parsed=10,
+    fields_identified=12,
+    fields_parsed=12,
 )
 def parse_0xb8c5(
     log_time: int, data: bytes
@@ -294,7 +311,8 @@ def parse_0xb8c5(
     ``sfn`` / ``subframe`` from word 0. A record that is shorter than its
     0xFC container declares, or whose elements do not tile the container,
     returns None (registry WARN); a v0x02 record longer than its
-    container decodes header-only (no elements, no entries).
+    container decodes header-only (no elements, no entries), as does a v0x02
+    body that opens with neither a container nor a complete 0xFD-led list.
     """
     if len(data) < 4:
         return None
@@ -305,17 +323,17 @@ def parse_0xb8c5(
         if rec is not None:
             # parse_v0_tlv already enforces container length == size-12; an
             # element list that then fails to tile it is malformed.
-            v0_elements = walk_tlv_elements(data, 16)
-            if v0_elements is None:
+            walk = walk_fw_tlv(data, 12)
+            if walk is None:
                 return None
-            for el in v0_elements:
+            for el in walk.elements:
                 if el.elem_type != TLV_ENTRY or el.length != ENTRY_ELEMENT_LEN:
                     continue
-                pre, w0, w1, w2, w3, w4, w5 = unpack_from("<7I", data, el.offset + 4)
+                w1, w2, w3, w4, w5 = el.words
                 rec.entries.append(Nr5gL1MeasEntryV0(
-                    entry_header=w0, word1=w1, counter=w2, status_flags=w3,
-                    word4=w4, word5=w5, elem_flags=el.flags, pre_word=pre,
-                    **_sfn_fields(w0),
+                    entry_header=el.timing_word, word1=w1, counter=w2,
+                    status_flags=w3, word4=w4, word5=w5, elem_flags=el.tag,
+                    pre_word=el.elem_rev, **_sfn_fields(el.timing_word),
                 ))
         return rec
     if version != 0x02:
@@ -326,34 +344,28 @@ def parse_0xb8c5(
     meas_config = unpack_from("<I", data, 8)[0] if len(data) >= 12 else 0
     num_entries = unpack_from("<I", data, 12)[0] if len(data) >= 16 else 0
 
-    # TLV body decode. The 0xFC container header sits at [4] and its 12-bit
-    # length must equal size-4; the elements after it are walked by length, so
-    # every size class decodes (a fixed "(size-12)//32" count covers only the
-    # 32N family).
+    # TLV body decode: one 0xFC container at [4] that spans the record, or a
+    # 0xFD-led flat list. The elements are walked by length, so every size
+    # class decodes (a fixed "(size-12)//32" count covers only the 32N family).
     size = len(data)
-    elements: list[Nr5gTlvElement] = []
-    entries: list[Nr5gL1MeasEntry] = []
-    if data[4] == TLV_CONTAINER:
-        container_len = (record_descriptor >> 8) & 0xFFF
-        if container_len > size - 4:
-            # The container declares more bytes than the record holds
-            # (truncated) — fail loud (registry WARN), not header-only.
+    walk = walk_fw_tlv(data, 4)
+    if walk is None:
+        if data[4] == TLV_CONTAINER and (record_descriptor >> 8) & 0xFFF >= size - 4:
+            # Truncated, or the elements do not tile the container — fail
+            # loud (registry WARN), not header-only.
             return None
-        if container_len == size - 4:
-            walked = walk_tlv_elements(data, 8)
-            if walked is None:
-                return None  # elements overrun/do not tile the container
-            elements = walked
-        # container_len < size-4: unexplained trailing bytes — kept header-only.
-    for el in elements:
+        # Bytes after the container, or an unknown body — kept header-only.
+        walk = FwTlvWalk(spill=False)
+    elements = [Nr5gTlvElement(t.tlv_type, t.length, t.tag, t.offset)
+                for t in walk.tlvs]
+    entries: list[Nr5gL1MeasEntry] = []
+    for el in walk.elements:
         if el.elem_type != TLV_ENTRY or el.length != ENTRY_ELEMENT_LEN:
             continue
-        off = el.offset + 8
-        w0, timing_field, meas_word, status_flags, validity_mask, beam_mask = \
-            unpack_from("<6I", data, off)
+        timing_field, meas_word, status_flags, validity_mask, beam_mask = el.words
         entries.append(
             Nr5gL1MeasEntry(
-                entry_header=w0,
+                entry_header=el.timing_word,
                 timing_field=timing_field,
                 meas_word=meas_word,
                 meas_lo=meas_word & 0xFFFF,
@@ -362,8 +374,8 @@ def parse_0xb8c5(
                 is_valid=(validity_mask != 0xFFFFFFFF),
                 beam_mask=beam_mask,
                 block_flags=data[el.offset + 2],
-                elem_flags=el.flags,
-                **_sfn_fields(w0),
+                elem_flags=el.tag,
+                **_sfn_fields(el.timing_word),
             )
         )
     num_blocks = len(entries)
@@ -378,4 +390,6 @@ def parse_0xb8c5(
         entries=entries,
         num_blocks=num_blocks,
         elements=elements,
+        spill=walk.spill,
+        spill_lead_len=walk.lead_len,
     )

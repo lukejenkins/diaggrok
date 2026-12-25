@@ -180,11 +180,11 @@ class Diag0x1850:
     0x1850,
     name="0x1850",
     description="0x1850 — IPA data-path log dump: version + counter + 4 sub-tables (total=a+b; 20B/26B entries) + tail (v∈{1,2,3,4,5,6,15}; F3-grounded IPA per version, not LTE ML1 / not NAS)",
-    version=7,
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Clean-room RE across MDM9x30/MDM9250/SDX20/SDX55/SDX62/SDX65/SDX72 captures (1,850 records, 31 (version,size) classes), F3-grounded per version against ipa_log.c / ipa_ctl_clk.c / ipa_ctl_task.c sites. Versions 1-6 and 15 decoded; v5 is the 2796 B Orbic R562L5 (SDX62) form with the v4/v6 header and 26 B entries (F3-grounded 8/8, ipa_log.c:2969/2991). v15 is the Inseego FX4200 (SDX72) form: v4/v6 grammar with an 8-B header extension, tables from offset 16 (450/450 walk, all 14 sizes; 209/214 on an ipa_ctl_clk.c pipe stop/start; table totals = ipa_log.c:3400 num_dl_fltr/num_dl_rtng/num_ul_fltr/num_ul_rtng state 170/202, null 52/210). A record whose 4-table walk overruns the payload, a v2/v3 tail-bearing record shorter than the 5192 B fixed buffer, or a v1 record shorter than its 2072 B buffer returns None. Table contents and the counter clock remain unconfirmed.",
+    source_detail="Clean-room RE across MDM9x30/MDM9250/SDX20/SDX55/SDX62/SDX65/SDX72 captures (1,850 records, 31 (version,size) classes), F3-grounded per version against ipa_log.c / ipa_ctl_clk.c / ipa_ctl_task.c sites. Versions 1-6 and 15 decoded; v5 is the 2796 B Orbic R562L5 (SDX62) form with the v4/v6 header and 26 B entries (F3-grounded 8/8, ipa_log.c:2969/2991). v15 is the Inseego FX4200 (SDX72) form: v4/v6 grammar with an 8-B header extension, tables from offset 16 (450/450 walk, all 14 sizes; 209/214 on an ipa_ctl_clk.c pipe stop/start; table totals = ipa_log.c:3400 num_dl_fltr/num_dl_rtng/num_ul_fltr/num_ul_rtng state 170/202, null 52/210). A record whose 4-table walk overruns the payload, a v2/v3 tail-bearing record shorter than the 5192 B fixed buffer, a v1 record shorter than its 2072 B buffer, or a v4+ record whose slack behind table 4 is not a whole number of entries returns None. Table contents and the counter clock remain unconfirmed.",
     issues=(),
     fields_identified=7,
     fields_parsed=7,
@@ -208,6 +208,10 @@ def parse_0x1850(log_time: int, data: bytes) -> Diag0x1850 | None:
         return None  # table walk overran / broke total=a+b: truncated
     elif version in (2, 3) and end < len(data) < _V23_BUFFER_LEN:
         return None  # tail-bearing fixed buffer cut short
+    elif version in _COUNTER_AT_4 and (len(data) - end) % entry_size:
+        # v4+ slack behind table 4 is room for entries that moved out, so it is
+        # a whole number of entries (all 12,713 records); anything else is cut.
+        return None
     return Diag0x1850(
         log_time=log_time,
         version=version,

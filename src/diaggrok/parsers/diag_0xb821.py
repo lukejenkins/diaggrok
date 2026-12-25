@@ -41,9 +41,18 @@ sfn_subfn bit packing (timestamp-proven per version):
     same-cell pairs within 1 ms, median error 24 us, across all 20 v12
     captures; v9 85/85, v14 12/12, v17 114/118, v23 163/178 (the misses are
     connected-mode DCCH records, logged 1-7 ms from their air slot). The old
-    reading, (low 16 bits >> 4, & 0xF), matched 0% on every version. v26
-    has 5 pairs: its SFN window fits, its subframe bits do not, so v26
-    subframe is None. A record whose SFN and subframe bits are all zero was
+    reading, (low 16 bits >> 4, & 0xF), matched 0% on every version.
+    v26: 8,993 records / 5 RG650V-NA captures, 5,476
+    stamped. Bits 3..6 take only 0..9 and bits 7..8 are always 0, so the
+    field is a 1 ms subframe, not a 30 kHz slot (0..19 needs 5 bits). On the
+    1,132 same-channel same-cell pairs whose bits 3..6 differ, SFN*10 +
+    subframe fits the timestamp within 1 ms on 918 (796/853 without
+    DL-DCCH), against 49/1132 within 0.5 ms for SFN alone and 140 for a
+    0.5 ms slot reading; RRC-RECONF 89/89, UL-DCCH 575/578. The ~1.5 ms
+    residual on the first 5 pairs was cross-channel (UL-DCCH vs PCCH): it
+    flips sign with pair direction, a fixed per-channel logging offset,
+    and the large corpus shows the same +1.5 ms on UL-DCCH -> PCCH.
+    A record whose SFN and subframe bits are all zero was
     not stamped by the firmware (BCCH-BCH, standalone SIBs, some UL):
     sfn_stamped is False there and sfn/subframe mean nothing.
 
@@ -55,7 +64,8 @@ Version 17 layout (SDX62 RM520N, Rel-16):
     [7:9]   u16  physical_cell_id
     [9:17]  u64  cell_global_id (60-bit NCGI of the camped serving cell:
                   PLMN-Identity in the high 24 bits, 36-bit NCI in the low
-                  bits — see decode_ncgi)
+                  bits — see decode_ncgi, which refuses the two word
+                  shapes that carry no usable identity)
     [17:21] u32  nr_arfcn
     [21:24] u24  sfn_subfn (3 bytes)
     [24]    u8   pdu_id                   (channel discriminator)
@@ -157,14 +167,15 @@ _SIB_MASK_OFFSET = {9: 18, 12: 17, 14: 17, 17: 25, 19: 25, 23: 25, 26: 25}
 _NCGI_VERSIONS = frozenset({17, 19, 23, 26})
 # sfn_subfn bit packing (module docstring): the 10-bit SFN starts at bit 16
 # on the 4-byte v9 field and at bit 9 on every 3-byte version; the 4-bit
-# subframe (1 ms) sits at bit 3 everywhere it is proven. v26 is left out of
-# _SUBFRAME_VERSIONS: 5 timing pairs fit its SFN window but not bits 3..6.
+# subframe (1 ms) sits at bit 3 on every version. v26 joined in v33:
+# 918/1132 same-channel pairs with differing bits 3..6 fit within 1 ms
+# (module docstring); its old 5-pair misfit was cross-channel logging offset.
 # v19 is in: on all 18 same-cell, same-channel pairs whose subframe bits
 # differ (SIB1 at 2 vs SI at 5), bits 3..6 bring the timestamp error to
 # <= 0.47 ms, against ~2.75 ms with them ignored; SFN fits 233/233 pairs.
 _SFN_SHIFT = {9: 16, 12: 9, 14: 9, 17: 9, 19: 9, 23: 9, 26: 9}
 _SUBFRAME_SHIFT = 3
-_SUBFRAME_VERSIONS = frozenset({9, 12, 14, 17, 19, 23})
+_SUBFRAME_VERSIONS = frozenset({9, 12, 14, 17, 19, 23, 26})
 
 # pdu_id -> channel name, per wire version. Clean-room derived from record
 # bytes. Each
@@ -181,7 +192,10 @@ _SUBFRAME_VERSIONS = frozenset({9, 12, 14, 17, 19, 23})
 # versions: PCCH is 5 up to v19 and 6 on v23/v26, UL-CCCH 6 vs 7, UL-DCCH 8 vs 9.
 # A whole-corpus census (924 captures, 392,054 records) added v9 25,
 # v12 1, v14 9/28, v23 11/36 and v26 11. Ids carrying 1-octet PDUs that only
-# fit as a Complete (v9 10, v14 10, v23 12, v26 12) and v9 9/24 stay unmapped.
+# fit as a Complete (v9 10, v14 10, v23 12) and v9 9/24 stay unmapped. v26 12
+# is RRC-RECONF-COMPLETE: its 2-bit rrc-TransactionIdentifier
+# equals the preceding RRC-RECONF's on 247/247 records over 5 RG650V captures,
+# all 4 tid values present, 2-123 ms after the Reconfiguration (v17's test).
 _RRC_TYPE_MAPS = {
     9: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
         5: 'PCCH', 6: 'UL-CCCH', 8: 'UL-DCCH', 25: 'RADIO-BEARER-CONFIG'},
@@ -203,7 +217,7 @@ _RRC_TYPE_MAPS = {
          36: 'RADIO-BEARER-CONFIG'},
     26: {1: 'BCCH-BCH', 2: 'BCCH-DL-SCH', 3: 'DL-CCCH', 4: 'DL-DCCH',
          6: 'PCCH', 7: 'UL-CCCH', 9: 'UL-DCCH', 11: 'RRC-RECONF',
-         36: 'RADIO-BEARER-CONFIG'},
+         12: 'RRC-RECONF-COMPLETE', 36: 'RADIO-BEARER-CONFIG'},
 }
 
 
@@ -371,15 +385,33 @@ def decode_ncgi(cell_global_id: Optional[int]) -> Optional[tuple[str, str, int]]
     The PLMN octets are nibble-swapped BCD: octet1 = MCC2<<4|MCC1,
     octet2 = MNC3<<4|MCC3, octet3 = MNC2<<4|MNC1 (MNC3 == 0xF ⇒ 2-digit MNC).
 
-    Returns ``None`` for a zero/absent id or when the PLMN nibbles are not
-    valid BCD digits (so an unexpected layout yields no fabricated PLMN
-    rather than garbage). Verified against the black-box oracle and an AT network scan on
+    Returns ``None`` when the word carries no usable identity:
+
+    * zero or absent;
+    * **bits [27:0] zero, or any bit above 59 set.** Two on-wire shapes land here:
+
+      - PLMN with NCI 0. The PLMN is usually left over from the last SIB1 the
+        modem read, not this record's cell: it equals the last earlier SIB1 on
+        48,911 of the 52,138 such records that have one, and contradicts the
+        cell's own SIB1 on 14,650.
+      - TCL MW513U (SDX62): ``PLMN << 36`` ORed with ``NCI << 28``. The two
+        overlap, so neither can be read back, and the digit check below can
+        pass by chance. ``NCI << 28`` always leaves bits [27:0] zero.
+
+      No other record in the corpus has those bits zero: 830,813 v17 / v19 /
+      v23 / v26 records keep their identity. A real NCI whose low 28 bits are
+      all zero would be refused too; none has been seen.
+    * the PLMN nibbles are not valid BCD digits.
+
+    The raw word stays available as ``cell_global_id``. Verified against the black-box oracle and an AT network scan on
     RM520N-GL SDX62: cgi <plmn><nci> (PLMN 311/480) →
     MCC 311 / MNC 480 / NCI <nci> (Verizon n5).
     """
-    if not cell_global_id:
+    if not cell_global_id or cell_global_id >> 60:
         return None
     nci = cell_global_id & 0xFFFFFFFFF
+    if nci & 0xFFFFFFF == 0:
+        return None
     plmn = (cell_global_id >> 36) & 0xFFFFFF
     o1 = (plmn >> 16) & 0xFF
     o2 = (plmn >> 8) & 0xFF
@@ -408,7 +440,7 @@ class Diag0xB821:
     arfcn: int
     # System frame number (0..1023) and subframe (0..9, 1 ms) from
     # sfn_subfn; packing per version in the module docstring. subframe is
-    # None on v26 (bits not proven). Both are meaningless when sfn_stamped
+    # None only on a version outside _SUBFRAME_VERSIONS. Both are meaningless when sfn_stamped
     # is False: the firmware left the SFN and subframe bits zero.
     sfn: int
     subframe: Optional[int]
@@ -437,7 +469,9 @@ class Diag0xB821:
     # Decomposes as PLMN-Identity (high 24 bits, BCD) + NR Cell Identity
     # (low 36 bits); see decode_ncgi(). None on v7/v9/v12/v14. A value that
     # repeats across records (e.g. 0x01300621 in the upper word) is one
-    # operator's PLMN + NCI prefix, not a format constant.
+    # operator's PLMN + NCI prefix, not a format constant. Always the raw word:
+    # on some records it is not a usable NCGI, and then the ncgi_* fields below
+    # stay unset (see decode_ncgi).
     cell_global_id: Optional[int] = None
     # NCGI decode: camped serving PLMN + NCI from cell_global_id.
     ncgi_mcc: str = ""
@@ -867,7 +901,7 @@ def _decode_outer_choice(
 @register(LOG_NR5G_RRC_OTA_MSG, domain="rrc",
     name="0xB821",
     description="NR5G RRC Over-The-Air message with ASN.1 PER-encoded content",
-    version=32,
+    version=34,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -884,7 +918,10 @@ def _decode_outer_choice(
         "+ msg_length returns None (registry WARN). The v17+ cell_global_id "
         "decodes to ncgi_mcc / ncgi_mnc / ncgi_nci (PLMN BCD high 24 bits + "
         "36-bit NCI), validated against the black-box oracle on RM520N-GL (Verizon n5 311/480 "
-        "NCI <nci>). "
+        "NCI <nci>). They stay unset when bits [27:0] of the word are zero or a bit "
+        "above 59 is set: a PLMN with NCI 0 (52,267 records, the PLMN usually left "
+        "over from the last SIB1 read) or the TCL MW513U packing that ORs NCI << 28 "
+        "over the PLMN (11 records). "
         "Version-bound grounding: every extracted PDU dissects in stock tshark "
         "nr-rrc.<channel> with 0 malformed — v9 772/772 (3 SDX55 modules, 7 "
         "channels; PCCH 5G-S-TMSI and MIB fields A/B-equal), v12 1239/1239 (19 "
@@ -921,8 +958,8 @@ def _decode_outer_choice(
         "tshark and wardrive host-clock session starts. sfn_subfn packing is "
         "proven per version against the diag timestamp: SFN*10 + subframe "
         "advances by the log_time delta on same-cell pairs (v12 819/820 within "
-        "1 ms, median 24 us; v9 85/85, v17 114/118, v23 163/178); v26 subframe "
-        "is unproven (None). Header PCI/ARFCN equal the black-box oracle's GSMTAPv3 tags on "
+        "1 ms, median 24 us; v9 85/85, v17 114/118, v23 163/178; v26 918/1132 "
+        "same-channel pairs over 5 RG650V captures). Header PCI/ARFCN equal the black-box oracle's GSMTAPv3 tags on "
         "822/825 byte-joined v12 records (the 3 misses are ambiguous MIB "
         "joins). v12 pdu_id 25 is a bare RadioBearerConfig, byte-equal to the "
         "carrying LTE nr-RadioBearerConfig2-r15 on 3/3 records. Still "
@@ -943,7 +980,7 @@ def _decode_outer_choice(
     fields_parsed=69,
     field_invariants={
         # Validated against 1,544 DLF records / 23 captures / 4 chipsets plus
-        # 7 RG650V SDX72 v26 records.
+        # 8,993 RG650V SDX72 v26 records over 5 captures.
         # version is the u32-LE discriminator used to pick header layout.
         # rrc_release is 15 (Rel-15) on v7/v9/v12, 16 (Rel-16) on v14/v17,
         # 17 (Rel-17) on v26. rrc_version_raw varies with firmware and is not

@@ -5,9 +5,15 @@ class `Diag0xB9B9`, type string `Diag0xB9B9`). Besides the decoded fields
 below, the record keeps the generic fields ``config_word`` (u32@4),
 ``data_density`` and ``body_raw``.
 
-## Two coupled forms
+## Two versions
 
-Runtime extraction of all 8 bearing captures (8.0M records walked) finds
+* **v0x02**: two coupled forms, 64 B and 132 B (next section).
+* **v0x03**: TCL MW513U (SDX62), 64 B only, 16 records / 1 capture. The
+  v0x02 64 B layout with only the version changed; see "v0x03" below.
+
+## Two coupled forms (v0x02)
+
+Runtime extraction of 8 bearing captures (8.0M records walked) finds
 exactly two forms, never crossed:
 
   64 B  | hdr 02 00 03 00 | u32 @24 = 0x80  |   266 records / 3 captures
@@ -23,7 +29,7 @@ v0x02.
 
 Byte map (both forms; the 132 B form adds the tail):
 
-    offset 0   : u16 LE  version      = 2        (gated)
+    offset 0   : u16 LE  version      = 2 or 3   (gated)
     offset 2   : u16 LE  hdr_u16_2    = 3        (gated; meaning unknown)
     offset 4   : u32 LE  sys_time word (config_word), NR frame timing, grounded:
                    bits 29..31 numerology (mu)
@@ -82,8 +88,22 @@ carries no per-record data in the corpus. It is exposed as ``tail_raw`` and
 at the attested (header, layout_word, size) is reported, not dropped.
 Whether layout_word is a bitmask of the sub-blocks present is unverified.
 
-The gate is strict and coupled: version u16 == 2, hdr_u16_2 == 3, and
-``len(data) == _FORMS[layout_word]``. Any other header, layout word or size,
+## v0x03
+
+Every byte range v0x02 names holds on all 16 records: layout_word 0x80, the
+constants at 20 / 28 / 32, zero from 37 on, sys_time reserved bits 0, and
+ref_abs_slot at slot 0 of a frame, 3..8 slots before sys_time. All are mu 0,
+and ref_ms_counter is 1010 throughout.
+
+* **F3, labeled.** ``nrfw_cmd_proc_sys.c:13801`` "CDRX Error RECOVER: ...
+  current frame = F, subframe = S" follows 8 of the 16 records and is exactly 12
+  subframes after the record's (SFN, subframe) on 8/8, across the SFN wrap
+  ((1022, 8) -> frame 0). The other 8 have no such print. The ``scs 0`` of the
+  ``nrfw_cmd_proc_sys.c:10209`` wakeup print equals mu.
+* The 132 B form has not been seen on v0x03 and is refused.
+
+The gate is strict and coupled: version u16 in {2, 3}, hdr_u16_2 == 3, and
+``len(data)`` equal to the size attested for that version and layout_word. Any other header, layout word or size,
 or a crossed pair (0x80 at 132 B, 0x110 at 64 B), returns None, so the
 registry's dispatch WARN and the unhandled tally report it. A new form is new
 firmware or a misframe and must be investigated.
@@ -154,15 +174,16 @@ class Diag0xB9B9:
 
 
 # The version gate is enforced because size invariance is not format
-# invariance: a future v!=0x02 emission at an attested byte count is
-# rejected rather than silently mis-parsed as v=0x02. The corpus carries
-# two forms, 64 B and 132 B (2,729 records, M3100 SDX65 + RM520N-GL); both
-# share the header and u32 @24 selects the size. See the module docstring.
-_B9B9_VERSION_OBSERVED = 0x02
+# invariance: a future version at an attested byte count is rejected rather
+# than silently mis-parsed. v0x02 carries two forms, 64 B and 132 B, and u32
+# @24 selects the size; v0x03 is attested at 64 B only. See the module docstring.
 _B9B9_HDR_U16_2 = 3
 _B9B9_BASE_SIZE = 64
-# layout_word (u32 @24) -> the only payload size it is attested at.
-_B9B9_FORMS: dict[int, int] = {0x80: 64, 0x110: 132}
+# version -> layout_word (u32 @24) -> the only payload size it is attested at.
+_B9B9_FORMS: dict[int, dict[int, int]] = {
+    0x02: {0x80: 64, 0x110: 132},
+    0x03: {0x80: 64},
+}
 # [64:132] of the 132 B form, byte-identical on all 2,729 corpus records.
 _B9B9_TAIL_132 = bytes.fromhex(
     "11010000"
@@ -176,18 +197,18 @@ _B9B9_TAIL_132 = bytes.fromhex(
     0xB9B9,
     name="0xB9B9",
     description="0xB9B9 — NR5G CDRX sleep/wakeup record: F3-grounded NR sys_time (mu/SFN/subframe/slot) + candidate reference slot counters (legacy CodeB9B9)",
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Runtime extraction of all 8 bearing captures (RM520N-GL, M3100 SDX65): two forms, 64 B (266 records) and 132 B (2,729 records), behind a strict coupled layout_word (u32 @24) -> size gate {0x80: 64, 0x110: 132} and a two-half header check (u16 2, u16 3). u32@4 is F3-grounded as NR CDRX sys_time (mu 29..31 / SFN 19..28 / subframe 15..18 / slot-in-subframe 10..14): the F3 nrfw_cmd_proc_sys.c:12299 CDRX current frame+subframe is +6..+9 subframes after it on 427/427 joins (5 captures, both forms, mu 0 and 1), and the nrfw_cmd_proc_sys.c:8956 scs equals mu on 495/495. u16@12 ref_abs_slot and u16@9 ref_ms_counter are candidates; the 132 B tail is constant across the corpus.",
+    source_detail="v0x02, runtime extraction of 8 bearing captures (RM520N-GL, M3100 SDX65): two forms, 64 B (266 records) and 132 B (2,729 records), behind a strict coupled layout_word (u32 @24) -> size gate {0x80: 64, 0x110: 132} and a two-half header check (u16 2, u16 3). u32@4 is F3-grounded as NR CDRX sys_time (mu 29..31 / SFN 19..28 / subframe 15..18 / slot-in-subframe 10..14): the F3 nrfw_cmd_proc_sys.c:12299 CDRX current frame+subframe is +6..+9 subframes after it on 427/427 joins (5 captures, both forms, mu 0 and 1), and the nrfw_cmd_proc_sys.c:8956 scs equals mu on 495/495. u16@12 ref_abs_slot and u16@9 ref_ms_counter are candidates; the 132 B tail is constant across the corpus. v0x03 (TCL MW513U SDX62, 16 records / 1 capture, 64 B only) is the v0x02 64 B layout: F3 nrfw_cmd_proc_sys.c:13801 CDRX current frame+subframe is +12 subframes after sys_time on 8/8 records that have the print.",
     source_url="",
     issues=(),
     fields_identified=13,
     fields_parsed=13,
     field_invariants={
-        "version": {"enum": [_B9B9_VERSION_OBSERVED]},
-        "payload_size": {"enum": sorted(_B9B9_FORMS.values())},
+        "version": {"enum": sorted(_B9B9_FORMS)},
+        "payload_size": {"enum": sorted({n for f in _B9B9_FORMS.values() for n in f.values()})},
         "subframe": {"range": [0, 9]},
         "ref_ms_counter": {"range": [0, 10239]},
     },
@@ -196,10 +217,10 @@ def parse_0xb9b9(log_time: int, data: bytes) -> Diag0xB9B9 | None:
     if len(data) < 28:
         return None
     version, hdr_u16_2 = unpack_from('<HH', data, 0)
-    if version != _B9B9_VERSION_OBSERVED or hdr_u16_2 != _B9B9_HDR_U16_2:
+    if version not in (0x02, 0x03) or hdr_u16_2 != _B9B9_HDR_U16_2:
         return None
     layout_word = unpack_from('<I', data, 24)[0]
-    if _B9B9_FORMS.get(layout_word) != len(data):
+    if _B9B9_FORMS[version].get(layout_word) != len(data):
         return None
     config_word = unpack_from('<I', data, 4)[0]
     nonzero = sum(1 for b in data[2:] if b != 0)
@@ -212,7 +233,7 @@ def parse_0xb9b9(log_time: int, data: bytes) -> Diag0xB9B9 | None:
     ref_sfn, ref_slot = divmod(ref_abs_slot, 10 << mu)
     return Diag0xB9B9(
         log_time=log_time,
-        version=data[0],
+        version=version,
         config_word=config_word,
         data_density=density,
         payload_size=len(data),

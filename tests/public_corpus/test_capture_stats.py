@@ -317,3 +317,141 @@ def test_command_line(tmp_path, capsys):
     assert out.startswith("frames 4 ")
     assert "0x10 LOG" in out and "0xB0C0" in out and "top F3 subsystems:" in out
     assert ds.main([str(tmp_path / "missing.hdlc")]) == 2
+
+
+# ── per (log code, version), through an injected reader ─────────────────────
+
+V8, V8AT3, V32, UNREG = 0xFE11, 0xFE12, 0xFE13, 0xFE14
+
+
+@pytest.fixture
+def versioned():
+    """Toy parsers that keep their version in three different places. They are
+    removed afterwards, so the result does not depend on the installed parsers."""
+    from diaggrok import registry
+    fields = {V8: "u8", V8AT3: "u8@3", V32: "u32le"}
+    saved = {c: (registry._registry.get(c),
+                 dict(registry._overrides[c]) if c in registry._overrides else None)
+             for c in fields}
+
+    def toy(log_time, data):
+        return {"n": len(data)}
+
+    for c, vf in fields.items():
+        registry.register(c, name=f"Toy{c:04X}", version=1, author="test", source_type="re",
+                          source_detail="test fixture", replace=True, version_field=vf)(toy)
+    yield
+    for c, (entry, ovr) in saved.items():
+        if entry is None:
+            registry._registry.pop(c, None)
+        else:
+            registry._registry[c] = entry
+        if ovr is None:
+            registry._overrides.pop(c, None)
+        else:
+            registry._overrides[c] = ovr
+
+
+def test_log_frames_are_counted_per_code_and_version(versioned):
+    from diaggrok import coverage
+    st = ds.Stats(log_version=coverage.version_reader())
+    two = log_f(V8, b"\x02" + b"\x00" * 7)
+    blob = frames(
+        two, two, log_f(V8, b"\x05" + b"\x00" * 7),             # two versions of one code
+        log_f(V8AT3, b"\xAA\xBB\xCC\x0A" + b"\x00" * 4),        # the version is byte 3
+        wrap(log_f(V32, struct.pack("<I", 0x00030000) + b"\x00" * 4)),
+        log_f(UNREG, b"\x07\x00"),                              # no parser: byte 0, a guess
+        log_f(V8AT3, b"\x01\x02"),                              # too short to hold byte 3
+        ext_msg(47),
+    )
+    assert st.add_buffer(blob, now=50.0) == b""
+    assert {k: c.count for k, c in st.log_versions.items()} == {
+        (V8, 2): 2, (V8, 5): 1, (V8AT3, 0x0A): 1, (V32, 0x00030000): 1, (UNREG, 7): 1,
+        (V8AT3, None): 1}
+    assert st.version_assumed == {(UNREG, 7)}
+    assert st.version_errors == 0
+    assert st.log_versions[V8, 2].bytes == 2 * len(hdlc_encode(two))
+    # the per-code table still holds every LOG frame
+    assert {k: c.count for k, c in st.log_codes.items()} == {V8: 3, V8AT3: 2, V32: 1, UNREG: 1}
+
+
+def test_rows_and_top_codes_per_version(versioned):
+    from diaggrok import coverage
+    st = ds.Stats(log_version=coverage.version_reader())
+    st.add_buffer(frames(*[log_f(V8, b"\x02")] * 3, log_f(V8, b"\x05"),
+                         log_f(V8AT3, b"\x01"), log_f(V8AT3, b"\x00\x00\x00\x09")), now=100.0)
+    top = st.top_codes(4, by="total", kind=ds.LOG_VERSION, now=100.5)
+    # ties break on the key; a record too short to hold its version sorts first
+    assert [(r.key, r.count) for r in top] == [
+        ((V8, 2), 3), ((V8, 5), 1), ((V8AT3, None), 1), ((V8AT3, 9), 1)]
+    assert top[0].kind == ds.LOG_VERSION and top[0].name == f"0x{V8:04X}"
+    assert top[0].rate == pytest.approx(3.0)
+    assert {r.key for r in st.rows(ds.LOG_VERSION, now=100.5)} == set(st.log_versions)
+    assert [r.key for r in st.top_codes(1, kind=ds.LOG_VERSION, now=100.5)] == [(V8, 2)]
+
+
+def test_a_u32_version_on_a_real_code():
+    from diaggrok import coverage, registry
+    entry = registry.parser_info(0xB8B5)
+    if entry is None:
+        pytest.skip("this install carries no 0xB8B5 parser")
+    assert entry.version_field == "u32le"
+    st = ds.Stats(log_version=coverage.version_reader())
+    st.add_buffer(frames(log_f(0xB8B5, struct.pack("<I", 0x00030000) + b"\x00" * 8)), now=1.0)
+    assert list(st.log_versions) == [(0xB8B5, 0x00030000)]
+    assert not st.version_assumed
+
+
+def test_without_a_reader_nothing_changes():
+    blob = frames(log_f(0xB0C0), log_f(0x1526), ext_msg(47), qsh(9), wrap(log_f(0xB821)),
+                  event_report(event_item(2243)))
+    plain = ds.Stats()
+    read = ds.Stats(log_version=lambda code, data: (data[0], False))
+    plain.add_buffer(blob, now=50.0)
+    read.add_buffer(blob, now=50.0)
+    assert plain.log_versions == {} and plain.version_assumed == set()
+    assert plain.version_errors == 0
+    assert plain.rows(ds.LOG_VERSION, now=50.5) == []
+    assert ds.KINDS == ("log", "event", "f3_ss", "qsh")
+    assert set(plain.rates(now=50.5)) == {"total", "category", *ds.KINDS}
+    # a reader adds one table and changes no other count
+    assert len(read.log_versions) == 3
+    assert read.rates(now=50.5) == plain.rates(now=50.5)
+    assert ds.summary_lines(read) == ds.summary_lines(plain)
+    for kind in ("category", *ds.KINDS):
+        assert read.rows(kind, now=50.5) == plain.rows(kind, now=50.5)
+
+
+@pytest.mark.parametrize("answer", [None, 5, ([], False)])
+def test_a_reader_that_fails_does_not_stop_the_count(answer):
+    def reader(code, data):
+        if code == 0xBAD:
+            if answer is None:
+                raise ValueError("no")
+            return answer                   # not a (version, assumed) pair, or unhashable
+        return data[0], False
+
+    st = ds.Stats(log_version=reader)
+    blob = frames(log_f(0x1, b"\x02"), log_f(0xBAD), log_f(0xBAD), log_f(0x1, b"\x02"),
+                  ext_msg(47)) + b"\x10par"
+    assert st.add_buffer(blob, now=50.0) == b"\x10par"
+    assert st.total.count == 5 and st.log_codes[0xBAD].count == 2
+    assert st.version_errors == 2
+    assert {k: c.count for k, c in st.log_versions.items()} == {(0x1, 2): 2}
+
+
+def test_top_codes_orders_whatever_version_a_reader_gave():
+    st = ds.Stats(log_version=lambda code, data: (("odd", None, 3)[data[0]], False))
+    st.add_buffer(frames(log_f(0x1, b"\x00"), log_f(0x1, b"\x01"), log_f(0x1, b"\x02")),
+                  now=10.0)
+    top = st.top_codes(5, kind=ds.LOG_VERSION, now=10.5)       # all tied: the key decides
+    assert [r.key for r in top][-1] == (0x1, 3) and len(top) == 3
+
+
+def test_tail_counts_versions_with_a_reader(tmp_path):
+    path = tmp_path / "cap.hdlc"
+    path.write_bytes(frames(log_f(0x1, b"\x02"), log_f(0x1, b"\x03")))
+    t = ds.Tail(path, stats=ds.Stats(log_version=lambda code, data: (data[0], True)))
+    t.poll(now=1.0)
+    assert set(t.stats.log_versions) == {(0x1, 2), (0x1, 3)}
+    assert t.stats.version_assumed == {(0x1, 2), (0x1, 3)}

@@ -108,3 +108,83 @@ class TestTruncationTolerance:
         recs = list(replay_dlf(p))
         assert len(recs) == len(_RECORDS) - 1
         assert recs[-1].code == 0x1544  # 0x1544 payloadD is the last whole record
+
+
+class TestBoundedMemory:
+    """replay_dlf never holds the decompressed capture as bytes."""
+
+    @pytest.fixture(params=["", ".gz", ".zst"])
+    def capture(self, request, tmp_path):
+        raw = pack_records(_RECORDS)
+        if request.param == ".gz":
+            raw = gzip.compress(raw)
+        elif request.param == ".zst":
+            raw = pytest.importorskip("zstandard").ZstdCompressor().compress(raw)
+        p = tmp_path / f"cap.dlf{request.param}"
+        p.write_bytes(raw)
+        return p
+
+    def test_walker_is_given_an_mmap(self, capture, monkeypatch):
+        import mmap
+
+        import diagreplay
+
+        seen = []
+        real = diagreplay.iter_records
+        monkeypatch.setattr(
+            diagreplay, "iter_records", lambda d: (seen.append(type(d)), real(d))[1]
+        )
+        assert [(r.code, r.ts, r.payload) for r in replay_dlf(capture)] == _RECORDS
+        assert seen == [mmap.mmap]
+
+    def test_scratch_copy_goes_to_the_scratch_dir(self, capture, tmp_path, monkeypatch):
+        import diagreplay
+
+        dirs = []
+        real = diagreplay.tempfile.TemporaryFile
+        monkeypatch.setenv("DIAGREPLAY_SCRATCH", str(tmp_path))
+        monkeypatch.setattr(
+            diagreplay.tempfile, "TemporaryFile",
+            lambda **kw: (dirs.append(kw["dir"]), real(**kw))[1],
+        )
+        before = set(tmp_path.iterdir())
+        assert len(list(replay_dlf(capture))) == len(_RECORDS)
+        assert dirs == ([] if capture.suffix == ".dlf" else [str(tmp_path)])
+        assert set(tmp_path.iterdir()) == before
+
+    def test_hdlc_frame_across_a_slice_edge(self, tmp_path, monkeypatch):
+        """The mmap walk is sliced; a frame straddling two slices is one record."""
+        import struct
+
+        from diaggrok import dlf
+        from diaggrok.hdlc import crc16_ccitt, iter_log_records
+
+        def frame(i):
+            payload = bytes([0x7E, 0x7D, i]) * 20
+            inner = struct.pack("<HHQ", 12 + len(payload), 0x1544, 1000 + i) + payload
+            body = b"\x10\x00" + struct.pack("<H", len(inner)) + inner
+            body += struct.pack("<H", crc16_ccitt(body))
+            return (body.replace(b"\x7d", b"\x7d\x5d").replace(b"\x7e", b"\x7d\x5e")
+                    + b"\x7e")
+
+        raw = b"".join(frame(i) for i in range(40))
+        p = tmp_path / "cap.hdlc"
+        p.write_bytes(raw)
+        monkeypatch.setattr(dlf, "_BUFFER_CHUNK", 37)
+        got = [(r.code, r.ts, r.payload) for r in replay_dlf(p)]
+        assert len(got) == 40
+        assert got == list(iter_log_records(raw))
+
+    def test_multi_frame_zst_is_read_whole(self, tmp_path):
+        cctx = pytest.importorskip("zstandard").ZstdCompressor()
+        raw = pack_records(_RECORDS)
+        p = tmp_path / "cap.dlf.zst"
+        p.write_bytes(cctx.compress(raw[:100]) + cctx.compress(raw[100:]))
+        assert len(list(replay_dlf(p))) == len(_RECORDS)
+
+    def test_truncated_zst_raises(self, tmp_path):
+        zstandard = pytest.importorskip("zstandard")
+        p = tmp_path / "cap.dlf.zst"
+        p.write_bytes(zstandard.ZstdCompressor().compress(pack_records(_RECORDS))[:-5])
+        with pytest.raises(zstandard.ZstdError):
+            list(replay_dlf(p))

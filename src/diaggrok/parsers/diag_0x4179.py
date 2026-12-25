@@ -127,6 +127,40 @@ LSB). Grounding (legacy ``0x92`` + plaintext ``0x79``; INDEX-bound, 1.0):
   is a Step-1 peak of the preceding 0x4177 v=0x01 record (846/924, null
   2/924) -- the WCDMA acquisition chain Step-1 -> PN search, in the logs.
 
+**v=0x04 (MDM9630, Netgear AC791L) -- F3-grounded on its own silicon.** 45
+unique records / 10 captures, one build. The layout is v=0x05 with one prefix
+byte fewer: prefix 28 (``rx_agc_raw`` i16 @2, ``uarfcn`` u16 @15, ``num_tasks``
+@25), gap 11, trailer 12, so ``size = 27 + 71 * num_tasks`` (98 .. 1447 B; 1447
+is the 20-task cap). 45/45 are on the law with integral PSCs, one final-task
+marker, zero gap and trailers, [4:15] == ``00 02 00 02 00 02 00 fe 00 fe 00``,
+[17:23] all 0xff, [1] == [27] == 0x01. [23:25] is raw (junk-like, 0 on most).
+Grounding (legacy ``0x92``, INDEX-bound; the text is not on the wire, so the
+prints are identified by argument shape against the v=0x05 / v=0x08 builds):
+
+* ``srchacq.c:1973`` [AGC, num_tasks, Pos0, Eng0] ("ACQ PN Done"): num_tasks
+  and task-0 peak-0 position + energy equal the record on 23/23 records whose
+  capture carries the print (the two at the cap read 22 against 20 logged).
+* ``wsrch.c:16560`` [22, 0, 0, 1601, 132, 6, 1] ("PN Logging"):
+  1601 == 12 + 27 + 71 * 22, on both capped records.
+* ``srchacq.c:1916`` fires once per task with arg0 = PSC: 153/153 logged tasks,
+  in record order.
+* ``srchacq.c:3382`` / ``:5963``: the last tuned UARFCN before the record equals
+  ``uarfcn`` on 23/23.
+
+**The 20-task cap is per build, not universal.** The MDM9600 Pantech UML290
+(v=0x01) logs up to 24 tasks: 455 of 1,824 records in 8 captures hold 21-24, all
+on the size law with one final-task marker. The MDM9200, MDM9x15, MDM9625,
+MDM9630, SDX20 and SDX62 records stop at 20. ``tasks_capped`` therefore means
+"exactly 20 tasks", so more may have run; it is False above 20.
+
+**Receiver AGC word (``rx_agc_raw``).** The i16 at @2 (v=0x04) / @3 (v=0x05,
+v=0x08) tracks the AGC argument of the "ACQ PN Done" print at ~0.1 dB/LSB with
+an offset near -55 dB: r = 0.997 on v=0x05 (LM960 SDX20, n = 9), r = 0.998 on
+v=0x08 (SDX55 + SDX62, n = 21), slope 0.098 on v=0x04 (n = 23, 22 within 0.8
+dB, one 1.8 dB off). The offset is a fit that moves ~2 dB between builds, so the
+word stays raw. v=0x01 builds do not emit the print; its slot is unlabelled and
+``rx_agc_raw`` is None there.
+
 Log name: LOG_WCDMA_PN_SEARCH_EDITION_2
 """
 from __future__ import annotations
@@ -137,13 +171,13 @@ from typing import Any
 
 from diaggrok.registry import register
 
-_SUPPORTED_VERSIONS = frozenset({0x01, 0x05, 0x08})
-_BASE_SIZE_FOR_VERSION = {0x01: 85, 0x05: 99, 0x08: 77}
+_SUPPORTED_VERSIONS = frozenset({0x01, 0x04, 0x05, 0x08})
+_BASE_SIZE_FOR_VERSION = {0x01: 85, 0x04: 98, 0x05: 99, 0x08: 77}
 _PEAK_SLOTS = 6
 _ARRAY_BYTES = _PEAK_SLOTS * 4  # 24
 _PEAKS_BYTES = 2 * _ARRAY_BYTES  # 48: positions[6] + energies[6]
 _PREAMBLE_SIZE = 11
-#: Firmware log cap on tasks per record (F3-witnessed: num_tasks 22-24 logged
+#: Firmware log cap on tasks per record, except on MDM9600, which logs up to 24 (F3-witnessed: num_tasks 22-24 logged
 #: as 20 in a 1448 B v=0x05 payload; 124/787 corpus records sit at the cap).
 _TASK_CAP = 20
 #: chip x8 positions span one 10 ms WCDMA frame: 38400 chips x 8.
@@ -156,6 +190,8 @@ _LAYOUT = {
     # v=0x05 gap/trailer. No UARFCN in the prefix -- a carrier-frequency word
     # sits at [10:12] instead (``freq_word``; uarfcn_off None).
     0x01: dict(prefix=15, taskcount_off=12, uarfcn_off=None, gap=11, trailer=12),
+    # v=0x04 (MDM9630 AC791L): v=0x05 with one prefix byte fewer.
+    0x04: dict(prefix=28, taskcount_off=25, uarfcn_off=15, gap=11, trailer=12),
     0x05: dict(prefix=29, taskcount_off=26, uarfcn_off=16, gap=11, trailer=12),
     0x08: dict(prefix=15, taskcount_off=12, uarfcn_off=8, gap=3, trailer=4),
 }
@@ -169,6 +205,11 @@ for _v, _L in _LAYOUT.items():
 _MULTI_LAYER_PARAMS = {
     v: (_PREAMBLE_SIZE, L["trailer"], L["stride"]) for v, L in _LAYOUT.items()
 }
+
+#: i16 receiver-AGC word, by version (absent = no F3 label on that version).
+_AGC_OFF = {0x04: 2, 0x05: 3, 0x08: 3}
+#: v=0x04 data[4:15], constant on 45/45 records.
+_V04_FORMAT_CONST = bytes.fromhex("00020002000200fe00fe00")
 
 _PRE_MARKER = 0x23
 _PRE_CONST = b"\xc0\x00"
@@ -242,12 +283,12 @@ class Diag0x4179:
     # every corpus record of both versions). The rest is raw / witness.
     prefix_raw: bytes
     uarfcn: int | None
-    prefix_u16_at3: int | None      # u16 LE @[3:5], unnamed (NOT a counter)
-    prefix_flag_a: int | None       # data[2]
-    prefix_flag_b: int | None       # v=0x08 data[13]
-    sub_format: int | None          # v=0x08 data[1] == 0x01 (RM520N-GL const)
-    format_const_raw: bytes         # v=0x08 data[5:8] == 00 02 00
-    prefix_tag: int | None          # v=0x08 data[14] == 0x01
+    prefix_u16_at3: int | None      # u16 LE @[3:5]; rx_agc_raw unsigned on v=0x05/0x08; None on v=0x04
+    prefix_flag_a: int | None       # data[2]; None on v=0x04 (AGC low byte)
+    prefix_flag_b: int | None       # byte after num_tasks: v=0x08/0x01 data[13], v=0x04 data[26]
+    sub_format: int | None          # v=0x08 / v=0x04 data[1] == 0x01
+    format_const_raw: bytes         # v=0x08 data[5:8] == 00 02 00; v=0x04 data[4:15]
+    prefix_tag: int | None          # v=0x08 data[14] / v=0x04 data[27] == 0x01
     prefix_const_ok: bool
     block_trailers_zeroed: bool     # every non-last task trailer all-zero
     preambles: list[dict[str, Any]]
@@ -270,6 +311,9 @@ class Diag0x4179:
     # carrier's DL frequency at ~131.43 kHz/LSB (the same word 0x4177 v=0x01
     # carries at [13:15]); the scale is a measured fit, so it stays raw.
     freq_word: int | None = None
+    # i16 LE @2 (v=0x04) / @3 (v=0x05, v=0x08): F3 'ACQ PN Done' AGC at
+    # ~0.1 dB/LSB, offset ~ -55 dB (a per-build fit, so raw). None on v=0x01.
+    rx_agc_raw: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -304,6 +348,7 @@ class Diag0x4179:
             "middle_raw": self.middle_raw,
             "tasks": [t.to_dict() for t in self.tasks],
             "freq_word": self.freq_word,
+            "rx_agc_raw": self.rx_agc_raw,
         }
 
 
@@ -408,9 +453,11 @@ def _solve_layout(version: int, sz: int, tasks_from_prefix: int | None):
         "EG95, FM101-GL, MC7411) size 28 + B(23+48R); v=0x08 (SDX55/SDX62 "
         "family) 14 + B(15+48R); v=0x01 (MDM9625 T77W595) 14 + 71B, "
         "no prefix UARFCN (freq_word @10 instead), wsrch.c:12067 per-task "
-        "(PSC, Eng0, Pos0) == record on 888/888 tasks."
+        "(PSC, Eng0, Pos0) == record on 888/888 tasks; v=0x04 (MDM9630 AC791L) "
+        "27 + 71B, per-task PSC == srchacq.c:1916 on 153/153 tasks. rx_agc_raw "
+        "= receiver AGC, ~0.1 dB/LSB (v=0x04/0x05/0x08)."
     ),
-    version=13,
+    version=14,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -439,6 +486,11 @@ def _solve_layout(version: int, sz: int, tasks_from_prefix: int | None):
         "task-count mirror, prefix consts and zero trailers; plaintext wsrch.c:14653 "
         "'PN Logging' len == 12+14+71*num_tasks (20-task cap re-witnessed); "
         "legacy wsrch.c:12067 per-task (PSC, Eng0, Pos0) == record 888/888. "
+        "v=0x04 (MDM9630 Netgear AC791L, 45 rec / 10 captures): prefix 28 "
+        "(num_tasks@25, uarfcn@15) + gap 11 + trailer 12; 45/45 on-law; "
+        "srchacq.c:1973 (num_tasks, Pos0, Eng0) 23/23, srchacq.c:1916 per-task "
+        "PSC 153/153, srchacq.c:3382 UARFCN 23/23, wsrch.c:16560 len == "
+        "12+27+71*22 at the cap (2/2). "
         "Truncated payloads (shorter than the size law for the prefix "
         "num_tasks and the preamble-flag result-set count) return None "
         "(registry WARN)."
@@ -446,8 +498,8 @@ def _solve_layout(version: int, sz: int, tasks_from_prefix: int | None):
     source_url="",
     issues=(),
     primary_issue=None,
-    fields_identified=26,
-    fields_parsed=26,
+    fields_identified=27,
+    fields_parsed=27,
     wigle_direct=True,
     wigle_roles=("identity", "signal"),
     supported_versions=sorted(_SUPPORTED_VERSIONS),
@@ -465,7 +517,7 @@ def parse_0x4179(log_time: int, data: bytes) -> Diag0x4179 | None:
     sz = len(data)
     if sz < base:
         return None
-    header_size = base - _PEAKS_BYTES  # 51 for v=0x05, 29 for v=0x08
+    header_size = base - _PEAKS_BYTES  # 50 for v=0x04, 51 for v=0x05, 29 for v=0x08
     L = _LAYOUT[version]
     prefix_size, gap_size, trailer_size = L["prefix"], L["gap"], L["trailer"]
 
@@ -495,8 +547,11 @@ def parse_0x4179(log_time: int, data: bytes) -> Diag0x4179 | None:
     uarfcn = (unpack_from("<H", data, uarfcn_off)[0]
               if uarfcn_off is not None and sz >= uarfcn_off + 2 else None)
     freq_word = unpack_from("<H", data, 10)[0] if version == 0x01 else None
-    prefix_u16_at3 = unpack_from("<H", data, 3)[0] if sz >= 5 else None
-    prefix_flag_a = data[2] if sz > 2 else None
+    # On v=0x04 the AGC word sits one byte earlier, so @3 / @2 would split it.
+    prefix_u16_at3 = unpack_from("<H", data, 3)[0] if version != 0x04 else None
+    prefix_flag_a = data[2] if version != 0x04 else None
+    agc_off = _AGC_OFF.get(version)
+    rx_agc_raw = unpack_from("<h", data, agc_off)[0] if agc_off is not None else None
     if version == 0x08:
         prefix_flag_b: int | None = data[13] if sz > 13 else None
         sub_format: int | None = data[1] if sz > 1 else None
@@ -511,6 +566,13 @@ def parse_0x4179(log_time: int, data: bytes) -> Diag0x4179 | None:
         format_const_raw = bytes(data[3:10])
         prefix_tag = data[14]
         prefix_const_ok = (format_const_raw == b"\x00\x02\x00\xfe\x00\x02\x00"
+                           and prefix_tag == 0x01)
+    elif version == 0x04:
+        prefix_flag_b = data[26]
+        sub_format = data[1]
+        format_const_raw = bytes(data[4:15])
+        prefix_tag = data[27]
+        prefix_const_ok = (sub_format == 0x01 and format_const_raw == _V04_FORMAT_CONST
                            and prefix_tag == 0x01)
     else:
         prefix_flag_b = None
@@ -571,7 +633,7 @@ def parse_0x4179(log_time: int, data: bytes) -> Diag0x4179 | None:
         num_tasks=num_tasks,
         num_tasks_mirror_ok=mirror_ok,
         results_per_task=results_per_task,
-        tasks_capped=num_tasks >= _TASK_CAP,
+        tasks_capped=num_tasks == _TASK_CAP,
         prefix_raw=prefix_raw,
         uarfcn=uarfcn,
         prefix_u16_at3=prefix_u16_at3,
@@ -594,4 +656,5 @@ def parse_0x4179(log_time: int, data: bytes) -> Diag0x4179 | None:
         middle_raw=middle_raw,
         tasks=tasks,
         freq_word=freq_word,
+        rx_agc_raw=rx_agc_raw,
     )

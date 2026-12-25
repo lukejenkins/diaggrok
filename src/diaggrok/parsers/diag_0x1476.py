@@ -145,7 +145,7 @@ Per-version status
     ``TPC: Wk, msec, LLA:lat, lon, alt, PUNC`` on all 17 epochs it labels
     (<= 0.06 m, the 1e-6 deg print rounding; altitude exact). The altitude is
     ellipsoidal: the device's own apps-side GPS poll reports the same fix
-    about 17 m higher, which is the local geoid separation.
+    at its mean-sea-level height, one geoid separation away.
   * The DOP triple @461 satisfies ``pdop^2 = hdop^2 + vdop^2`` on 40/40
     DOP-bearing real-fix records (pos_source 1/2/8). Four more carry the
     500.0 no-DOP sentinel; prediction and no-fix epochs carry zero.
@@ -189,6 +189,8 @@ _POS_V13_MIN_SZ = 407  # header(65) + floats(260) + tail(82), excluding SV array
 # bytes (garbage lat≈1e-129, week≈3880). The (version, size) pair is the
 # discriminator.
 _POS_MDM9600_SZ = 797
+# gps_week value of a report sent before the receiver knows the time.
+_GPS_WEEK_UNKNOWN = 0xFFFF
 # v0 (Pantech UML290, MDM9600, L0290VWB522F.242 / L0290VWBB12F.248): 777 B on
 # 161 / 161 corpus records. Header = the MDM9600 one; see
 # _parse_0x1476_v0_uml290.
@@ -240,6 +242,10 @@ class Diag0x1476:
     version: int
     f_count: int
     pos_source: int        # 0=None 1=WLS 2=Kalman 3=Injected 4=DB
+    # 0xFFFF = the receiver has no GPS time yet, on every version; gps_tow_ms is
+    # then not a time of week, and lat/lon are a seed or a coarse position, not
+    # a fix. Both stay as sent: gnss_gate, ts64_cal and the C++ leg key on the
+    # 0xFFFF value, so a None here would read as a known week.
     gps_week: int
     gps_tow_ms: int
     lat_rad: float
@@ -1268,6 +1274,26 @@ def _parse_0x1476_mdm9600(log_time: int, data: bytes) -> Diag0x1476:
     (SBAS-for-corrections + GLONASS/255) is carried by the SV-measurement
     codes 0x1440 / 0x13BA / 0x150B.
 
+    **Records with no time yet.** ``gps_week`` == 0xFFFF (1,932 of the 6,314
+    corpus records: MC7700, and the MDM9x15 EM7355 and MiFi 5792, which use the
+    same layout) is the no-time value the other versions send too, and the
+    record is returned with it. All are pos_source 4 with heading -999.0 and the
+    un-initialised filter priors in the velocity sigmas (17.32 = 30/sqrt(3)), and
+    1,921 have GLONASS time 0xFF / 0xFFFF; the other 11, from one MC7700 capture,
+    already carry a running GLONASS time. The position is not a fix: the 38 N / 117 W
+    default (MC7700, MiFi 5792), (0, 0), or a coarse network-derived position
+    (EM7355). gps_tow_ms does not hold a time of week in them: it is an
+    uptime-like count on the MC7700, and on the EM7355 mostly a value past the
+    end of a week (1,807 of 1,828). ``gnss_gate`` refuses these positions as
+    "no time solution".
+
+    Three more records are empty reports: pos_source 0 with [19:56] all zero
+    (week, TOW, GLONASS time, count and position); the only non-zero bytes after
+    the version are 0x01 @11 and 0x63 @156. They are returned as such (week 0,
+    position 0 / 0). A week of 0 with anything else in that range is still
+    refused as corrupt, as are a known week with a TOW past the end of the week
+    and an out-of-range position.
+
     **Not decoded.** The per-slot float32 sub-fields (present at slot+2..)
     are **internal Kalman-residual / measurement-weight floats, NOT the AT
     SV-info**: a direct correlation against ``AT!GPSSATINFO`` ELEV/AZI/SNR
@@ -1290,8 +1316,13 @@ def _parse_0x1476_mdm9600(log_time: int, data: bytes) -> Diag0x1476:
 
     # Structural guard: a 797 B v2 record that fails these is corrupt/foreign,
     # not a layout to silently emit garbage for (matches the
-    # raise-on-bad-data posture of the other 0x1476 paths).
-    if not (0 < gps_week and 0 <= gps_tow_ms < 604_800_000):
+    # raise-on-bad-data posture of the other 0x1476 paths). Two shapes carry no
+    # time and are good records: week 0xFFFF (the TOW is then not a time, so it
+    # is not range-checked), and the empty pos_source 0 report, zero throughout
+    # [19:56].
+    no_time = gps_week == _GPS_WEEK_UNKNOWN or (
+        pos_source == 0 and not any(data[19:56]))
+    if not no_time and not (0 < gps_week and gps_tow_ms < 604_800_000):
         raise ValueError(
             f"MDM9600 0x1476: implausible time week={gps_week} tow={gps_tow_ms}"
         )
@@ -1557,12 +1588,12 @@ def _length_fits_layout(version: int, n: int) -> bool:
 @register(LOG_GNSS_POSITION_REPORT, domain="gnss",
     name="0x1476",
     description="Fix position, velocity, DOP, SV counts; v10 (SDX20 V2) trailer decoded with per-SV Kalman residuals, intermediate block and multi-constellation secondary SV block (all 7 observed const_ids named — GPS/GLONASS/BeiDou/Galileo/SBAS; odd const_ids are measurement-engine tracks); v2/v4/v6/v7/v8/v11/v12/v13/v21/v24/v26/v30 layouts; MDM9600/SWI9200X 797B legacy gpsOne variant — header, velocity block (heading/vel/vel_sigma), DOP triple (pdop²=hdop²+vdop² pinned) and per-SV GPS PRN array (offset-198 stride-20) — supported",
-    version=30,
+    version=31,
 
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Position-report layout established from our own GNSS DIAG capture corpus, not from third-party decoder source. Decoded variants: v2 291 B _POS_FMT struct (MDM9607); MDM9600/SWI9200X 797 B v2 (Sierra MC7700, three firmware builds: header, velocity block, DOP triple @144 pinned by pdop²=hdop²+vdop² on 1799/1799 records, offset-198 stride-20 GPS PRN array); v7 (MC7455/EM7455, 2115 B), v8 (EP06A, 2229 B) and v10 (SDX20 V2, 2237/2325/2332 B) on the shared struct with the DOP triple at @228 (identity holds on 100% of real-fix records); v10 trailer: per-SV GPS Kalman residual/variance floats (variance and residual domains grounded against independent 0x14DE C/No), intermediate block, multi-constellation secondary SV block (const_ids named via an EM7511 capture with LG290P reference and LM960 GLONASS FCN cross-reference); v13 (SDX55, 2477 B), v21 (SDX65/SDX62, 647 B + N x 30 B), v24 (SDX62, 1215 B + N x 30 B) v26 (T99W640, 1215 B + N x 30 B) and v30 (FX4200 SDX72, 1215 B + N x 30 B) on the v13/v24 path. v30 is F3-grounded on its own records: (gps_week, gps_tow_ms) equal tm_core.c 'Fetched Leap Second for Position Report Wk, TowMs' exactly on 67 of 84 records with that print within 100 ms (pos_source 2: 12/12; shifted +-2.5 s / +7 s baselines 0 hits), lat/lon/alt equal mgp_pe_common.c 'TPC: Wk, msec, LLA' on 17/17 labelled epochs (<= 0.06 m, the 1e-6 deg print rounding; alt exact), and pdop^2 = hdop^2 + vdop^2 @461 on 40/40 DOP-bearing real-fix records. Position is validated against same-antenna survey-grade LG290P fixes (EG25-G 2.84 m median, RM520N-GL 2.59 m, FN980 5.04 m, EG12-GT ~9 m) and field meanings against the firmware's own F3 prints (dsatm2mgpsif.c QMI_LOC DOP prints with the 500.0 no-DOP sentinel, tle_base.cpp 'PTM:ALE pos', LM960 gm_core.c/tle_log.c lat/lon). v6 (AirCard 791L MDM9x35, 1175 B) and v12 (EM160R/EM120R SDX24, 1895 B) use a compact header (the v13 header order at base 19 / 24; v13 = 32), F3-grounded: v12 (gps_week@24, gps_tow_ms@26) == ale_proc.c 'Nav solution GPS time (wk, tow)' 45/47 (shifts -6/-10/0 score 0/47); lat/lon @41/@49 round(deg*2^25/180) == loc_pd.c:2452/2454 coarse-position hex exactly; glo_four_year 255 == tm_core.c 'GLO4Year=255'; v6 lat/lon @36/@44 == tle_log.c 'TPC: Lat:38.000000, Lon:-117.000000' to 1e-9 deg 12/12, alt@52 == 'Alt:0.000000' 12/12 on the same DIAG tick; week 65535 == 'TimeValid:0'. v4 (Foxconn T77W595, 1151 B, base 19 = the v6 packing) and v11 (Franklin T9 MDM9207, 2244 B, base 23) join the same compact path: lat/lon f64 @b+17/@b+25 == tle_log.c 'TPC: SendPosReport: PosValid=1, Lat=, Lon=' to 1e-6 deg on the same DIAG epoch (F3 0.1-1 ms before the record), v4 43/43 over two positions (the 38/-117 default and a round-radian coarse seed, Punc 1172 km; value withheld), v11 65/65 over two captures; alt 0 == 'Alt:0.000000'; week 65535 == 'TimeValid:0'. v11 gps_tow_ms holds non-zero junk (mostly 255) while F3 prints GPSTow=0, so its TOW is meaningful only under a valid week. All v4/v6/v11/v12 corpus epochs are pos_source=4 with no fix, so their float block (heading -999.0 invalid sentinel; on v4/v11 heading_unc pi/sqrt(3) and vel_sigma 25/sqrt(3), un-initialised filter priors) is structural and DOP/SV counts are not located. 0x60 is silent for this code (no position/time event) and neither black-box oracle decodes it. Truncated payloads return None (registry WARN): v4/v6/v11/v12 off their exact size, v13 below 2477 B, v21/v24/v26/v30 with a partial 30 B SV entry, v2 between 291 and 797 B, sub-291 B struct payloads, and v7/v8/v10 lengths below the largest attested size that are not themselves attested (v7/v8 also accept the bare 291 B struct used by the contract fixtures). Known gaps: v7/v8 trailer past the DOP triple, v26/v30 SV tail, v13/v24 extended trailers, MDM9600 per-SV float sub-fields, Galileo/QZSS SV counts.",
+    source_detail="Position-report layout established from our own GNSS DIAG capture corpus, not from third-party decoder source. Decoded variants: v2 291 B _POS_FMT struct (MDM9607); MDM9600/SWI9200X 797 B v2 (Sierra MC7700, three firmware builds: header, velocity block, DOP triple @144 pinned by pdop²=hdop²+vdop² on 1799/1799 records, offset-198 stride-20 GPS PRN array; the MDM9x15 EM7355 and MiFi 5792 send the same layout, seen only without a fix: gps_week 0xFFFF is returned as the no-time value, 1,932 records over three modems, all pos_source 4 with a default, zero or coarse position); v7 (MC7455/EM7455, 2115 B), v8 (EP06A, 2229 B) and v10 (SDX20 V2, 2237/2325/2332 B) on the shared struct with the DOP triple at @228 (identity holds on 100% of real-fix records); v10 trailer: per-SV GPS Kalman residual/variance floats (variance and residual domains grounded against independent 0x14DE C/No), intermediate block, multi-constellation secondary SV block (const_ids named via an EM7511 capture with LG290P reference and LM960 GLONASS FCN cross-reference); v13 (SDX55, 2477 B), v21 (SDX65/SDX62, 647 B + N x 30 B), v24 (SDX62, 1215 B + N x 30 B) v26 (T99W640, 1215 B + N x 30 B) and v30 (FX4200 SDX72, 1215 B + N x 30 B) on the v13/v24 path. v30 is F3-grounded on its own records: (gps_week, gps_tow_ms) equal tm_core.c 'Fetched Leap Second for Position Report Wk, TowMs' exactly on 67 of 84 records with that print within 100 ms (pos_source 2: 12/12; shifted +-2.5 s / +7 s baselines 0 hits), lat/lon/alt equal mgp_pe_common.c 'TPC: Wk, msec, LLA' on 17/17 labelled epochs (<= 0.06 m, the 1e-6 deg print rounding; alt exact), and pdop^2 = hdop^2 + vdop^2 @461 on 40/40 DOP-bearing real-fix records. Position is validated against same-antenna survey-grade LG290P fixes (EG25-G 2.84 m median, RM520N-GL 2.59 m, FN980 5.04 m, EG12-GT ~9 m) and field meanings against the firmware's own F3 prints (dsatm2mgpsif.c QMI_LOC DOP prints with the 500.0 no-DOP sentinel, tle_base.cpp 'PTM:ALE pos', LM960 gm_core.c/tle_log.c lat/lon). v6 (AirCard 791L MDM9x35, 1175 B) and v12 (EM160R/EM120R SDX24, 1895 B) use a compact header (the v13 header order at base 19 / 24; v13 = 32), F3-grounded: v12 (gps_week@24, gps_tow_ms@26) == ale_proc.c 'Nav solution GPS time (wk, tow)' 45/47 (shifts -6/-10/0 score 0/47); lat/lon @41/@49 round(deg*2^25/180) == loc_pd.c:2452/2454 coarse-position hex exactly; glo_four_year 255 == tm_core.c 'GLO4Year=255'; v6 lat/lon @36/@44 == tle_log.c 'TPC: Lat:38.000000, Lon:-117.000000' to 1e-9 deg 12/12, alt@52 == 'Alt:0.000000' 12/12 on the same DIAG tick; week 65535 == 'TimeValid:0'. v4 (Foxconn T77W595, 1151 B, base 19 = the v6 packing) and v11 (Franklin T9 MDM9207, 2244 B, base 23) join the same compact path: lat/lon f64 @b+17/@b+25 == tle_log.c 'TPC: SendPosReport: PosValid=1, Lat=, Lon=' to 1e-6 deg on the same DIAG epoch (F3 0.1-1 ms before the record), v4 43/43 over two positions (the 38/-117 default and a round-radian coarse seed, Punc 1172 km; value withheld), v11 65/65 over two captures; alt 0 == 'Alt:0.000000'; week 65535 == 'TimeValid:0'. v11 gps_tow_ms holds non-zero junk (mostly 255) while F3 prints GPSTow=0, so its TOW is meaningful only under a valid week. All v4/v6/v11/v12 corpus epochs are pos_source=4 with no fix, so their float block (heading -999.0 invalid sentinel; on v4/v11 heading_unc pi/sqrt(3) and vel_sigma 25/sqrt(3), un-initialised filter priors) is structural and DOP/SV counts are not located. 0x60 is silent for this code (no position/time event) and neither black-box oracle decodes it. Truncated payloads return None (registry WARN): v4/v6/v11/v12 off their exact size, v13 below 2477 B, v21/v24/v26/v30 with a partial 30 B SV entry, v2 between 291 and 797 B, sub-291 B struct payloads, and v7/v8/v10 lengths below the largest attested size that are not themselves attested (v7/v8 also accept the bare 291 B struct used by the contract fixtures). Known gaps: v7/v8 trailer past the DOP triple, v26/v30 SV tail, v13/v24 extended trailers, MDM9600 per-SV float sub-fields, Galileo/QZSS SV counts.",
     # 29 named top-level fields cover v2 header + v10 per-SV GPS
     # residuals + secondary-SV block + intermediate block. Known
     # limitations: v10 intermediate-block 32B not fully field-named
@@ -1599,7 +1630,8 @@ def _length_fits_layout(version: int, n: int) -> bool:
     # original enum. The check flags both directions of drift.
     field_invariants={
         # 2 includes the MDM9600/SWI9200X legacy gpsOne variant (797 B record,
-        # fake_align-removed layout) — Sierra MC7700, three SWI9200X firmwares.
+        # fake_align-removed layout) — Sierra MC7700, three SWI9200X firmwares,
+        # and the MDM9x15 EM7355 and MiFi 5792.
         # 0: Pantech UML290 (MDM9600) no-fix seed report, 777 B.
         "version": {"enum": [0, 2, 4, 6, 7, 8, 10, 11, 12, 13, 21, 24, 26, 30]},
         "pos_source": {"enum": [0, 1, 2, 4, 8]},
@@ -1613,7 +1645,10 @@ def parse_0x1476(log_time: int, data: bytes) -> Diag0x1476 | None:
     """Parse a LOG_GNSS_POSITION_REPORT (0x1476) log payload.
 
     Returns None (registry WARN) for an undeclared version or a record too
-    short for its version's layout (see ``_length_fits_layout``).
+    short for its version's layout (see ``_length_fits_layout``). Raises
+    ValueError for a 797 B v2 record whose known week, time of week or position
+    is out of range. A ``gps_week`` of 0xFFFF means the receiver has no time
+    yet: the record is returned, and its position is not a fix.
 
     Supports v2 (291 bytes, MDM9607; v1 is undeclared because no v1 record
     is attested, so a v1 record returns None), the MDM9600/SWI9200X legacy

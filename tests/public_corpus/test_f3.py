@@ -198,7 +198,7 @@ def test_record_schema_and_key_order(qdb):
         ["plaintext", "qsr4", "qsr4", "qsh", "qsr_legacy"]
     assert list(recs[0]) == ["ts", "site", "file", "line", "fmt", "args",
                              "rendered", "kind", "ss_id", "ss_mask",
-                             "file_source", "fmt_source"]
+                             "file_source", "fmt_source", "argc_ok"]
     assert recs[0]["rendered"] == "plain value 42"
     assert (recs[0]["file_source"], recs[0]["fmt_source"]) == ("wire", "wire")
     assert (recs[1]["file_source"], recs[1]["fmt_source"]) == ("qdb", "qdb")

@@ -76,15 +76,14 @@ Struct map (payload offsets, all little-endian)
 
 ===== altitude MSL + DOPs + declination =====
 * 0x045 f32 altitude_msl_m       Height above mean sea level.  ==
-  ``AT+QGPSLOC=2`` altitude 100 % of joined polls; == altitude_ellipsoid_m
-  + ~16.4 m (the capture site's geoid undulation ≈ -16.4 m, so MSL sits ABOVE
-  the ellipsoidal height).
+  ``AT+QGPSLOC=2`` altitude 100 % of joined polls; altitude_ellipsoid_m minus
+  the geoid undulation at the fix.
 * 0x049 f32 pdop / 0x04D f32 hdop / 0x051 f32 vdop / 0x055 f32 gdop /
   0x059 f32 tdop.  0.1-quantised.  Assignment is the UNIQUE survivor of all
   120 label permutations under (HDOP==AT-hdop, H<=P<=G, hypot(H,V)~P,
   hypot(P,T)~G).
-* 0x05D f32 magnetic_deviation_deg  0 (velocity-invalid rows) or
-  10.73..11.83 (the capture site's magnetic declination ≈ 11°E).
+* 0x05D f32 magnetic_deviation_deg  Magnetic declination at the fix, degrees;
+  0 on the velocity-invalid rows and on every v0x12 report without a GNSS fix.
 
 ===== fix reliability + uncertainty ellipse =====
 * 0x061 u32 horizontal_reliability / 0x065 u32 vertical_reliability
@@ -118,8 +117,10 @@ Struct map (payload offsets, all little-endian)
   bit 32 = E33, not a separate flag.)
 
 ===== reserved + week/tow + clock-bias =====
-* 0x0AD..0x0C8  reserved (0); conventionally the BDS/QZSS/NavIC mask slots,
-  never populated in this GPS+GLO+GAL corpus.
+* 0x0AD u64 beidou_svs_used_mask  bit i set  <=> BeiDou C(i+1) used (unified
+  sv_id = 200 + PRN, so bit = sv_id - 201). 0 on every v0x0a record; populated
+  on v0x12 GNSS fixes (parser v7), see below.
+* 0x0B5..0x0C8  reserved (0 on every record of both versions).
 * 0x0C9 u32 const_1_0xc9 = 1.  0x0CD..0x118 reserved (0).
 * 0x119 u32 const_1_0x119 = 1.  0x11D u32 const_0x0f = 0x0F.
 * 0x121 u16 gps_week    Raw; mod-1024 when time is unresolved.
@@ -138,8 +139,9 @@ Struct map (payload offsets, all little-endian)
 * 0x139 sv_signals[176], 10 bytes each, packed:
   ``{u32 signal_mask, u32 sv_system, u16 sv_id}``.
   signal_mask is always a single bit ∈ {0x01 GPS L1 C/A, 0x08 GPS L5,
-  0x10 GLONASS G1, 0x40 Galileo E1, 0x80 Galileo E5a}; sv_system ∈
-  {1 GPS, 2 Galileo, 5 GLONASS}; sv_id is the unified GNSS SV number.
+  0x10 GLONASS G1, 0x40 Galileo E1, 0x80 Galileo E5a}, plus on v0x12
+  {0x10000 BeiDou B1I, 0x20000 BeiDou B1C, 0x200000 BeiDou B2a}; sv_system ∈
+  {1 GPS, 2 Galileo, 5 GLONASS, 6 BeiDou}; sv_id is the unified GNSS SV number.
   Entries beyond ``n_sv_signal_entries`` are zero-filled through 0x818
   (8,061/8,061).  A dual-signal SV (e.g. GPS L1+L5) appears as two entries
   but one mask bit — so ``n_sv_signal_entries`` >= ``n_svs_used_in_fix``.
@@ -185,51 +187,110 @@ Struct map (payload offsets, all little-endian)
 
 Fields added in parser v5, decoded on both versions
 ---------------------------------------------------
-* 0x001 u16 location_flags   ``motion_fix_state`` is its low byte. v0x0a's
-  high byte is the 0x07 Layer-1 byte (0x0733 / 0x0777 / 0x07FF corpus-wide,
-  sidecar census). v0x12: 0x4F73 (populated) or 0x4600 (no position).
-* 0x03B u16 tech_mask        (CANDIDATE name) 1 on every v0x0a record (a GNSS
-  fix); 2 on every populated v0x12 record (a coarse non-GNSS position, see
-  below); 0 on the no-position reports.
+* 0x001 u16 location_flags   A validity bitmask, next section.
+  ``motion_fix_state`` is its low byte; v0x0a's high byte is the 0x07 Layer-1
+  byte (0x0733 / 0x0777 / 0x07FF). v0x12: 0x4F77 (GNSS fix), 0x4F73 (coarse
+  position, no speed) or 0x4600 (no position).
+* 0x03B u16 tech_mask        (CANDIDATE name) A bitmask of what produced the
+  position. Bit 0 is set on exactly the records with SVs used in the fix, bit 1
+  on exactly the records with a position and no SV used (16,249 / 16,249, both
+  versions). Bit 11 is seen only together with bit 1 (0x802, 286 records in two
+  v0x12 captures) and is unnamed. 0 on the no-position reports.
 * 0x03D u32 info_flags_raw   The bytes v0x0a reads as the f32
   ``velocity_solution_marker``. They behave as a bitmask: the v0x12 value
   0x187FE4FB is a strict bit-subset of v0x0a's 0x39FFE5FF (it clears bits
-  2/8/23/24/29). The f32 view is kept on v0x0a for compatibility.
-* 0x041 u32 u32_0x41         Raw (v0x0a 6; v0x12 0xC04, or 4 with no position).
+  2/8/23/24/29). The f32 view is kept on v0x0a for compatibility. Two
+  groups hold on all 16,249 records: bit 2 is set exactly when
+  ``magnetic_deviation_deg`` is non-zero, and bits 16..21 are all set exactly
+  when the NEU velocity uncertainties are populated.
+* 0x041 u32 u32_0x41         Raw (v0x0a 6; v0x12 0xC06 on a GNSS fix, 0xC04 on a
+  coarse position, 4 with no position).
 * 0x0C9 u32 pos_tech_mask    (CANDIDATE) Equal to tech_mask on every record
   (v0x0a ``const_1_0xc9``).
 
+location_flags is a validity bitmask (parser v7)
+------------------------------------------------
+Each low bit says whether one field of the report is valid. Measured over
+13,193 v0x0a and 3,056 v0x12 records, with no exception:
+
+  bit  field                     clear => zero   set => non-zero
+  ---  ------------------------  --------------  -------------------------
+   0   latitude / longitude      yes             yes
+   1   altitude_ellipsoid_m      yes             no (0 on a coarse position)
+   2   speed_2d_mps              yes             no (0 when stationary)
+   3   heading_deg               yes             no (one moving record at 0)
+   4   horizontal_unc_m          yes             yes
+   5   vertical_unc_m            yes             yes
+   6   speed_unc_mps             yes             yes
+   7   heading_unc_deg           yes             yes
+   8   utc_timestamp_ms          yes             yes
+
+The six values seen separate some of these bits and not others. 0x0733 clears
+2 and 6 (and 3 and 7), 0x4F73 clears 2 but not 6, and 0x0777 clears 3 and 7
+together. Bits 0, 1, 4, 5 and 8 clear only on the no-position reports, so which
+of those five is which rests on the low byte following the public Android GNSS
+HAL location-flag order, which every separated bit fits. Bits 9 and 10 are set
+on every record, bit 14 on every v0x12 record, and bit 11 on every v0x12 record
+with a position: they are unnamed.
+
+``location_flags_mismatch`` is the check: the bits that contradict their field
+under the table, plus any set bit never seen in the corpus. It is 0 on all
+16,249 records. A new flag combination that agrees with its own fields passes;
+one that does not is reported. ``tech_mask_mismatch`` does the same for
+``tech_mask`` (bit 0 against ``n_svs_used_in_fix``, and unseen bits).
+
 v0x12 (Inseego FX4200 SDX72, HLA-2.27.1_App-1.079.6) — 2287 B
 -------------------------------------------------------------
-1,641 records on 9 capture sessions. Offsets 0x000..0x81D are
+3,056 records in 20 captures of one modem. Offsets 0x000..0x81D are
 the v0x0a layout, unchanged. Every tail field from ``time_since_boot_ns`` on
 sits **2 bytes later** (0x825, 0x82D/0x831, 0x835, 0x859, name 0x869,
-report_class 0x889, 0xFF marker 0x88A, 0x8A6, 0x8AE, 0x8B6, const 2 0x8BE). The
-7 zero bytes 0x81E..0x824 hold n_svs_used_in_fix (u32 at 0x81E, by analogy;
-0 on every record), so the 2 inserted bytes are somewhere in that run.
-New in v6: u8 0x892, raw ``u8_0x892``. It is 1 on the 1,636 populated
-records and 2 on the 5 no-position reports (corpus census, 1,641 / 1,641).
+report_class 0x889, 0xFF marker 0x88A, 0x8A6, 0x8AE, 0x8B6, const 2 0x8BE).
+n_svs_used_in_fix stays at 0x81E (it equals the SV table's distinct SVs on
+1,128 / 1,128 fixes), so the 2 inserted bytes are zero padding after it.
+New in v6: u8 0x892, raw ``u8_0x892``. It is 0 on the 1,128 GNSS fixes, 1 on the
+1,922 coarse positions and 2 on the 6 no-position reports.
 v5 read it as part of a zero run. Also new: u8 0x88B, raw ``u8_after_ff``
 (0x0E on every record), and a 45 B
 extension at 0x8C2..0x8EE (raw ``v12_extension``; only 0x8EA is ever non-zero,
 =0x0E on 90 records). The client name is ``location_client_api_testapp<NNNN>``
 and fills the whole char[32] (31 chars + NUL), so there is no residue window.
 
-No GNSS fix exists in this corpus. Every populated record is one **static
-coarse position**: lat/lon f64 with the 3 low mantissa bytes zero, the same
-value on all 1,636 populated records, ellipsoid altitude 0, MSL altitude 17.0 m,
-horizontal_unc ~605 km, a circular ~399 km ellipse (semi-major == semi-minor
-== N == E), vertical_unc 6000 m, reliability 3, tech_mask 2, empty
-SV tables, n_sv 0, time_unc 3.15e12 (unconverged). 5 reports carry no position
-(location_flags 0x4600, reliability 0). The v0x0a identities still hold:
-``utc_timestamp_ms == GPS-epoch + week*604800000 + tow - 18000`` on 1,636/1,636,
-and ``speed_unc == hypot(vel_unc_n, vel_unc_e)``. Reports are 1 Hz.
+Three kinds of report:
+
+* **GNSS fix** (location_flags 0x4F77, tech_mask 1; 1,128 records, 9 captures,
+  all stationary: speed 0). 13..22 SVs used, HDOP 0.5..0.9, horizontal_unc
+  ~10 m, reliability 3 or 4, report_class_flag 1, time_unc 1.7e-5..4.5e-5. The
+  v0x0a identities hold on 1,128 / 1,128: H<=P<=G and both DOP hypot laws, the
+  used-SV masks equal the SV table both ways, and popcount over the four masks
+  == n_svs_used_in_fix. clock_unc_ns reads 131,072,000,000 on all of them
+  (5,000,000 on the other two kinds); unexplained.
+* **Coarse position** (0x4F73, tech_mask 2 on 1,636 records and 0x802 on 286).
+  One static position: lat/lon f64 with the 3 low mantissa bytes zero,
+  ellipsoid altitude 0, MSL altitude 17.0 m, horizontal_unc ~605 km and up, a
+  circular ellipse (semi-major == semi-minor == N == E), vertical_unc 6000 m,
+  reliability 3, report_class_flag 0, empty SV table, n_sv 0. The uncertainty
+  climbs by ~23 m per record on both 0x802 captures, but it climbs the same way
+  on tech_mask 2 captures, so that is not what bit 11 marks.
+* **No position** (0x4600; 6 records): reliability 0, every position field 0.
+
+The time and speed identities hold on all 3,050 reports with a position:
+``utc_timestamp_ms == GPS-epoch + week*604800000 + tow - 18000`` and
+``speed_unc == hypot(vel_unc_n, vel_unc_e)``. time_week_confidence is 0 on every
+v0x12 record. Reports are 1 Hz.
+
+BeiDou (parser v7): 9,074 table entries carry sv_system 6 with sv_id 211..237,
+and the u64 at 0x0AD reproduces them exactly on 1,128 / 1,128 fixes (bit =
+sv_id - 201). Joined by SV and signal to the latest preceding 0x1C90 SV report
+(1,127 fixes have one), all 29,143 entries of the four systems match, none
+missing: sv_system 6 is that report's BeiDou, and signal bits 0x10000 / 0x20000
+/ 0x200000 sit on 1561.098 / 1575.42 / 1176.45 MHz (B1I / B1C / B2a). Up to
+parser v6 system 6 was named "QZSS" from convention, which was wrong.
 
 Ground truth (v0x12):
 
 * **F3 1:1 (record boundary).** ``LocationClientApiDiag.cpp:1571`` ``onReceive
   Rcvd msg id: 13 E_LOCAPI_LOCATION_INFO_MSG_ID, sockname: locapiservice``.
-  The count equals the record count on 9/9 sessions (1,641 = 1,641). An
+  The count equals the record count on 9/9 sessions checked (1,641 = 1,641). An
   order-preserving zip pairs every print with a record a median 0 DIAG ticks
   away (max 16). ``payload size: 6896`` is the IPC struct size, constant, so
   it is not a join key.
@@ -289,26 +350,48 @@ _RESIDUE_OFFSET = _NAME_OFFSET + _NAME_LEN  # 0x877
 _RESIDUE_LEN = 16
 _NAME_PREFIX = "atfwd_daemon"
 
-# sv_system enum (observed {1,2,5}; conventional QMI-LOC values annotated).
+# sv_system enum: observed values only; any other value prints as its number.
+# 6 is BeiDou on 9,074 / 9,074 entries (sv_id range and used-SV mask, and the
+# 0x1C90 SV report's constellation and carrier for the same SV and signal).
 _SV_SYSTEM_NAMES = {
     1: "GPS",
     2: "GALILEO",
-    3: "SBAS",
-    4: "COMPASS_BDS",
     5: "GLONASS",
-    6: "QZSS",
-    7: "NAVIC",
+    6: "BEIDOU",
 }
-# signal_mask single-bit enum (observed {0x01,0x08,0x10,0x40,0x80}).
+# signal_mask single-bit enum: observed values only.
 _SIGNAL_NAMES = {
     0x01: "GPS_L1CA",
     0x08: "GPS_L5",
     0x10: "GLONASS_G1",
     0x40: "GALILEO_E1",
     0x80: "GALILEO_E5A",
+    0x10000: "BEIDOU_B1I",    # 1561.098 MHz (v0x12)
+    0x20000: "BEIDOU_B1C",    # 1575.42 MHz (v0x12)
+    0x200000: "BEIDOU_B2A",   # 1176.45 MHz (v0x12)
 }
 # Per-constellation unified-sv_id → mask-bit base (bit = sv_id - base).
-_MASK_BASE = {1: 1, 5: 65, 2: 301}
+_MASK_BASE = {1: 1, 5: 65, 2: 301, 6: 201}
+
+# location_flags validity bits: (bit, fields, set => non-zero). A clear bit
+# always means zero fields. See "location_flags is a validity bitmask" above.
+_LOCATION_FLAG_FIELDS = (
+    (0, ("latitude_deg", "longitude_deg"), True),
+    (1, ("altitude_ellipsoid_m",), False),
+    (2, ("speed_2d_mps",), False),
+    (3, ("heading_deg",), False),
+    (4, ("horizontal_unc_m",), True),
+    (5, ("vertical_unc_m",), True),
+    (6, ("speed_unc_mps",), True),
+    (7, ("heading_unc_deg",), True),
+    (8, ("utc_timestamp_ms",), True),
+)
+# Union of every location_flags value seen (0x0733 / 0x0777 / 0x07FF / 0x4600 /
+# 0x4F73 / 0x4F77): bits 12, 13 and 15 have never been set.
+_LOCATION_FLAGS_SEEN = 0x4FFF
+# Union of every tech_mask value seen (0 / 1 / 2 / 0x802).
+_TECH_MASK_GNSS = 0x0001
+_TECH_MASK_SEEN = 0x0803
 
 # Embedded NMEA sentence-fragment marker inside the residue window. These are
 # uninitialised-heap leakage, NOT a report field — surfaced only for the ASCII
@@ -343,7 +426,7 @@ class SvSignal:
 
 @dataclass
 class Diag0x1C8F:
-    """0x1C8F GNSS Client-API location report (2240 B, v=0x0A)."""
+    """0x1C8F GNSS Client-API location report (v0x0a 2240 B, v0x12 2287 B)."""
 
     log_time: int
     version: int
@@ -403,15 +486,47 @@ class Diag0x1C8F:
     engine_start_monotonic_ns: int
     payload_size: int
     # --- added for v0x12; populated on both versions ---
-    location_flags: int = 0         # u16 @0x01 (v0x0a: 0x0733/0x0777/0x07FF)
-    tech_mask: int = 0              # u16 @0x3B: 1 on GNSS fixes, 2 on the FX4200 cell position (CANDIDATE)
+    location_flags: int = 0         # u16 @0x01, validity bitmask (_LOCATION_FLAG_FIELDS)
+    tech_mask: int = 0              # u16 @0x3B, bitmask: bit 0 GNSS fix, bit 1 coarse position (CANDIDATE)
     info_flags_raw: int = 0         # u32 @0x3D, raw bitmask (v0x12 value is a bit-subset of v0x0a's)
-    u32_0x41: int = 0               # u32 @0x41, raw (v0x0a 6, v0x12 0xC04 / 4)
-    pos_tech_mask: int = 0          # u32 @0xC9: tracks tech_mask (1 vs 2) (CANDIDATE)
+    u32_0x41: int = 0               # u32 @0x41, raw (v0x0a 6, v0x12 0xC06 / 0xC04 / 4)
+    pos_tech_mask: int = 0          # u32 @0xC9: equals tech_mask on every record (CANDIDATE)
     u8_after_ff: int = 0            # u8 right after the 0xFF marker (v0x0a 0, v0x12 0x0E)
     v12_extension: bytes = b""      # v0x12 0x8C2..0x8EE (45 B, raw; only byte 0x8EA ever non-zero)
     # --- added in v6: a live v0x12 byte v5 dropped inside a zero run ---
     u8_0x892: int | None = None     # v0x12 u8 @0x892, raw (None on v0x0a)
+    # --- added in v7: BeiDou SVs used, live on v0x12 GNSS fixes ---
+    beidou_svs_used_mask: int = 0   # u64 @0xAD, bit i <=> sv_id 201+i (0 on every v0x0a record)
+
+    # --- derived checks --------------------------------------------------
+    @property
+    def location_flags_mismatch(self) -> int:
+        """location_flags bits that contradict the record; 0 when it is consistent.
+
+        A clear bit whose field is non-zero, a set bit whose field is zero where
+        zero is not a valid reading, or a set bit never seen in the corpus.
+        """
+        bad = self.location_flags & ~_LOCATION_FLAGS_SEEN
+        for bit, fields, set_means_nonzero in _LOCATION_FLAG_FIELDS:
+            populated = any(getattr(self, f) != 0 for f in fields)
+            if self.location_flags >> bit & 1:
+                if set_means_nonzero and not populated:
+                    bad |= 1 << bit
+            elif populated:
+                bad |= 1 << bit
+        return bad
+
+    @property
+    def tech_mask_mismatch(self) -> int:
+        """tech_mask bits that contradict the record; 0 when it is consistent.
+
+        Bit 0 (GNSS) must be set exactly when SVs were used in the fix; any other
+        reported bit is one never seen in the corpus.
+        """
+        bad = self.tech_mask & ~_TECH_MASK_SEEN
+        if bool(self.tech_mask & _TECH_MASK_GNSS) != (self.n_svs_used_in_fix > 0):
+            bad |= _TECH_MASK_GNSS
+        return bad
 
     # --- derived helpers -------------------------------------------------
     def used_prns(self) -> dict[str, list[int]]:
@@ -421,6 +536,7 @@ class Diag0x1C8F:
             ("GPS", self.gps_svs_used_mask, 1),
             ("GLONASS", self.glonass_svs_used_mask, 65),
             ("GALILEO", self.galileo_svs_used_mask, 301),
+            ("BEIDOU", self.beidou_svs_used_mask, 201),
         ):
             svs = [base + i for i in range(64) if (mask >> i) & 1]
             if svs:
@@ -496,6 +612,9 @@ class Diag0x1C8F:
             "u8_after_ff": self.u8_after_ff,
             "v12_extension": self.v12_extension.hex(),
             "u8_0x892": self.u8_0x892,
+            "beidou_svs_used_mask": self.beidou_svs_used_mask,
+            "location_flags_mismatch": self.location_flags_mismatch,
+            "tech_mask_mismatch": self.tech_mask_mismatch,
         }
 
 
@@ -535,7 +654,7 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
 # corpus AT/anchor cross-check already holds, `hypothesis` otherwise; only a
 # fresh hardware run may promote these to `verified`. Keyed to the RM520N-GL
 # (the only modem that emits v0x0a; the Inseego FX4200 emits v0x12 and has no
-# GNSS fix in the corpus, so it has no recipe yet).
+# recipe yet).
 
 @register(
     0x1C8F, domain="gnss",
@@ -545,15 +664,16 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
         "REPORT) — 2240 B fixed, v=0x0A. Full flat little-endian position-fix "
         "struct: UTC-ms timestamp, f64 lat/lon/ellipsoidal-alt, MSL altitude, "
         "2D speed + course, five DOPs, position/velocity uncertainty ellipse, "
-        "NEU velocity, three per-constellation used-SV u64 bitmasks (GPS/"
-        "GLONASS/Galileo), a 176-slot SV/signal used-in-fix table, GPS "
+        "NEU velocity, four per-constellation used-SV u64 bitmasks (GPS/"
+        "GLONASS/Galileo/BeiDou), a 176-slot SV/signal used-in-fix table, GPS "
         "week/TOW, boot/QTimer/session clocks, and the registered LOC-client "
         "name. v0x0a (2240 B): Quectel RM520N-GL SDX62, two firmware builds, "
         "client `atfwd_daemon<NNN>`. v0x12 (2287 B): Inseego FX4200 SDX72 — "
         "v0x0a offsets through 0x81D, tail +2 B, 45 B raw extension; client "
         "`location_client_api_testapp<NNNN>`."
     ),
-    version=6,
+    version=7,
+    # v6: v0x12 u8 @0x892 exposed raw (u8_0x892), a live byte v5 dropped inside the 0x88C..0x8A5 zero run; found by the diagspec per-version byte audit.
     # v5: v0x12 (FX4200 SDX72, 2287 B) — v0x0a layout + 2 B tail shift; location_flags u16, tech_mask, info_flags_raw (the v0x0a "f32 marker" is a u32 bitmask), pos_tech_mask, raw extension. F3 1:1 vs LocationClientApiDiag.cpp:1571 msg id 13.
     # v4: FULL DECODE — every byte named; 3 u64 SV masks (was 5 u32+bool); u64 UTC-ms timestamp (was record_token+counter); motion_fix_state (was session_id); NMEA "fragments" reclassified as uninitialised name-buffer residue.
     author="Claude Code",
@@ -577,24 +697,34 @@ def _extract_nmea_fragments(residue: bytes) -> list[str]:
         "v0x0a: 671 records on 5 RM520N-GL captures join gm_core.c 'Got "
         "position update ... FixTime' on gps_tow_ms == FixTime; lat/lon agree "
         "<= 2.9e-5 deg, ellipsoid alt <= 6.1e-5 m; 3 captures lag the engine "
-        "(no same-TOW print). v0x12 (FX4200 SDX72, 1,641 records / 9 "
-        "sessions): every record matches one LocationClientApiDiag.cpp:1571 "
+        "(no same-TOW print). v0x12 (FX4200 SDX72, 3,056 records / 20 captures "
+        "of one modem): on the 9 sessions checked every record matches one "
+        "LocationClientApiDiag.cpp:1571 "
         "'onReceive Rcvd msg id: 13 E_LOCAPI_LOCATION_INFO_MSG_ID' receive "
         "(count exact 9/9, order-preserving zip within <=16 DIAG ticks, median "
-        "0); utc_timestamp_ms identity 1,636/1,636; speed_unc == hypot(vel_unc_n,"
-        " vel_unc_e) holds; no GNSS fix in the corpus — every populated record "
-        "is one static coarse cell-derived position (tech_mask 2, ~605 km "
-        "horizontal_unc, circular ellipse)."
+        "0); utc_timestamp_ms identity and speed_unc == hypot(vel_unc_n, "
+        "vel_unc_e) on 3,050/3,050 reports with a position. 1,128 are GNSS fixes "
+        "(location_flags 0x4F77, tech_mask 1, 13..22 SVs, ~10 m "
+        "horizontal_unc): DOP laws, used-SV masks == SV table and popcount of the "
+        "four masks == n_svs_used hold on all; 29,143/29,143 table entries match "
+        "the latest 0x1C90 SV report on SV, signal and carrier, which grounds "
+        "sv_system 6 = BeiDou and its three signal bits. 1,922 are one static "
+        "coarse position with no SVs (tech_mask 2 or 0x802, >= ~605 km "
+        "horizontal_unc, circular ellipse); 6 carry no position. location_flags "
+        "is a validity bitmask: a clear bit means a zero field on 16,249/16,249 "
+        "records of both versions."
     ),
     issues=(),
-    fields_identified=68,
-    fields_parsed=68,
+    fields_identified=69,
+    fields_parsed=69,
     field_invariants={
         "version": {"enum": [_VERSION_BYTE, V12_VERSION_BYTE]},
-        "location_flags": {"enum": [0x0733, 0x0777, 0x07FF, 0x4600, 0x4F73]},
-        "tech_mask": {"enum": [0, 1, 2]},
+        # Bitmasks, checked against the record's own fields rather than by a
+        # list of values: 0 = every flag agrees with the field it describes.
+        "location_flags_mismatch": {"const": 0},
+        "tech_mask_mismatch": {"const": 0},
         "motion_fix_state": {"enum": [0x33, 0x77, 0xFF]},
-        # 0 = not set: only on the 5 v0x12 reports with no position
+        # 0 = not set: only on the 6 v0x12 reports with no position
         # (location_flags 0x4600, lat/lon bit clear, every field zero).
         "horizontal_reliability": {"enum": [0, 2, 3, 4]},
         "vertical_reliability": {"enum": [0, 2, 3, 4]},
@@ -648,6 +778,7 @@ def parse_0x1c8f(log_time: int, data: bytes) -> Diag0x1C8F | None:
     (gps_svs_used_mask,) = unpack_from("<Q", data, 0x95)
     (glonass_svs_used_mask,) = unpack_from("<Q", data, 0x9D)
     (galileo_svs_used_mask,) = unpack_from("<Q", data, 0xA5)
+    (beidou_svs_used_mask,) = unpack_from("<Q", data, 0xAD)
 
     (gps_week,) = unpack_from("<H", data, 0x121)
     (gps_tow_ms,) = unpack_from("<I", data, 0x123)
@@ -758,4 +889,5 @@ def parse_0x1c8f(log_time: int, data: bytes) -> Diag0x1C8F | None:
         u8_after_ff=u8_after_ff,
         v12_extension=v12_extension,
         u8_0x892=u8_0x892,
+        beidou_svs_used_mask=beidou_svs_used_mask,
     )

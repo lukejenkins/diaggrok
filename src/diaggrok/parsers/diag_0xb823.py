@@ -55,10 +55,36 @@ and a wider front header. v2 = v4 + 11 bytes:
     [37:49]  bytes  tail_raw     (the same 12-byte trailer as v4: tail_0_5_raw,
                                   tac @43, nr_band @47)
 
+**Version 0 (46 bytes) — TCL MW513U (SDX62):** the 49 B layout without the
+3-byte sub-header, so every field after ``version_major`` sits 3 bytes earlier.
+The version tuple is (major 3, minor 0). Two records / 2 captures, one cell.
+
+    [0]      u8     version (0)
+    [2:4]    u16le  version_major (3; gated, so a zero-filled buffer is refused)
+    [4:6]    u16le  pci
+    [6:14]   u64le  cell_id_merged  (PLMN << 36 ORed with NCI << 28; see below)
+    [14:18]  u32le  nr_arfcn
+    [18:22]  u32le  nr_arfcn_2
+    [22:24]  u16le  dl_bandwidth
+    [24:26]  u16le  ul_bandwidth
+    [26:30]  u32le  nci          (NR Cell Identity low word)
+    [30:34]  u32le  word_22
+    [34:46]  bytes  tail_raw     (the same 12-byte trailer)
+
+``cell_id_merged`` is **not** a 60-bit NCGI. This firmware places the 36-bit NCI
+left-aligned (``<< 28``) over the PLMN (``<< 36``), so the two overlap and the
+PLMN cannot be read back. The same u64 in 0xB821 on this modem matches
+``PLMN << 36 | NCI << 28`` bit for bit against the SIB1 PLMN and cellIdentity on
+both cells that carry one, and never matches the normal packing. The top nibble
+lies above the PLMN, so with the late ``nci`` it gives the full 36-bit NCI:
+``ncgi_nci``, emitted only when all its bits are set in the merged word. No
+PLMN is emitted on this version. (On v0x02 / v0x03 the shared ``decode_ncgi``
+refuses a word packed this way; none has been seen there.)
+
 Cross-checks that anchor the layout: (1) the same physical cell (one PCI) is
 logged as v4 by RM500Q and v2 by EM9291 with byte-identical nr_arfcn /
 nr_arfcn_2 / nci; (2) in every v2 record the early nci (@9) equals the late nci
-(@29); (3) the per-version size gate ({v4:38, v2/v3:49}) rejects cross-version
+(@29); (3) the per-version size gate ({v0:46, v4:38, v2/v3:49}) rejects cross-version
 residue. The detector keys on byte-0 + size only — never on any NCGI / cell
 value — so it recognises every cell, not one operator's.
 
@@ -96,7 +122,7 @@ module calls ``version``) and ``u16@2`` = the MAJOR version, surfaced as
 ``version_major``. It is derived from the bytes: ``u16@2`` changes
 exactly when the layout changes (0 on the 38 B layout, 3 on the 49 B one),
 while byte-0 changes 2 -> 3 inside the same 49 B layout. So v4 = (0,4),
-v2 = (3,2), v3 = (3,3) as (major, minor). This module keys on the minor (byte-0), which disambiguates
+v0 = (3,0), v2 = (3,2), v3 = (3,3) as (major, minor). This module keys on the minor (byte-0), which disambiguates
 all observed layouts; if a future record ever shows a major-0 49 B form (a
 hypothetical (0,2) colliding with v2's (3,2) on byte-0), the gate should
 become a ``(major, minor)`` pair key.
@@ -118,6 +144,14 @@ reports the NR cell id as the ``CID=0xFFFFFFFF`` sentinel (see the co-temporal
 integer; ``nci`` is verified by AT/oracle/QMI and the sibling 0xB825. A numeric
 F3-correlation ranking on this capture surfaced only coincidental matches on
 tail offsets, so the plaintext co-temporal text is the real witness.
+
+**F3-VERDICT v0x00: GROUND (pci, nr_arfcn, tac top octet) — SDX62 MW513U.**
+Under 1 ms after the one record whose capture carries F3, the CM layer prints
+``tm_cm_iface_nonship.c:293  5G-NR CID Update: TAC=<tac top octet>
+Freq=<nr_arfcn> PSC=<pci> MCC=[...]``, equal to the decode on all three. On both
+records the co-captured 0xB825 gives the same PCI, NR-ARFCN and band, and the
+cell's SIB1 (black-box oracle) gives the same TAC, band, low 32 bits of the NCI
+and, as its UL point A, ``nr_arfcn_2``. ``word_22`` (4) and tail[0:6] stay raw.
 
 **F3-VERDICT v0x04: GROUND (pci, nr_arfcn) — SDX55.** An RXM-G1 capture with
 100%-resolved F3 prints, co-temporal with every v0x04 record (delta < 0.5 s;
@@ -214,7 +248,21 @@ from diaggrok.registry import register
 # observed in-corpus (used as a gate). v0x02 (SDX62/SDX65) and v0x03 (SDX72
 # Foxconn T99W640) share the same 49 B layout — only the minor version byte differs.
 # This gate is the whole detector: no NCGI / cell value is ever matched.
-_B823_SIZE_BY_VERSION = {0x04: 38, 0x02: 49, 0x03: 49}
+# v0x00 (SDX62 TCL MW513U) is the 49 B layout minus its 3-byte sub-header.
+_B823_SIZE_BY_VERSION = {0x00: 46, 0x04: 38, 0x02: 49, 0x03: 49}
+# v0x00 also needs its MAJOR version: byte-0 == 0 alone matches a zeroed buffer.
+_B823_V0_MAJOR = 3
+
+
+def _nci_from_merged(merged: int, nci_low: int) -> Optional[int]:
+    """36-bit NCI from v0x00's merged u64 (PLMN << 36 | NCI << 28) + the late nci.
+
+    Bits 63:60 of the merged word are the NCI's top nibble, clear of the PLMN.
+    ``None`` when the word does not contain the NCI it should (another packing).
+    """
+    nci = ((merged >> 60) << 32) | nci_low
+    return nci if merged & (nci << 28) == nci << 28 else None
+
 
 # --- Ground-truth recipe --------------------------------------------------
 # v2 is the RM520N-GL (SDX62) emission: a corpus body-walk of RM520N-GL
@@ -247,6 +295,9 @@ class Diag0xB823:
     ncgi_mcc: str = ""
     ncgi_mnc: str = ""
     ncgi_nci: Optional[int] = None
+    # v0x00 only: the u64 at [6:14], PLMN << 36 ORed with NCI << 28. The two
+    # overlap, so it is not a cell_global_id and yields no PLMN.
+    cell_id_merged: Optional[int] = None
 
     @property
     def tail_0_5_raw(self) -> bytes:
@@ -274,7 +325,11 @@ class Diag0xB823:
         if self.ncgi_marker is not None:
             d["ncgi_marker"] = self.ncgi_marker
             d["cell_global_id"] = self.cell_global_id
-        if self.ncgi_nci is not None:
+        if self.cell_id_merged is not None:
+            d["cell_id_merged"] = self.cell_id_merged
+            if self.ncgi_nci is not None:
+                d["ncgi_nci"] = self.ncgi_nci
+        elif self.ncgi_nci is not None:
             d["ncgi_mcc"] = self.ncgi_mcc
             d["ncgi_mnc"] = self.ncgi_mnc
             d["ncgi_nci"] = self.ncgi_nci
@@ -287,20 +342,20 @@ class Diag0xB823:
     wigle_direct=True,
     wigle_roles=("identity", "pci-earfcn-bridge", "rat-context"),
     description="0xB823 — LOG_NR5G_RRC_SERVING_CELL_INFO {pci, nr_arfcn x2, bandwidth, nci, NCGI (PLMN + 36-bit NCI), TAC, NR band}",
-    version=12,
+    version=13,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="LOG_NR5G_RRC_SERVING_CELL_INFO. Layout from a corpus body-walk (326 records / 51 captures / 5 models). Three minor-version layouts: v4=38B (SDX55), v2=49B (SDX62/SDX65), v3=49B (SDX72 T99W640 — same 49B layout as v2, only the minor byte differs). v2/v3 = v4 + a 60-bit NCGI u64 @[9:17] (PLMN TBCD << 36 | 36-bit NCI, decoded to ncgi_mcc/ncgi_mnc/ncgi_nci; its high dword, kept raw as ncgi_marker, is PLMN << 4 | NCI[35:32], not a format marker) + wider front header. Decodes pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci/word_22/version_major per version, plus tac (u32 tail[6:10], the 24-bit NR TAC, equal on an RXM-G1 v0x04 cell to the F3 'TAC=<tac>; TAC_str=<tac>' print and the AT+C5GREG TAC) and nr_band (u16 tail[10:12]). Anchored by one PCI logged as v4 (RM500Q) and v2 (EM9291) with identical nr_arfcn/nci, and v2/v3 early-nci==late-nci. Grounding per version: v0x02 pci/nr_arfcn/nci verified on an RM520N-GL Verizon n5-SA cell (pci=<pci>/nr_arfcn=177150/nci=<nci>) by exact equality across AT+QENG, oracle RRC SIB1 NCGI and QMI, nci cross-confirmed by co-captured 0xB825; v0x02 pci/nr_arfcn F3-grounded on tm_cm_iface_nonship.c:293 '5G-NR CID Update: Freq=<nr_arfcn> PSC=<pci>' for both cells of an RM520N-GL capture (<pci>/501390, <pci>/647328), corroborated by the oracle's NR-RRC physCellId. v0x04 pci/nr_arfcn F3-grounded on an RXM-G1 capture's NR5G ML1 site gts.c:2660 'Proc NR5G ... PCI <pci> 521310', corroborated by the oracle's NR-RRC physCellId. On v0x02/v0x04 F3 prints only the CID sentinel, so nci rests on AT/oracle/QMI + 0xB825. v0x03 grounded by the oracle's NR-RRC SCell Info on both aggregated n41 carriers ('NR-ARFCN 501390/499374 BW 100/100 PCI <pci> xCID <nci>', '521310/519324 BW 90/90 PCI <pci> xCID <nci>'), matching pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci exactly (xCID low-32 == nci), plus an AT cell-site survey; nr_arfcn_2 is the UL ARFCN on v0x03. The v0x03 captures carry no F3. tail[0:6] kept raw.",
+    source_detail="LOG_NR5G_RRC_SERVING_CELL_INFO. Layout from a corpus body-walk (326 records / 51 captures / 5 models). Four minor versions: v0=46B (SDX62 TCL MW513U, 2 records: the 49B layout minus its 3-byte sub-header, F3 + 0xB825 + SIB1 grounded; its cell-id u64 is PLMN << 36 ORed with NCI << 28, kept raw as cell_id_merged, with ncgi_nci but no PLMN), v4=38B (SDX55), v2=49B (SDX62/SDX65), v3=49B (SDX72 T99W640 — same 49B layout as v2, only the minor byte differs). v2/v3 = v4 + a 60-bit NCGI u64 @[9:17] (PLMN TBCD << 36 | 36-bit NCI, decoded to ncgi_mcc/ncgi_mnc/ncgi_nci; its high dword, kept raw as ncgi_marker, is PLMN << 4 | NCI[35:32], not a format marker) + wider front header. Decodes pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci/word_22/version_major per version, plus tac (u32 tail[6:10], the 24-bit NR TAC, equal on an RXM-G1 v0x04 cell to the F3 'TAC=<tac>; TAC_str=<tac>' print and the AT+C5GREG TAC) and nr_band (u16 tail[10:12]). Anchored by one PCI logged as v4 (RM500Q) and v2 (EM9291) with identical nr_arfcn/nci, and v2/v3 early-nci==late-nci. Grounding per version: v0x02 pci/nr_arfcn/nci verified on an RM520N-GL Verizon n5-SA cell (pci=<pci>/nr_arfcn=177150/nci=<nci>) by exact equality across AT+QENG, oracle RRC SIB1 NCGI and QMI, nci cross-confirmed by co-captured 0xB825; v0x02 pci/nr_arfcn F3-grounded on tm_cm_iface_nonship.c:293 '5G-NR CID Update: Freq=<nr_arfcn> PSC=<pci>' for both cells of an RM520N-GL capture (<pci>/501390, <pci>/647328), corroborated by the oracle's NR-RRC physCellId. v0x04 pci/nr_arfcn F3-grounded on an RXM-G1 capture's NR5G ML1 site gts.c:2660 'Proc NR5G ... PCI <pci> 521310', corroborated by the oracle's NR-RRC physCellId. On v0x02/v0x04 F3 prints only the CID sentinel, so nci rests on AT/oracle/QMI + 0xB825. v0x03 grounded by the oracle's NR-RRC SCell Info on both aggregated n41 carriers ('NR-ARFCN 501390/499374 BW 100/100 PCI <pci> xCID <nci>', '521310/519324 BW 90/90 PCI <pci> xCID <nci>'), matching pci/nr_arfcn/nr_arfcn_2/dl_bw/ul_bw/nci exactly (xCID low-32 == nci), plus an AT cell-site survey; nr_arfcn_2 is the UL ARFCN on v0x03. The v0x03 captures carry no F3. tail[0:6] kept raw.",
     source_url="",
     issues=(),
     primary_issue=None,
-    fields_identified=15,
-    fields_parsed=15,
+    fields_identified=16,
+    fields_parsed=16,
     field_invariants={
         # byte0 is the release MINOR (u16@0); see the version-tuple note in the
         # module docstring. v3 is the SDX72 (T99W640) minor.
-        "version": {"enum": [0x02, 0x03, 0x04]},
+        "version": {"enum": [0x00, 0x02, 0x03, 0x04]},
     },
 )
 def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
@@ -311,7 +366,18 @@ def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
     if expected_size is None or len(data) != expected_size:
         return None
 
-    if version == 0x04:
+    cell_id_merged: Optional[int] = None
+    if version == 0x00:
+        if unpack_from('<H', data, 2)[0] != _B823_V0_MAJOR:
+            return None
+        pci = unpack_from('<H', data, 4)[0]
+        cell_id_merged = unpack_from('<Q', data, 6)[0]
+        ncgi_marker = None
+        cell_global_id = None
+        (nr_arfcn, nr_arfcn_2, dl_bandwidth, ul_bandwidth,
+         nci, word_22) = unpack_from('<IIHHII', data, 14)
+        tail_raw = data[34:]
+    elif version == 0x04:
         pci = unpack_from('<H', data, 4)[0]
         nr_arfcn = unpack_from('<I', data, 6)[0]
         nr_arfcn_2 = unpack_from('<I', data, 10)[0]
@@ -320,8 +386,8 @@ def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
         nci = unpack_from('<I', data, 18)[0]
         word_22 = unpack_from('<I', data, 22)[0]
         tail_raw = data[26:]
-        ncgi_marker: Optional[int] = None
-        cell_global_id: Optional[int] = None
+        ncgi_marker = None
+        cell_global_id = None
     else:  # version == 0x02 (SDX62/SDX65) or 0x03 (SDX72) — shared 49 B layout
         pci = unpack_from('<H', data, 7)[0]
         cell_global_id = unpack_from('<Q', data, 9)[0]
@@ -339,6 +405,8 @@ def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
 
     ncgi = decode_ncgi(cell_global_id)
     mcc, mnc, ncgi_nci = ncgi if ncgi else ("", "", None)
+    if cell_id_merged is not None:
+        ncgi_nci = _nci_from_merged(cell_id_merged, nci)
 
     return Diag0xB823(
         log_time=log_time,
@@ -360,4 +428,5 @@ def parse_0xb823(log_time: int, data: bytes) -> Diag0xB823 | None:
         ncgi_mcc=mcc,
         ncgi_mnc=mnc,
         ncgi_nci=ncgi_nci,
+        cell_id_merged=cell_id_merged,
     )

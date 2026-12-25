@@ -128,6 +128,10 @@ LOG_LTE_ML1_MEAS_REPORT             = LOG_GNSS_GLOBAL_TIME_SERVICES_EVENTS  # de
 LOG_LTE_ML1_NEIGHBOR_MEAS           = 0x187B
 LOG_LTE_ML1_SYSTEM_SCAN             = 0x1900
 LOG_LTE_MAC_DL_TB                   = 0x1950
+# 0x1945: WLAN over-the-air probe request received by the device's own Wi-Fi AP
+#. Inseego M1000 SM8150 integrated WLAN, logged on the AP DIAG router.
+# 6 B header (channel, SNR) + the raw 802.11 MPDU, no FCS. See diag_0x1945.py.
+LOG_WLAN_OTA_RX_PROBE_REQUEST       = 0x1945
 # 0x1C6B: LTE connected-mode per-ms RX-path timing batch. EM120R-GL
 # (SDX24) 30.030 only; LTE content despite the 0x1Cxx range. v0x02
 # 1,460 B = 12 x 121 B kind-0/kind-1 elements in 24-bit 19.2 MHz ticks, with
@@ -322,6 +326,21 @@ LOG_MDM9600_GNSS_TIMESTATE_150B     = 0x150B  # fixed 40B v0x01: uptime_ms + GPS
 LOG_MDM9600_GNSS_MEAS_13BA          = 0x13BA  # CGPS ME job info, fixed 15B, v=0x33
 LOG_MDM9600_GNSS_MEAS_1440          = 0x1440  # fixed 102B, v=0x32; TOW @+0x35
 
+# MC7750 (Sierra SWI9600M MDM9600) equip-0 log group (0x0000-0x000D). Sierra-only
+# DSP2 code (cnlogging.c / hplog.c); absent on the BandRich MDM9600 build, whose
+# equip 0 is empty. Firmware-grounded, no wire version byte. Two wire layouts:
+# HIP (0x0007/0x0008) = fixed 12B: u16 len@0, 2 pad, u32 id@4, u8 usp@8, 3 pad
+#   (+2..3 / +9..11 are uninitialised heap residue, confirmed differing across
+#   two captures of the same semantic record — do NOT decode).
+# CnS (0x0001/0x0002/0x000D and siblings) = u16 obj_id@0, u8 optype@2, u8 flags@3,
+#   u32 app_id@4, u8 len_hi@8, u8 len_lo@9, then len_lo param bytes (only the low
+#   byte counts; payload = 10 + len_lo). Firmware RE.
+LOG_SIERRA_CNS_REQUEST_0001         = 0x0001  # Sierra CnS GET/SET request (optype 1/3), CnS layout
+LOG_SIERRA_CNS_RESPONSE_0002        = 0x0002  # Sierra CnS GET/SET response (optype 2/4), CnS layout
+LOG_SIERRA_HIP_RX_0007              = 0x0007  # Sierra Rx HIP (host->modem), fixed 12B HIP layout
+LOG_SIERRA_HIP_TX_0008              = 0x0008  # Sierra Tx HIP (modem->host), fixed 12B HIP layout
+LOG_SIERRA_CNS_OPTYPE_10_11_000D    = 0x000D  # Sierra CnS optype 10/11 (group top item), CnS layout
+
 # IMS-signaling ASCII cluster (seen on a registered RM520N-GL SDX62). These
 # carry the subscriber IMS identity; the parsers decode it faithfully and
 # never withhold content.
@@ -355,6 +374,7 @@ LOG_NR5G_RX_IU_B8B1                 = 0xB8B1  # RX-IU 48B v0: SFN in u16@10 bits
 LOG_NR5G_RX_IU_SYSTIME_B99B         = 0xB99B  # RX-IU 24B: NR sys_time u32@4 + ref SFN|subframe u16@8, SDX62/65
 LOG_NR5G_RX_IU_HISTORY_B87C         = 0xB87C  # RX-IU 15-deep history: 12B hdr + 15x40B + 15x16B, 852B v0, SDX62/65
 LOG_NR5G_RRC_OTA_MSG                = 0xB821
+LOG_NR5G_RRC_FUNC_TRACE_B82D        = 0xB82D  # RRC function-trace dump at power-down: 105B hdr + Nx59B (name, depth, enter/exit 19.2 MHz ticks), v1, SDX62
 LOG_LTE_NR5G_SIGNALLING_ARRAY_B8E5  = 0xB8E5  # 16B hdr + Nx32B block array, v=0x02, SDX55
 LOG_LTE_NR5G_SIGNALLING_B8E2        = 0xB8E2  # fixed 232B, v=0x06, seq+marker+tail, SDX55
 LOG_LTE_NR5G_SIGNALLING_B843        = 0xB843  # chipset-split: SDX55 78B/v4, SDX62 82B/v5
@@ -364,7 +384,7 @@ LOG_LTE_NR5G_SIGNALLING_B8E8        = 0xB8E8  # 12B hdr + N*16B blocks; block_co
 LOG_LTE_NR5G_SIGNALLING_B896        = 0xB896  # byte0=v0, byte2 marker 2/3; 8B hdr + N var sub-records
 LOG_LTE_NR5G_SIGNALLING_B868        = 0xB868  # byte0=v4; size split SDX55 36/140 b2=0, SDX62 172/444 b2=3
 LOG_LTE_NR5G_SIGNALLING_B8E7        = 0xB8E7  # 8B hdr + N*16B blocks; (len-8)%16==0; flag6/7 size class, SDX55
-LOG_LTE_NR5G_SIGNALLING_B860        = 0xB860  # per-modem byte0 {0x00,0x06,0x09}; (ver,mk) dispatch; 8B hdr+zero-pad tail, SDX55+SDX62
+LOG_LTE_NR5G_SIGNALLING_B860        = 0xB860  # NR5G PDCP UL stats: 76B hdr + num_rb x 128/208B entries, by (minor@0, major@2) version
 LOG_LTE_NR5G_SIGNALLING_B812        = 0xB812  # v=0x01; 6B hdr (count@4 u8) + count*6B entries; len==6+count*6, SDX62
 LOG_LTE_NR5G_SIGNALLING_B844        = 0xB844  # variable container, byte0 {0x00,0x01}; v0 32 sizes / v1 fixed 1076B; hdr+raw, SDX55+SDX62+SDX65
 LOG_LTE_NR5G_SIGNALLING_B84B        = 0xB84B  # variable TLV container, byte0 {0x02,0x04,0x05}; no hdr length field; hdr+raw, SDX55+SDX62+SDX65
@@ -387,6 +407,7 @@ LOG_RF_ATUNER_B8A6                  = 0xB8A6  # RF antenna-tuner / RF-front-end 
 LOG_FTM_VER_2_C                     = 0x117C  # 8B header 0x1125 + 3 u16 words; pairs per LTE measurement gap, T77W595 MDM9625
 LOG_QMI_LINK_12_RX_PDU              = 0x13A4  # QMUX-framed QMI requests, link 12, shared _qmux_helpers
 LOG_QMI_LINK_12_TX_PDU              = 0x13A5  # QMUX-framed QMI responses, link 12, shared _qmux_helpers
+LOG_LTE_GRANT_MANAGER_DEDICATED_CONFIGURATION = 0xB165  # ML1 Grant Manager dedicated config (SR / periodic CQI / codebook); the 2017 list's RANDOM_ACCESS_RESPONSE_MSG2_REPORT is refuted in the name index, the RAR is 0xB168
 LOG_LTE_ML1_INTRA_FREQ_CELL         = 0xB191  # v=0x01 108B; EARFCN u16@4 F3-grounded, cell-array tail opaque
 LOG_SECURITY_SSL_HSP_CLIENT_HELLO   = 0x10B0  # TLS ClientHello struct, 91B v=0x00; 10-slot u16-LE suite array + count; F3 10/10
 LOG_SECURITY_SSL_HSP_SERVER_HELLO   = 0x10B1  # TLS ServerHello struct, 71B v=0x00; F3 10/10

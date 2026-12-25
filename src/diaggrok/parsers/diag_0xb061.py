@@ -73,11 +73,15 @@ RACH reason body (v0x02/v0x05 prefix 2 raw bytes, `rsn_prefix`; v0x05 drops
     u8   msg3_size          F3 "msg3_len=" (bytes; 6 ⇔ CCCH SDU present)
     u8   ra_group           F3 rach_procedure_init "ra_gp=" (v0x01/v0x02 only)
     u8   dl_pathloss_db     F3 lte_ml1_prach.c "dl_pathloss="
-    u16  time_u16           raw; monotonically increasing across records of
-                            one session — a timer/counter, units unknown
+    u16  c_rnti             F3 lte_mac_ctrl.c "New C-RNTI CFG ... new_rnti=0x%x"
     rest rsn_trailer        raw
 
 GROUNDING —
+  * F3 (M2000, plaintext): `c_rnti` equals `new_rnti` of `lte_mac_ctrl.c:3396 New
+    C-RNTI CFG` on 89 of 89 handover records (rach_reason 4). On a connection
+    request (reason 0) it is the C-RNTI left over from the previous connection
+    (`lte_mac_rach.c rach_procedure_done crnti=`, 44 of 45), never the one this RACH
+    obtains. rsn v0x01 carries it by layout only.
   * F3 (Telit LM960A18, MDM9x50, cfg v0x04, plaintext): each of 6 records in
     a SIM-attach capture is co-emitted with
     `lte_mac_ctrl.c:2206 Start Access Request for reason=0, RAID=255`
@@ -228,7 +232,7 @@ class Diag0xB061:
     msg3_size: int | None
     ra_group: int | None
     dl_pathloss_db: int | None
-    time_u16: int | None
+    c_rnti: int | None
     rsn_prefix: bytes | None
     rsn_trailer: bytes | None
     # ── Msg3 RRCConnectionRequest decode (only when msg3_size == 6) ──
@@ -278,7 +282,7 @@ class Diag0xB061:
             "msg3_size": self.msg3_size,
             "ra_group": self.ra_group,
             "dl_pathloss_db": self.dl_pathloss_db,
-            "time_u16": self.time_u16,
+            "c_rnti": self.c_rnti,
             "rsn_prefix": self.rsn_prefix,
             "rsn_trailer": self.rsn_trailer,
             "ue_identity_type": self.ue_identity_type,
@@ -301,7 +305,7 @@ _CFG_FIELDS = (
 )
 _RSN_FIELDS = (
     "rach_reason", "rach_reason_name", "msg3_ccch_sdu", "co_ra", "rsn_field_1", "ra_preamble_id",
-    "msg3_size", "ra_group", "dl_pathloss_db", "time_u16", "rsn_prefix", "rsn_trailer",
+    "msg3_size", "ra_group", "dl_pathloss_db", "c_rnti", "rsn_prefix", "rsn_trailer",
 )
 _RRC_FIELDS = (
     "ue_identity_type", "mmec", "m_tmsi", "random_value",
@@ -366,7 +370,7 @@ def _decode_rach_reason(body: bytes, sp_version: int) -> dict[str, Any] | None:
     else:
         f["ra_group"] = None
     f["dl_pathloss_db"] = body[o]
-    f["time_u16"] = unpack_from("<H", body, o + 1)[0]
+    f["c_rnti"] = unpack_from("<H", body, o + 1)[0]
     f["rsn_trailer"] = body[o + 3:]
     return f
 
@@ -407,7 +411,7 @@ def _decode_rrc_connection_request(sdu: bytes) -> dict[str, Any] | None:
         "0xB061 — LTE MAC RACH Trigger: SIB2 RACH/PRACH config subpacket + RACH "
         "reason subpacket (reason, RAID, Msg3 CCCH SDU / RRCConnectionRequest, pathloss)"
     ),
-    version=4,
+    version=5,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",

@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+title: diaggrok
+abstract: "A reverse-engineered library for parsing the diagnostic (DIAG) logs of cellular modems"
+authors:
+  - family-names: Jenkins
+    given-names: Wm. Luke
+    orcid: https://orcid.org/0009-0005-4339-9255
+repository-code: https://github.com/lukejenkins/diaggrok
+url: https://github.com/lukejenkins/diaggrok
+license: Apache-2.0

@@ -9,6 +9,123 @@ zero-padded, `vYYYY.MM.DD`), so a tag reads exactly like the version PyPI
 shows. Releases before this file existed (`v2026.08.05`, `v2026.08.23`) carry
 no entries.
 
+## v2026.12.23
+
+204 log codes: seven LTE L1 parsers are added (six LL1, one ML1).
+
+| record | what it decodes |
+|---|---|
+| `Diag0x1850` | Parser `v8`. A version `0x04`, `0x05`, `0x06` or `0x0F` record that was cut short is now refused in every case. Before, one whose table entries had moved out could still parse with bytes missing. |
+| `Diag0x163F` | Parser `v8`. New field `slot_fcn`: the GLONASS frequency channel (-7 to +6, -8 for an unused slot) of each of the twelve slots that `meas_block_a` / `meas_block_b` measure. Records with all twelve slots in use are now decoded; their measurement blocks were `None`. |
+| `Diag0x1350` | Parser `v11`. Two more layouts of version `0x06` are decoded; both returned `None` before. `Diag0x1350V6Hdr` (85 B, byte 1 = `0x07`; AirCard 791L, MiFi 6620L) is logged during 1xEV-DO acquisition and carries the oscillator temperature in 0.001 °C (`temp_mdegc`); its entry words are raw. `Diag0x1350V6Mdm9600` (Sierra MC7750) carries the temperature in °C, the CDMA band class, channel and downlink MHz, and per slot the VCO value and the rotator accumulator times 4 (`rot_q2`). `Diag0x1350V6` gains `sys_time_ticks`, a clock in 1.25 ms ticks; its other fields are unchanged except `consts_ok` (see Breaking). |
+| `Diag0xB133` | 32 B record, versions `0x79` and `0xA1`: per-carrier, per-subframe accumulator words. The field meanings are candidate, not confirmed. |
+| `Diag0xB315` | 56 B record, versions `0xB6` and `0xB7`: a per-slot event with SFN / slot, a 19.2 MHz USTMR start / end interval and its duration. The event type, category and arguments are raw. Any size other than 56 B is refused. |
+| `Diag0xB14A` | Versions `0x01` (616 B and 808 B), `0x16` / `0x65` (808 B), `0x8E` (312 B) and `0xA1` (316 B); any other size is refused. All carry SFN and subframe. `0x8E` / `0xA1` decode LTE CSF spectral efficiency: which of ranks 1 to 4 are filled (`rank_valid`), a wideband word and a 13-slot subband table per rank and codeword (`spectral_efficiency`, bits per symbol), the CSI subband count and a carrier index of 0 to 4. `0x01` / `0x16` / `0x65` expose one row of 16 raw values per resource block group (`rbg_rows`, `live_row_count`); the columns are not named. |
+| `Diag0xB13E` | Versions `0x6B`, `0x7A`, `0x8E`, `0xA2`, `0xA3`, `0xA4` and `0xA9`: a 4 B header (entry count and carrier index) and one entry per subframe (36, 40 or 44 B by version) with its SFN, subframe and a 24-bit 19.2 MHz reference timestamp (`ts_ref`, absent on `0x7A`). The carrier index and two flag bits are not confirmed; the rest of each entry is raw. A record whose size does not match its entry count is refused. |
+| `Diag0xB30A` | Versions `0x8E` and `0x8F` (28 B) and `0x90` (56 B), each at its one size: a per-subframe timing record. Every version carries the low 24 bits of the 19.2 MHz XO timer (`timer_xo24`) and the flag byte above it (`timer_flags`). `0x8F` and `0x90` also carry the subframe word (`sf_word`), decoded to `sfn` / `subframe` when it is 1..10,239. `0x8F` is the first 28 B of `0x90`. Other words are not named. New fields; the existing ones are unchanged. |
+| `Diag0xB12B` | Versions `0x16` / `0x17` (172 B), `0x29` (84 B), `0x65` (204 / 284 B), `0x79` / `0x7A` (96 B), `0xA3` (544 / 684 B), `0xA4` / `0xA5` / `0xA6` (548 B) and `0xAC` (100, 164, 228 or 292 B): the LTE LL1 scheduler record. The 16-bit word after the version byte (`header_word`) is decoded to `sfn` and `subframe`, with a bit packing that depends on the version. `0x65` gives `sfn` only and `0x29` neither. On `0xAC` the 24-bit 19.2 MHz timer value at the subframe is `stmr_sf`. The body is split into fields on every version. `0xA3` to `0xAC` carry one entry per LTE serving cell: the timer value at the subframe boundary (`carrier_timers[].sf_bound`), the cells that have one (`live_carriers`) and the cells whose configuration word is enabled (`enabled_carriers`). The other timer slots, flags and marks are raw values with neutral names. Any other (size, version) pair is refused. |
+| `Diag0xB110` | Any record of at least 24 B; there is no version byte. It is the LTE ML1 message-router log: a log prefix with the low 24 bits of the 19.2 MHz QTimer (`seq_id`), then the logged message's 16 B header with its message ID (`sub_id`, the type nibble in `version`, `flag_a`), sender (`field_b`), priority (`sub_record_tag`, always `0x7F`), a flag (`flag18`) and the 32-bit send QTimer (`field_c`), plus a header family (`cohort` A, B or C). On four family-A message types the LTE `sfn` and `subframe` of the message's action time are decoded. A form that logs a pointer instead of the message is `cohort` P with `obj_ptr`. The message bodies are raw (`body_size`). An unattested header is refused. |
+| `Diag0x5066` | Parser `v4`. The 30 B record of MDM9x15 modems (Foxconn T77W595, Sierra EM7355) is decoded; it returned `None` before. It is the 26 B layout plus one word, `metric`, which is the SCH SNR on the T77W595 and always 0 on the EM7355. Every 30 B record seen is a failed decode, so BSIC and frame number are untested on this size. |
+| `Diag0xB823` | Parser `v13`. Version `0x00` (46 B, TCL MW513U, SDX62) is decoded: PCI, both NR-ARFCNs, bandwidths, NCI, TAC and band. This firmware overlaps the PLMN and the NCI in one 64-bit word, so the word is given raw as the new field `cell_id_merged`. `ncgi_nci` holds the full 36-bit NCI and no PLMN is reported. Only two records of one cell have been seen. |
+| `Diag0xB8B5` | Parser `v8`. The 140 B record of the TCL MW513U (SDX62) is accepted: the version 3 header with no entries, then 128 bytes given raw as the new field `slots_raw`. All five records seen are idle, so nothing in those bytes is named. |
+| `Diag0xB9B9` | Parser `v5`. Version `0x03` (64 B, TCL MW513U, SDX62) is decoded with the same fields as the 64 B version `0x02` record. |
+| `Diag0xB8C8` | Parser `v8`. The body is read as a nested TLV on both versions (`0x00` and `0x02`). New fields: `elements` (one per 0.5 ms slot, each with `sfn`, `slot`, `elem_rev`, the raw parts of the timing word and the raw body `words`), `num_elements`, `num_markers`, `tiled`, `spill` and, on version `0x00`, `timestamp` (a 19.2 MHz counter). A version `0x00` record whose body does not tile, or whose header word is not `0x00020000`, is refused. The old fields stay but are not what their names say: `record_descriptor` and `trigger_config` are TLV headers (`0x02`) or the two halves of `timestamp` (`0x00`), and `num_triggers` is a size quotient. Use `num_elements`. |
+| `Diag0xB8C9` | Parser `v9`. The body is read as the same nested TLV. New fields: `elements` (one per 0.5 ms slot, each with `sfn`, `slot`, `elem_rev`, `chain_mask` and one entry in `blocks` per active receive chain, carrying that chain's RSSI as `rssi_q7` and `rssi_dbm`), `num_elements`, `num_markers`, `tiled`, `spill` and, on version `0x00`, `timestamp`. A version `0x00` record whose body does not tile, or whose header word is neither `0x00020000` nor `0x00030000`, is refused. The old fields stay but are not what their names say: `record_descriptor` and `meas_config` are TLV headers (`0x02`) or the two halves of `timestamp` (`0x00`), `num_cells` is the low nibble of a TLV type byte, and `entries` are fixed 12-byte strides that ignore the TLV framing. Use `num_elements` and `elements`. |
+| `Diag0x1482` | Parser `v13`. The record is now decoded in full: it is the same PDSM position report as `0x1383`, so it carries a position (two encodings), GPS and UTC time, altitude, speeds, heading, uncertainties and DOPs. See the Breaking table for the fields that went away. |
+| `Diag0x1755` | Parser `v9`. The 414 B version `0x02` record (MDM9205, Quectel BG95-M1) is decoded into `entries`: timestamped oscillator and PMIC temperature sampling events. **The code's description was wrong**: it is a temperature sampling log, not an LTE physical-layer measurement. The other sizes still give version, variant and size only, and keep their old `lte_phy_*` variant labels. |
+| `Diag0x1544` | Parser `v14`. The 22 B version `0x01` record is decoded: it marks a QMI client opening or closing (`client_event`, `client_event_raw`, `open_client_count`). |
+| `Diag0x147B` | Parser `v12`. The 304 B version `0x06` record (MDM9x35) and the 850 B version `0x0E` record (MDM9205) are decoded. Version `0x06` has only been seen before a first fix, with week `0xFFFF`: its other values are then not readings. |
+| `Diag0x1587` | Parser `v9`. Version `0x03` (1218 B, MDM9615) is decoded. It carries the modem's millisecond tick count (`timetick_ms`), not GPS time, so the GPS time fields stay unset. |
+| `Diag0x1885` | Parser `v9`. The 30 B form (Inseego FX4200 and M1000) is decoded: header and `slim_time_ms`, the rest raw. |
+| `Diag0x1476` | Parser `v31`. A 797 B version `0x02` report sent before the receiver knows the time (week `0xFFFF`, or an empty report) is returned; it raised `ValueError` before. Its position is not a fix, and `gnss_gate` declines it. |
+| `Diag0xB8C0` | Parser `v10`. The body is read as a nested TLV on versions `0x00` (new: TCL MW513U, SDX62), `0x07` and `0x08`. `containers` holds everything in wire order. `elements` lists the typed elements, each with `sfn` and `slot`; PDSCH elements also carry `rnti`, `codeword` and the scrambling ID `n_id`, which is the PCI for SI-RNTI and P-RNTI. `num_slots` is the real slot count. `num_cell_configs` keeps its value but is not a count of cells. The rare 4,088 B version `0x08` record that has no container (RM500Q, R500L5) is decoded: `spill` is true, its elements are in `elements` with `container` -1, and `spill_tlvs` keeps the wire order. The record opens with the cut-off tail of earlier data, which is not decoded; `spill_lead_len` is its length. |
+| `Diag0xB8C5` | Parser `v9`. The rare 2,568 B version `0x02` record that has no container (RM500Q, R500L5) gives its 79 entries, with `spill` true and `spill_lead_len`; it gave the header only before. On such a record `record_descriptor`, `meas_config` and `num_entries` are read from inside the undecoded lead and mean nothing. |
+| `Diag0xB8CB` | Parser `v7`. The rare 2,056 B version `0x02` record that has no container (RM500Q, R500L5) is decoded, with `spill` true and `spill_lead_len`; it returned `None` before. |
+| `Diag0xB8DD` | Parser `v7`. Version `0x0B` (644 B, TCL MW513U, SDX62) is decoded. New fields: `pci` on every version, per-chain RSRP (`chain_rsrp_raw`, `chain_rsrp_dbm`) and filtered SNR on versions `0x06` and `0x0B`, and `rf_freq_khz_dup`. `ftl_snr` is linear, with 1024 = 0 dB. |
+| `Diag0xB8FF` | Parser `v8`. **The code's description was wrong**: it is the NR downlink receive configuration, not a beam measurement. Version `0x08` (1000 B, TCL MW513U, SDX62) is decoded. New fields: `sfn`, `subframe` and `scrambling_c_init` on every format; on all but the 2944 B format, the tuned carrier (`rx_center_khz`, `rx_bw_index`, `rx_bandwidth_khz`) and the time the configuration was applied (`config_sfn`, `config_half_ms`). The raw words behind them are new fields too: `time_word`, `config_time`, `scrambling_state`, `word_104` and `word_116`. `body_raw` holds the whole record on every format. A 948 B record (Quectel RM520N-GL, SDX62) is accepted; it returned `None` before. It is a 480 B record followed by 468 bytes: the 480 B fields are decoded, `format_layout` is `compact_948_r3`, and the 468 bytes are given raw as the new field `extension_raw`, which `to_dict()` carries on this form only. Only one such record has been seen, so nothing in those bytes is named. |
+| `Diag0xB368` | Parser `v8`. The body is decoded: `cells` lists up to 32 recent cells with NR-ARFCN / EARFCN, PCI, RAT and band, and `cell_count` says how many are filled. The other words of each entry are raw. |
+| `Diag0xB11C` | Parser `v8`. The 1,060 B record of the Sierra EM7355 (MDM9615) is decoded: SFN, subframe, timing stamps and a 512-tap delay profile (`tap_profile`). It returned `None` before. |
+| `Diag0x1D2E` | Parser `v6`. The version `0x02` records of the Inseego FX4200 (SDX72), whose two marker words are 0, are decoded. They returned `None` before. |
+| `Diag0xB0C0` | Parser `v44`. Version `0x02` channel type 7 is named `UL-CCCH`. The record had no channel name before, so it could not be framed as GSMTAP. |
+
+### Breaking: removed, renamed, re-typed or re-valued fields
+
+| record | change |
+|---|---|
+| `Diag0x1350` | Parser `v11`. **Earlier releases could report `consts_ok` False on good records.** On version `0x06` records (`Diag0x1350V6`) the check also required bytes 10 to 12 to be zero, but they are the top of a 48-bit clock and are zero only while it counts from start-up. The check now covers only bytes that are constant, so `consts_ok` changes from False to True on those records. No other field changes value. |
+| `Diag0x1482` | Parser `v13`. The three `sig_*_ok` signature flags are removed: they compared bytes that are not format constants. Use `gps_time_consistent`. The other older fields keep their names and values. Records that are not 107, 111 or 115 B now return `None`. |
+| `Diag0x1807` | Parser `v8`. **Earlier releases gave wrong rows on 2828 B records** (versions `0x05` and `0x0B`): `meas_rows` was cut on the wrong grid. It is now right, the bytes before it are `pre_rows_raw`, and `array_trailer` is empty. `num_populated` no longer misses live cells. The 3095 B form is accepted, and any size not seen for its version and subtype returns `None`. New: `valid_entries`, `sv_id`, `constellation`, and the receiver's position as `ecef_m` / `medium_ecef_m`. |
+| `Diag0x1C8F` | Parser `v7`. **BeiDou satellites and signals were labelled QZSS**; they are now named BeiDou and included in `used_prns`. New: `beidou_svs_used_mask`, `location_flags_mismatch`, `tech_mask_mismatch`. |
+| `Diag0x158C` | Parser `v8`. The record is one PMIC ADC conversion result, not GNSS signal statistics. `seq_num` becomes `adc_channel` and `metric_a` / `metric_b` / `metric_c` / `metric_d` become `physical` / `percent` / `microvolts` / `adc_code`. The raw `reserved2` bytes are now four calibration codes: `ref_gnd_code`, `ref_vdd_code`, `ref_625mv_code` and `ref_1250mv_code`. `aux_b45_raw` becomes `cal_present`. `constellation` and `active` are removed: neither described anything in the record. |
+| `Diag0xB821` | Parser `v34`. **Earlier releases could report a wrong cell identity.** `ncgi_mcc` / `ncgi_mnc` / `ncgi_nci` are now unset, and absent from `to_dict()`, on two kinds of record. (1) The word holds a PLMN with NCI 0: that PLMN is usually left over from the last SIB1 the modem read and may not belong to the record's cell. Earlier releases gave it with `ncgi_nci` 0, on several SDX62, SDX65 and SDX72 modems. (2) The TCL MW513U (SDX62) overlaps the PLMN and the NCI in the word, and earlier releases could read a non-existent network and a wrong NCI from it. `cell_global_id` still gives the raw word. `Diag0xB823` uses the same rule; no record of it is known to change. |
+| `Diag0x163F` | Parser `v8`. `to_dict()` drops `parser_status` and `parser_note`, whose text described the old reading. Every dataclass field stays. |
+| `Diag0x1646` | Parser `v9`. The record is a batch of ten TCXO-manager retrievals (crystal and PMIC temperature, rotator value, requesting client), not a GLONASS bandpass report. The old nine-slot framing began 4 bytes late (`0x03`) or 8 bytes late (`0x02`). `GnssRfGloBpSlot` is replaced by `TcxoRgsSlot`: `metric_a` / `state_flag` become `xo_temp_mdegc`, `sentinel` becomes `pmic_temp_mdegc` (`None` when absent), `const1` becomes `rot_uncertainty`, `rf_metric_1` / `rf_metric_2` / `rf_metric_3` become `wwan_curve_rot` / `curve_2_rot` / `rot` (unit 2^-10 ppm), and `slot_marker` is split into `system`, `vco_type`, `uncertainty_type` and `rot_from_curve`. The two calibration-curve states are new: `wwan_curve_state` and `curve_2_state`. On the record, `marker` is now `slot_count`, `timestamp_a` is `timestamp_ms` (`None` before `0x03`), and `timestamp_b`, `size_variant`, `trailer_size`, `constellation` and `band` are removed. `LOG_GNSS_ME_RF_GLO_BP` is now `LOG_TCXOMGR_RGS_RETRIEVAL_LOG`. Version `0x01` (425 B) and the 505 / 509 B records are decoded; an unknown second byte gives `None`. |
+| `Diag0xB8CB` | Parser `v7`. `raw_tail` is removed from the child TLVs. It could only be filled by a TLV whose length is not a multiple of 4; a record that holds one, or whose TLV tags do not chain, is now refused. |
+| `Diag0xB061` | Parser `v5`. `time_u16` is renamed `c_rnti`: it is the new C-RNTI given at a handover, never a time. |
+| `Diag0x1516` | Parser `v6`. In `v00_config` the key `u32_5` becomes `f32_5`, because the value is a float. Versions `0x02` (56 B, MDM9615) and `0x05` (64 B, MDM9x35) are now decoded, as `v02_config` and `v05_config`; they returned `None` before. |
+| `Diag0x4179` | Parser `v14`. `tasks_capped` is now true only at exactly 20 tasks. It was also true above 20, but some MDM9600 records hold up to 24. Version `0x04` (MDM9630, AirCard 791L) is decoded, and the new `rx_agc_raw` gives the receiver AGC word on versions `0x04`, `0x05` and `0x08`. |
+
+### New wire versions decoded
+
+- `0xB192` response `v1`, `0xB195` response `v1` and `v2`, `0xB193` subpacket
+  `v2` (all MDM9600 generation: Pantech UML290, plus BandLuxe C525 / C505 and
+  Sierra EM7355 for `0xB195` `v2`), and `0xB193` subpacket `v57` (SDX62, TCL
+  MW513U). **Earlier releases returned wrong values here, not just missing
+  ones.** The `0xB192` / `0xB195` forms were read with a newer header, so the
+  EARFCN and the cell PCIs were wrong. `0xB193` `v2` gave a wrong EARFCN and no
+  cell, and `v57` gave the right EARFCN and no cell.
+- `0xB193` `v2` decodes the serving cell's PCI, RSRP, RSRQ and RSSI. Each equals
+  the `0xB17F` record beside it on 2,886 of 2,892 pairs. `v57` is `v56`'s layout.
+- The `0xB192` / `0xB195` `v1` cell is 40 bytes, not 52, and carries four packed
+  measurement words. They are exposed raw as `packed_word4`, `packed_word8`,
+  `packed_word12` and `packed_word16` (new fields, `None` on every other
+  version), and the `energy*` fields are `None` there. No dBm is claimed.
+
+### Other changed modules
+
+- `hdlc`: a `0x92` frame that reports lost messages is now parsed.
+  `parse_qsr_terse_0x92_envelope` read the argument count as two bytes, but the
+  second is a count of messages lost since the previous frame, so every frame
+  that reported a loss was refused. `Qsr0x92Header` gains `drop_count`. Frames
+  that report no loss are unchanged.
+- `capture_stats`: `Stats(log_version=reader)` also counts LOG frames per (log
+  code, version). `reader(code, payload)` returns `(version, assumed)` for one
+  log payload. The counts are in `Stats.log_versions`, the pairs whose version
+  is a guess in `Stats.version_assumed`, and `rows(LOG_VERSION)` /
+  `top_codes(kind=LOG_VERSION)` read them. A reader that raises is counted in
+  `Stats.version_errors` and the frame is still counted everywhere else. The
+  module still imports only the stdlib, and without a reader nothing changes.
+- `coverage`: three new functions. `version_reader()` makes a reader for
+  `capture_stats.Stats` that gives the same pairs as `check`.
+  `version_label()` prints a version in hex: `v0x02`, `v0x00030000` for a code
+  whose version is a u32, `v0x07?` for an assumed one, `v-` for none.
+  `pair_name()` names a log code. ⚠️ `check()` now takes each pair's `name` from
+  `pair_name()`: a `LOG_` prefix is dropped (`LTE_RRC_OTA_MSG`), a parser
+  description that starts with the code in hex gives its name where it gave
+  the hex, and a code with no name gives `""` where it gave `0xXXXX`. A name
+  from a description now ends at the first `: `, `; `, ` - ` or ` (`, so it is
+  the record's name without its field list (`LTE MAC RACH Trigger`), and a
+  description that only says its parser is a stub gives `""`.
+- `coverage`: ⚠️ `check()` gives a code the registry marks version-less
+  (`version_less`, or the version field `none`) no version, where it read its
+  first byte as one. 25 of this release's 204 codes are marked so, `0x117E`
+  and `0xB110` among them; `check()` read 23 of the 25 by their first byte. In
+  its output such a code is now one pair with `version` `null` and
+  `version_assumed` false, where it was one pair per first-byte value. The
+  pair's `count` and `bytes` are the code's. `sample` records of each
+  first-byte value are parsed, as before, and the pair's `tried`, `parsed` and
+  `errors` add them up: `tried` can be more than `sample`, and `parsed some`
+  can mean that one first-byte value decodes and another does not. The new
+  `version_reader()` returns `(None, False)` for such a code, and
+  `version_label()` prints `v-`. A parser registered for one version of a code
+  keeps that version. At least two of the 25, `0xB11C` and `0x1980`, have one
+  layout that does start with a version; that version is no longer shown, and
+  a version of it that the parser refuses now counts against the code's one
+  pair (`parsed some`), where it was a pair of its own. ⚠️ `STATUSES` has a
+  fifth value, `parser does not decode these records`: the status of a pair
+  with no version whose parser decodes none of the records tried. Such a pair
+  read `parser does not decode this version`.
+
 ## v2026.12.14
 
 197 log codes, the same set as `v2026.12.5.1`: no parser was added or removed.

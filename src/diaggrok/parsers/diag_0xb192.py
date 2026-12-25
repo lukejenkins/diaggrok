@@ -30,9 +30,16 @@ next subpacket begins at `offset + size`. Decode-complete map, verified across
         ver=4 & ver=56 (BYTE-IDENTICAL — 8-byte carrier header):
             [0:4] u32 EARFCN(low18, u32 so band-66 >65535 survives),
             [4:6] u16 num_cells, [6:8] u16 reserved
-        ver=2 (MC7700/MDM9200 — 4-byte carrier header):
+        ver=1 (MDM9600) & ver=2 (MC7700/MDM9200) — 4-byte carrier header:
             [0:2] u16 EARFCN, [2:4] u16 num_cells
-        Per-cell record (52 bytes, layout version-INDEPENDENT):
+        ver=1 per-cell record (40 bytes):
+            [0:4]    u32  PCI (low 9 bits; upper bits 0)
+            [4:20]   4 x u32 packed measurement words, kept raw
+            [20:24]  u32  reserved (0)
+            [24:26]  u16  aux0;  [26:28] u16 aux1
+            [28:32]  u32  timing;  [32:36] u32 timing1 (request-echoed)
+            [36:40]  u32  reserved (0)
+        Per-cell record on every other version (52 bytes):
             [0:4]    u32  PCI (low 9 bits; upper bits 0 — no flags)
             [4:8]    u32  energy0  (per-Rx integrated energy, ~4-5e6)
             [8:12]   u32  energy1  (per-Rx integrated energy)
@@ -143,21 +150,24 @@ _RESPONSE_SP_ID = 27
 
 # Response subpacket versions. Two layouts: the "modern" 8-byte carrier header
 # (earfcn u32-low18 @0, num_cells u16 @4) and the MDM9200 4-byte header
-# (earfcn u16 @0, num_cells u16 @2). Corpus-observed modern versions are 4 and 56
+# (earfcn u16 @0, num_cells u16 @2), which the MDM9600's ver=1 shares with a
+# 40-byte cell instead of 52. Corpus-observed modern versions are 4 and 56
 # — BYTE-IDENTICAL (verified across 9,147 cells / 9 modems), because the version
 # byte tracks firmware build, not layout (an RM520N-GL emits ver=4 on an older
-# build and ver=56 on a newer one; same silicon). Only the Sierra MC7700 /
-# MDM9200 uses the 4-byte header, at ver=2. Dispatch is therefore binary:
-# ver=2 → 4-byte header; EVERYTHING ELSE → modern 8-byte header. The else branch
+# build and ver=56 on a newer one; same silicon). The MDM9600 (ver=1) and the
+# MDM9200 / MDM9625 class (ver=2) use the 4-byte header. Dispatch is therefore:
+# ver=1 / 2 → 4-byte header; EVERYTHING ELSE → modern 8-byte header. The else branch
 # is deliberate forward-compatibility: since versions track firmware and modern
 # is the dominant layout, a future modern build emitting a new version number
 # (e.g. ver=57) decodes correctly rather than being rejected.
-_RESP_VER_MDM9200 = (2,)        # the ONLY 4-byte-carrier-header response version
+_RESP_VER_MDM9600 = 1           # 4-byte carrier header AND the 40-byte cell
+_RESP_VER_MDM9200 = (1, 2)      # the 4-byte-carrier-header response versions
 
-_CELL_RECORD_SIZE = 52          # per-cell response record stride (ALL versions)
+_CELL_RECORD_SIZE = 52          # per-cell response record stride (all but ver=1)
+_CELL_RECORD_SIZE_MDM9600 = 40  # ver=1 per-cell response record stride
 _REQ_CELL_RECORD_SIZE = 16      # per-cell request record stride
 _CARRIER_HEADER_MODERN = 8      # ver=4 / ver=56 response carrier header
-_CARRIER_HEADER_MDM9200 = 4     # ver=2 response carrier header (earfcn u16 + num_cells u16)
+_CARRIER_HEADER_MDM9200 = 4     # ver=1 / ver=2 response carrier header (earfcn u16 + num_cells u16)
 
 
 @dataclass
@@ -214,20 +224,30 @@ class LteMl1NeighborCellEntry:
     rsrq_rx0: float | None
     rsrq_rx1: float | None
     # Raw per-cell measurement words (usable integers):
-    energy0: int         # +4  u32 per-Rx integrated energy (~4-5e6; 45067 floor when weak)
-    energy1: int         # +8  u32 per-Rx integrated energy (~4-5e6)
-    energy2: int         # +12 u32 integrated energy (~4-5e6)
-    energy_wide0: int    # +16 u32 wide-scale energy accumulator (~1.5e8)
-    energy_wide1: int    # +20 u32 wide-scale energy accumulator (~1.9e8)
-    meas_index: int      # +24 u16 measurement index/counter (0..~1166; NOT RSRP
+    energy0: int | None  # +4  u32 per-Rx integrated energy (~4-5e6; 45067 floor when weak)
+    energy1: int | None  # +8  u32 per-Rx integrated energy (~4-5e6)
+    energy2: int | None  # +12 u32 integrated energy (~4-5e6)
+    energy_wide0: int | None  # +16 u32 wide-scale energy accumulator (~1.5e8)
+    energy_wide1: int | None  # +20 u32 wide-scale energy accumulator (~1.9e8)
+    meas_index: int | None  # +24 u16 measurement index/counter (0..~1166; NOT RSRP
                          #        despite tempting -raw/10 values)
-    energy_filt: int     # +28 u32 filtered energy (~1.2e6, low ~22 bits)
+    energy_filt: int | None  # +28 u32 filtered energy (~1.2e6, low ~22 bits)
     aux0: int            # +36 u16 small field (semantics unresolved, ~42)
     aux1: int            # +38 u16 small field (semantics unresolved, ~45)
     timing: int          # +40 u32 request-echoed ttl_ref_time ant0 (F3)
     timing1: int         # +44 u32 request-echoed ttl_ref_time ant1 (F3; v25).
                          #        == timing on every record so far (ant0 == ant1
                          #        in every F3 print too), but its own quantity
+    # The packed 40-byte cell of the MDM9600 layout (response sp.v1) only; None on
+    # every 52-byte cell, whose energy words / meas_index / aux are None here in
+    # turn. Raw words: +8 bits 0..10 equal the larger of +4 bits 0..10 and
+    # +4 bits 11..21 on every idle cell, the shape of a best-Rx value over two
+    # per-Rx values. No dBm is surfaced: the values did not track the same
+    # cell's serving RSRP.
+    packed_word4: int | None = None
+    packed_word8: int | None = None
+    packed_word12: int | None = None
+    packed_word16: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -247,6 +267,10 @@ class LteMl1NeighborCellEntry:
             'aux1': self.aux1,
             'timing': self.timing,
             'timing1': self.timing1,
+            'packed_word4': self.packed_word4,
+            'packed_word8': self.packed_word8,
+            'packed_word12': self.packed_word12,
+            'packed_word16': self.packed_word16,
         }
 
 
@@ -257,12 +281,12 @@ class Diag0xB192:
     Full decode: outer frame + BOTH subpackets. `counter` is
     the outer [2:4] word (constant per capture — a config/instance marker, not a
     rolling SFN). `request_cells` is the decoded request subpacket (id=26). The
-    parser version-dispatches the response subpacket (id=27) across the three
-    observed versions {2, 4, 56}.
+    parser version-dispatches the response subpacket (id=27) across the four
+    observed versions {1, 2, 4, 56}.
 
     v25 surfaces what the parser used to read past: `num_subpackets` (outer
     [1]) and the request subpacket's own header, `request_sp_version` (1 on
-    MDM9200, 2 elsewhere), `request_earfcn` (u16 on ver 1, u32 low 18 bits
+    MDM9200 / MDM9600, 2 elsewhere), `request_earfcn` (u16 on ver 1, u32 low 18 bits
     elsewhere) and `request_num_cells_flag` (the raw u16: low 5 bits = count,
     bit 5 = meas-enable). The request fields are None when the record has no
     request subpacket, or (header fields) when its body is shorter than its
@@ -270,7 +294,7 @@ class Diag0xB192:
     """
     log_time: int
     version: int
-    sp_version: int          # response subpacket version (2 / 4 / 56)
+    sp_version: int          # response subpacket version (1 / 2 / 4 / 56)
     counter: int             # outer [2:4] config/instance marker
     earfcn: int
     num_cells: int
@@ -301,15 +325,18 @@ class Diag0xB192:
 
 @register(LOG_LTE_ML1_NEIGHBOR_CELL_MEAS, domain="lte-signal",
     name="0xB192",
-    description="Idle-mode neighbor cell meas 0xB192 — decode-complete: version-dispatched sp27 {2,4,56}, full 52B cell record (PCI/EARFCN + per-Rx energy words) + request sp26 + outer counter; rsrp/rsrq None (energy, not dBm)",
-    version=25,
+    description="Idle-mode neighbor cell meas 0xB192 — decode-complete: version-dispatched sp27 {1,2,4,56}, full 52B cell record (40B on sp.v1) (PCI/EARFCN + per-Rx energy words) + request sp26 + outer counter; rsrp/rsrq None (energy, not dBm)",
+    version=26,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=("Decode-complete: outer frame + request subpacket (id=26) + "
                    "response subpacket (id=27), version-dispatched across response "
-                   "versions {2, 4, 56} (4 and 56 byte-identical, verified on 9,147 "
-                   "cells / 9 modems; 2 is the MC7700/MDM9200 4-byte-header layout). "
+                   "versions {1, 2, 4, 56} (4 and 56 byte-identical, verified on 9,147 "
+                   "cells / 9 modems; 2 is the MC7700/MDM9200 4-byte-header layout; 1 is "
+                   "the MDM9600 layout, the same header with a 40-byte cell: body size, "
+                   "EARFCN and PCIs agree with the request subpacket on 2,816/2,816 "
+                   "records of one model, its measurement words are raw). "
                    "100% parse rate across 7 chipset generations "
                    "(MDM9200/9207/9230, SDX20/50M/55/62), 0 num_cells/entries "
                    "mismatches. entries.pci / entries.earfcn VERIFIED by "
@@ -354,15 +381,16 @@ class Diag0xB192:
     fields_parsed=19,
     # Byte-0 is the DIAG outer log version, corpus-attested invariantly
     # 0x01 (n=55521). Gated below per "size invariance != format invariance". The
-    # INNER response subpacket version (id=27, ver ∈ {2,4,56}) is a separate field
+    # INNER response subpacket version (id=27, ver ∈ {1,2,4,56}) is a separate field
     # the parser dispatches on — do NOT conflate it with the outer version enum.
     field_invariants={
         "version": {"enum": [0x01]},
-        # Response (id=27) subpacket version: 2 = MC7700/MDM9200 4 B carrier
+        # Response (id=27) subpacket version: 1 = MDM9600 4 B carrier header +
+        # 40 B cells, 2 = MC7700/MDM9200 4 B carrier
         # header, 4 / 56 = the modern 8 B header (byte-identical to each other;
         # the number tracks firmware). Pinned so an unseen one is loud — the
         # parse still decodes it as modern (forward-compat), it just WARNs.
-        "sp_version": {"enum": [2, 4, 56]},
+        "sp_version": {"enum": [1, 2, 4, 56]},
     },
     # F3-sweep layout axis: byte 0 is 0x01 on every record, the
     # response subpacket version picks the carrier header -> (0xB192, v0x01, sp.vN).
@@ -378,8 +406,8 @@ def parse_0xb192(
     """Parse 0xB192 -- LTE ML1 Idle Neighbor Cell Measurement.
 
     Decode-complete: outer frame + request subpacket (id=26)
-    + response subpacket (id=27), version-dispatched across the three observed
-    response versions {2, 4, 56}. Every byte is decoded into a named field.
+    + response subpacket (id=27), version-dispatched across the four observed
+    response versions {1, 2, 4, 56}. Every byte is decoded into a named field.
     Per-cell signal quantities are exposed as raw integrated-energy words (the
     packet carries no calibrated dBm — see LteMl1NeighborCellEntry).
 
@@ -443,7 +471,7 @@ def parse_0xb192(
 
 
 def _carrier_header_len(sp_version: int) -> int:
-    """Response carrier-header size: 8 B for ver=4/56, 4 B for the MDM9200 ver=2."""
+    """Response carrier-header size: 8 B for ver=4/56, 4 B for ver=1 / ver=2."""
     return (_CARRIER_HEADER_MDM9200 if sp_version in _RESP_VER_MDM9200
             else _CARRIER_HEADER_MODERN)
 
@@ -452,8 +480,8 @@ def _request_header_len(sp_version: int) -> int:
     """Request carrier-header size: 4 B for the MDM9200 ver=1, 8 B otherwise."""
     # NB: the request (id=26) and response (id=27) number their versions
     # independently. The 4-byte-header MDM9200 variant is request ver=1 /
-    # response ver=2 — so the small-header case is sp_version==1 HERE, but
-    # sp_version==2 in the response parser. Not a typo.
+    # response ver=2 (response ver=1 on the MDM9600) — so the small-header case
+    # is sp_version==1 HERE, but 1 or 2 in the response parser. Not a typo.
     return _CARRIER_HEADER_MDM9200 if sp_version in (1,) else _CARRIER_HEADER_MODERN
 
 
@@ -513,9 +541,10 @@ def _parse_response_subpacket(
 
     ver=4 / ver=56 (byte-identical): 8-byte carrier header
         (earfcn u32-low18 @0, num_cells u16 @4, reserved u16 @6).
-    ver=2 (MC7700 / MDM9200): 4-byte carrier header
+    ver=1 (MDM9600) / ver=2 (MC7700 / MDM9200): 4-byte carrier header
         (earfcn u16 @0, num_cells u16 @2).
-    Both use a 52-byte per-cell record with the same field layout.
+    All use a 52-byte per-cell record with the same field layout except ver=1,
+    whose cell is 40 bytes with four packed measurement words.
     """
     hdr = _carrier_header_len(sp_version)
     if len(sp) < hdr:
@@ -535,13 +564,31 @@ def _parse_response_subpacket(
     # 1:1 request<->response correspondence even if the request body was padded.
     request_cells = request_cells[:num_cells]
 
+    packed = sp_version == _RESP_VER_MDM9600
+    cell_size = _CELL_RECORD_SIZE_MDM9600 if packed else _CELL_RECORD_SIZE
+
     entries: list[LteMl1NeighborCellEntry] = []
     for i in range(num_cells):
-        co = hdr + i * _CELL_RECORD_SIZE
-        if co + _CELL_RECORD_SIZE > len(sp):
+        co = hdr + i * cell_size
+        if co + cell_size > len(sp):
             break
 
         pci = unpack_from('<I', sp, co)[0] & 0x1FF
+        if packed:
+            w4, w8, w12, w16 = unpack_from('<4I', sp, co + 4)
+            aux0, aux1 = unpack_from('<HH', sp, co + 24)
+            timing, timing1 = unpack_from('<II', sp, co + 28)
+            entries.append(LteMl1NeighborCellEntry(
+                pci=pci, earfcn=earfcn,
+                rsrp=None, rsrq_rx0=None, rsrq_rx1=None,
+                energy0=None, energy1=None, energy2=None,
+                energy_wide0=None, energy_wide1=None,
+                meas_index=None, energy_filt=None,
+                aux0=aux0, aux1=aux1, timing=timing, timing1=timing1,
+                packed_word4=w4, packed_word8=w8,
+                packed_word12=w12, packed_word16=w16,
+            ))
+            continue
         entries.append(LteMl1NeighborCellEntry(
             pci=pci,
             earfcn=earfcn,

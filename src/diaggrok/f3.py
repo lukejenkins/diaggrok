@@ -41,20 +41,21 @@ capture itself, and do not post one publicly. There is deliberately no
 would mark a file "redacted" that is not. Share format strings, counts or
 hand-checked excerpts instead.
 
-Stdlib only, plus :mod:`diaggrok.hdlc`, :mod:`diaggrok.dlf` and
-:mod:`diaggrok.qsr4`.
+Stdlib only, plus :mod:`diaggrok.hdlc`, :mod:`diaggrok.dlf`,
+:mod:`diaggrok.logclock` and :mod:`diaggrok.qsr4`.
 """
 from __future__ import annotations
 
 import bisect
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from struct import unpack_from
 from typing import (
     IO, Callable, Dict, Iterable, Iterator, Optional, Sequence, Tuple, Union,
 )
 
 from diaggrok import hdlc
+from diaggrok.logclock import PRIME_BYTES, LogClock
 from diaggrok.qsr4 import (
     QSH_TRACE_CMD,
     QdbHashDb,
@@ -63,6 +64,7 @@ from diaggrok.qsr4 import (
     format_qsr4,
     parse_qsh_trace_frame,
     parse_qsr4_terse_frame,
+    peek_qsr4_terse_hash,
     qsh_trace_args,
 )
 
@@ -72,6 +74,8 @@ __all__ = [
     "iter_f3_samples_stream",
     "iter_f3_records",
     "f3_record",
+    "argc_delta",
+    "argc_ok",
     "render",
     "decode",
     "open_capture_chunks",
@@ -88,7 +92,7 @@ _EXT_MSG_F_CMD = 0x79
 _QSR_LEGACY_TERSE_CMD = 0x92  # DIAG_QSR_EXT_MSG_TERSE_F, pre-QSR4 terse F3
 _QSH_TRACE_CMD = QSH_TRACE_CMD  # 0x9D
 _MULTI_RADIO_CMD = 0x98       # DIAG_MULTI_RADIO_CMD_F wrapper
-_MULTI_RADIO_HDR_LEN = 8      # [0]=0x98 [1]=radio_id [2:4]=pad [4:8]=tx_mask [8:]=inner frame
+_MULTI_RADIO_HDR_LEN = 8      # [0]=0x98 [1]=version (always 1) [2:4]=pad [4:8]=u32 id [8:]=inner frame
 
 KIND_PLAINTEXT = "plaintext"   # 0x79
 KIND_QSR4 = "qsr4"             # 0x99
@@ -119,6 +123,11 @@ class F3Sample:
 
     ``ts`` is the frame's DIAG timestamp. ``0x79``, ``0x99`` and ``0x92`` share
     one u64 tick scale; ``0x9D`` carries only a u32 and is reported as-is.
+
+    With a :class:`~diaggrok.logclock.LogClock`, ``ts`` is always on the log time
+    base. ``ts_raw`` is then the wire value wherever the two differ: a stamp the
+    log records contradict, or a ``0x9D`` counter. ``None`` means ``ts`` is the
+    wire value.
     """
 
     ts: int
@@ -139,6 +148,7 @@ class F3Sample:
     #: ``"argc-override"`` (fits only the companion fmt, which is rendered), or
     #: ``"undecidable"`` (fits both or neither; the primary is kept).
     qdb_collision: str = ""
+    ts_raw: Optional[int] = None
 
     @classmethod
     def from_jsonl_record(cls, rec: dict) -> "F3Sample":
@@ -160,6 +170,7 @@ class F3Sample:
             ss_mask=int(rec.get("ss_mask", 0)),
             qdb_layer=str(rec.get("qdb_layer", "")),
             qdb_collision=str(rec.get("qdb_collision", "")),
+            ts_raw=rec.get("ts_raw"),
         )
 
 
@@ -207,8 +218,14 @@ def iter_f3_samples(
     delta: int = 0,
     stats: Optional[Dict[str, int]] = None,
     qsh: bool = False,
+    file_pred: Optional[Callable[[str], bool]] = None,
+    clock: Optional[LogClock] = None,
 ) -> Iterator[F3Sample]:
     """Yield :class:`F3Sample` for every decodable F3 frame in a raw HDLC capture.
+
+    ``clock`` (see :mod:`diaggrok.logclock`) puts every ``ts`` on the log time
+    base and keeps a replaced wire value in ``ts_raw``. Co-temporal filtering
+    then uses the corrected time.
 
     Tokenizes the ``0x7E``-delimited stream, unescapes each frame and strips the
     trailing 2-byte CRC. ``0x99`` (and, with ``qsh=True``, ``0x9D``) frames are
@@ -225,12 +242,23 @@ def iter_f3_samples(
     ``f3_0x99_total`` / ``f3_0x99_resolved`` over every ``0x99`` frame (and
     ``f3_0x9d_total`` / ``f3_0x9d_resolved`` with ``qsh=True``), co-temporal or
     not: the qdb resolution rate, from the same single pass.
+
+    **Source-file prefilter.** ``file_pred`` (when given) is called with the
+    qdb-resolved source file of each ``0x99`` frame, BEFORE the frame's
+    arguments are decoded; a frame it rejects is dropped there. It only skips
+    work: every sample it would drop is one whose ``file`` fails the same
+    predicate, so ``[s for s in samples if file_pred(s.file)]`` is unchanged.
+    The resolution counters still cover every frame, and the rejected ones are
+    also counted as ``f3_0x99_prefiltered``. A hash that two companion qdbs
+    share is never prefiltered, because which site it renders is decided by the
+    decoded argument count. Other opcodes are not prefiltered.
     """
     keep_ts = _cotemporal_pred(cotemporal_ts, delta, stats)
-    for frag in data.split(b"\x7e"):
+    for frag in hdlc.iter_raw_fragments(data):
         # Decode the frame hidden behind a replay seam, as the log walkers do.
         yield from _f3_samples_from_frag(hdlc.resolve_replay_seam(frag), qdb,
-                                         keep_ts=keep_ts, stats=stats, qsh=qsh)
+                                         keep_ts=keep_ts, stats=stats, qsh=qsh,
+                                         file_pred=file_pred, clock=clock)
 
 
 def _f3_samples_from_frag(
@@ -240,6 +268,8 @@ def _f3_samples_from_frag(
     keep_ts: Optional[Callable[[int], bool]] = None,
     stats: Optional[Dict[str, int]] = None,
     qsh: bool = False,
+    file_pred: Optional[Callable[[str], bool]] = None,
+    clock: Optional[LogClock] = None,
 ) -> Iterator[F3Sample]:
     """Decode one ``0x7E``-delimited fragment to F3 samples (shared core).
 
@@ -261,10 +291,12 @@ def _f3_samples_from_frag(
     # CRC, so the inner frame is body[8:], whose last 2 bytes are that outer CRC.
     if body[0] == _MULTI_RADIO_CMD and len(body) > _MULTI_RADIO_HDR_LEN + 2:
         yield from _classify_f3_frame(
-            body[_MULTI_RADIO_HDR_LEN:], qdb, keep_ts=keep_ts, stats=stats, qsh=qsh
+            body[_MULTI_RADIO_HDR_LEN:], qdb, keep_ts=keep_ts, stats=stats, qsh=qsh,
+            file_pred=file_pred, clock=clock,
         )
         return
-    yield from _classify_f3_frame(body, qdb, keep_ts=keep_ts, stats=stats, qsh=qsh)
+    yield from _classify_f3_frame(body, qdb, keep_ts=keep_ts, stats=stats, qsh=qsh,
+                                  file_pred=file_pred, clock=clock)
 
 
 def iter_f3_samples_stream(
@@ -276,6 +308,8 @@ def iter_f3_samples_stream(
     delta: int = 0,
     stats: Optional[Dict[str, int]] = None,
     qsh: bool = False,
+    file_pred: Optional[Callable[[str], bool]] = None,
+    clock: Optional[LogClock] = None,
 ) -> Iterator[F3Sample]:
     """Streaming twin of :func:`iter_f3_samples` for a live or chunked source.
 
@@ -294,9 +328,10 @@ def iter_f3_samples_stream(
             == list(iter_f3_samples(b"".join(chunks), qdb))
 
     for any chunking of the same bytes. ``cotemporal_ts`` / ``delta`` /
-    ``stats`` / ``qsh`` mean what they do on :func:`iter_f3_samples`.
+    ``stats`` / ``qsh`` / ``file_pred`` / ``clock`` mean what they do on
+    :func:`iter_f3_samples`.
     """
-    keep_ts = _cotemporal_pred(cotemporal_ts, delta)
+    keep_ts = _cotemporal_pred(cotemporal_ts, delta, stats)
     residual = b""
     for chunk in chunks:
         if not chunk:
@@ -306,16 +341,29 @@ def iter_f3_samples_stream(
         residual = parts.pop()  # possibly-incomplete trailing frame
         for frag in parts:
             yield from _f3_samples_from_frag(hdlc.resolve_replay_seam(frag), qdb,
-                                             keep_ts=keep_ts, stats=stats, qsh=qsh)
+                                             keep_ts=keep_ts, stats=stats, qsh=qsh,
+                                             file_pred=file_pred, clock=clock)
 
     if flush_tail and residual:
         yield from _f3_samples_from_frag(hdlc.resolve_replay_seam(residual), qdb,
-                                         keep_ts=keep_ts, stats=stats, qsh=qsh)
+                                         keep_ts=keep_ts, stats=stats, qsh=qsh,
+                                         file_pred=file_pred, clock=clock)
 
 
 def _bump(stats: Optional[Dict[str, int]], key: str) -> None:
     if stats is not None:
         stats[key] = stats.get(key, 0) + 1
+
+
+def _placed(ts: int, clock: Optional[LogClock], kind: str,
+            stats: Optional[Dict[str, int]]) -> Tuple[int, Optional[int]]:
+    """``(ts, ts_raw)`` for a 64-bit stamp, counting the replaced ones per kind."""
+    if clock is None:
+        return ts, None
+    ts, raw = clock.place(ts)
+    if raw is not None:
+        _bump(stats, f"f3_ts_replaced_{kind}")
+    return ts, raw
 
 
 def _classify_f3_frame(
@@ -325,6 +373,8 @@ def _classify_f3_frame(
     keep_ts: Optional[Callable[[int], bool]] = None,
     stats: Optional[Dict[str, int]] = None,
     qsh: bool = False,
+    file_pred: Optional[Callable[[str], bool]] = None,
+    clock: Optional[LogClock] = None,
 ) -> Iterator[F3Sample]:
     """Yield :class:`F3Sample`(s) for a single unescaped frame whose opcode is at
     ``body[0]`` and whose trailing 2 bytes are the (outer) CRC.
@@ -343,18 +393,47 @@ def _classify_f3_frame(
     if len(body) < 3:
         return
     cmd = body[0]
-    if cmd == _QSR4_TERSE_CMD and qdb is not None:
-        try:
-            fr = parse_qsr4_terse_frame(body[:-2])
-        except ValueError:
-            return
-        rec = qdb.resolve(fr.hash)
-        _bump(stats, "f3_0x99_total")
-        if rec is not None:
+    if clock is not None:
+        clock.see(body)
+    if cmd == _QSH_TRACE_CMD:
+        if qsh and qdb is not None:
+            # The splitter works on a CRC-stripped frame.
+            bodies = hdlc.split_qsh_trace_frame(body[:-2])
+            times = clock.place_prints(bodies) if clock is not None else [None] * len(bodies)
+            for one, ts64 in zip(bodies, times):
+                yield from _qsh_sample(one, ts64, qdb, keep_ts, stats)
+    elif cmd == _QSR4_TERSE_CMD and qdb is not None:
+        frame = body[:-2]
+        if file_pred is not None:
+            # Resolve on the bare hash and drop a rejected site before its
+            # arguments are decoded. The peek rejects exactly the frames the
+            # full parse rejects, so the counters match the unfiltered path.
+            h = peek_qsr4_terse_hash(frame)
+            if h is None:
+                return
+            rec = qdb.resolve(h)
+            _bump(stats, "f3_0x99_total")
+            if rec is None:
+                return
             _bump(stats, "f3_0x99_resolved")
-        if rec is None:
-            return
-        if keep_ts is not None and not keep_ts(fr.timestamp):
+            shared = hasattr(qdb, "shadowed") and qdb.shadowed(h) is not None
+            if not shared and not file_pred(rec.file):
+                _bump(stats, "f3_0x99_prefiltered")
+                return
+            fr = parse_qsr4_terse_frame(frame)
+        else:
+            try:
+                fr = parse_qsr4_terse_frame(frame)
+            except ValueError:
+                return
+            rec = qdb.resolve(fr.hash)
+            _bump(stats, "f3_0x99_total")
+            if rec is not None:
+                _bump(stats, "f3_0x99_resolved")
+            if rec is None:
+                return
+        ts, ts_raw = _placed(fr.timestamp, clock, KIND_QSR4, stats)
+        if keep_ts is not None and not keep_ts(ts):
             return
         # getattr: a duck-typed qdb (test fakes, key-set views) has no PD book.
         layer = qdb.pd_of(fr.hash) if hasattr(qdb, "pd_of") else ""
@@ -374,7 +453,8 @@ def _classify_f3_frame(
             else:
                 collision = "undecidable"
         yield F3Sample(
-            ts=fr.timestamp,
+            ts=ts,
+            ts_raw=ts_raw,
             site=f"{rec.file}:{rec.line}",
             file=rec.file,
             line=rec.line,
@@ -391,6 +471,9 @@ def _classify_f3_frame(
     elif cmd == _EXT_MSG_F_CMD:
         parsed = _parse_ext_msg_f(body[:-2])
         if parsed is not None:
+            ts, ts_raw = _placed(parsed.ts, clock, KIND_PLAINTEXT, stats)
+            if ts_raw is not None:
+                parsed = replace(parsed, ts=ts, ts_raw=ts_raw)
             if keep_ts is not None and not keep_ts(parsed.ts):
                 return
             yield parsed
@@ -402,10 +485,12 @@ def _classify_f3_frame(
         # wire's u56 clock, and comparing a u32 against u64 timestamps matches
         # nothing (or something unrelated). ``timestamp64`` is that u56 shifted
         # back onto the 0x79 / 0x99 u64 scale.
-        if keep_ts is not None and not keep_ts(env.timestamp64):
+        ts, ts_raw = _placed(env.timestamp64, clock, KIND_QSR_LEGACY, stats)
+        if keep_ts is not None and not keep_ts(ts):
             return
         yield F3Sample(
-            ts=env.timestamp64,
+            ts=ts,
+            ts_raw=ts_raw,
             # The hash IS the message identity. The source file is recoverable
             # only from the emitting build's on-device index, not from the wire,
             # so the site reports the key it actually holds.
@@ -418,30 +503,41 @@ def _classify_f3_frame(
             ss_id=env.ss_id,
             ss_mask=env.ss_mask,
         )
-    elif cmd == _QSH_TRACE_CMD and qsh and qdb is not None:
-        try:
-            fr = parse_qsh_trace_frame(body[:-2])
-        except ValueError:
-            return
-        _bump(stats, "f3_0x9d_total")
-        rec = qdb.resolve(fr.hash)
-        # A large share of 0x9D hashes "resolve" to qdb rows with an empty fmt
-        # AND file. Those are not a decode, so they count as unresolved.
-        if rec is None or not rec.fmt or not rec.file:
-            return
-        _bump(stats, "f3_0x9d_resolved")
-        if keep_ts is not None and not keep_ts(fr.timestamp):
-            return
-        yield F3Sample(
-            ts=fr.timestamp,
-            site=f"{rec.file}:{rec.line}",
-            file=rec.file,
-            line=rec.line,
-            fmt=rec.fmt,
-            args=tuple(qsh_trace_args(fr.payload)),
-            kind=KIND_QSH,
-            ss_id=fr.subsys_id,
-        )
+
+
+def _qsh_sample(
+    frame: bytes, ts64: Optional[int], qdb: QdbHashDb,
+    keep_ts: Optional[Callable[[int], bool]], stats: Optional[Dict[str, int]],
+) -> Iterator[F3Sample]:
+    """The sample for one single-print ``0x9D`` body, if its hash resolves.
+
+    ``ts64`` is its time on the log time base, if known.
+    """
+    try:
+        fr = parse_qsh_trace_frame(frame)
+    except ValueError:
+        return
+    _bump(stats, "f3_0x9d_total")
+    rec = qdb.resolve(fr.hash)
+    # A large share of 0x9D hashes "resolve" to qdb rows with an empty fmt
+    # AND file. Those are not a decode, so they count as unresolved.
+    if rec is None or not rec.fmt or not rec.file:
+        return
+    _bump(stats, "f3_0x9d_resolved")
+    ts = fr.timestamp if ts64 is None else ts64
+    if keep_ts is not None and not keep_ts(ts):
+        return
+    yield F3Sample(
+        ts=ts,
+        ts_raw=None if ts64 is None else fr.timestamp,
+        site=f"{rec.file}:{rec.line}",
+        file=rec.file,
+        line=rec.line,
+        fmt=rec.fmt,
+        args=tuple(qsh_trace_args(fr.payload)),
+        kind=KIND_QSH,
+        ss_id=fr.subsys_id,
+    )
 
 
 def _parse_ext_msg_f(body: bytes) -> Optional[F3Sample]:
@@ -495,6 +591,51 @@ def render(kind: str, fmt: str, args: Sequence[int]) -> str:
     return format_qsr4(fmt, args)
 
 
+def argc_delta(kind: str, fmt: str, args: Sequence[int]) -> Optional[int]:
+    """Arguments the frame carried minus arguments a looked-up ``fmt`` takes.
+
+    A hashed frame (``0x99``, ``0x9D``) names its text only through the message
+    database, and hashes shift between builds: a sibling build's database, or a
+    wrong sub-build of the right one, still resolves the hash but to another
+    message. The argument count is on the wire, so it can contradict the text.
+
+    Negative (short): the text needs arguments the frame does not have. Firmware
+    almost never does that, so ``fmt`` (and the ``file:line`` that came with it)
+    very likely belongs to another message.
+    Positive (spare): weak evidence on its own. Firmware often passes more
+    arguments than the text uses, through log macros with a fixed count. In
+    ``0x79`` frames, whose text is on the wire, 4.6% of 2.86 million rows do
+    that and 0.01% are short.
+    Zero: the counts agree. Consistent with the right text, not proof of it.
+    ``None``: no opinion. The text came on the wire (``0x79``), there is no text,
+    or the format has a specifier whose argument count is not one plain word
+    (``%s``, ``%*d``, 64-bit ``%lld``) or that does not parse.
+    """
+    if kind not in (KIND_QSR4, KIND_QSH) or not fmt:
+        return None
+    specs = _qsh_arg_specs(fmt)
+    for spec in specs:
+        # "% d" is legal printf but is far more often prose ("100% done").
+        if spec[-1] in "sn" or "ll" in spec or "j" in spec or " " in spec:
+            return None
+    left = fmt.replace("%%", "")
+    for spec in specs:
+        left = left.replace(spec, "", 1)
+    if "%" in left:
+        return None
+    return len(args) - len(specs)
+
+
+def argc_ok(kind: str, fmt: str, args: Sequence[int]) -> Optional[bool]:
+    """Do the frame's argument count and the text's agree? ``None``: no opinion.
+
+    ``False`` covers both directions of :func:`argc_delta`, which carry very
+    different weight. The argument words are real either way.
+    """
+    delta = argc_delta(kind, fmt, args)
+    return None if delta is None else delta == 0
+
+
 def f3_record(
     s: F3Sample,
     *,
@@ -512,8 +653,11 @@ def f3_record(
     rule in one place. ``rendered`` is always computed from the final ``fmt``.
 
     Keys: ``ts, site, file, line, fmt, args, rendered, kind, ss_id, ss_mask,
-    file_source, fmt_source``, then ``qdb_layer`` / ``qdb_collision`` only when
-    set (a ``0x99`` frame on a companion qdb stack).
+    file_source, fmt_source, argc_ok``, then ``qdb_layer`` / ``qdb_collision``
+    only when set (a ``0x99`` frame on a companion qdb stack), and ``ts_raw``
+    only when ``ts`` is not the wire value (:class:`F3Sample`). ``argc_ok`` is
+    :func:`argc_ok` of the final ``fmt``: ``False`` means the counts differ, so
+    the text may be another message's. :func:`argc_delta` says which way.
     """
     args = list(s.args)
     fmt_v = s.fmt if fmt is None else fmt
@@ -532,11 +676,14 @@ def f3_record(
                         if file_source is None else file_source),
         "fmt_source": (_KIND_FMT_SOURCE.get(s.kind, "")
                        if fmt_source is None else fmt_source),
+        "argc_ok": argc_ok(s.kind, fmt_v, args),
     }
     if s.qdb_layer:
         rec["qdb_layer"] = s.qdb_layer
     if s.qdb_collision:
         rec["qdb_collision"] = s.qdb_collision
+    if s.ts_raw is not None:
+        rec["ts_raw"] = s.ts_raw
     return rec
 
 
@@ -551,6 +698,7 @@ def iter_f3_records(
     *,
     qsh: bool = False,
     stats: Optional[Dict[str, int]] = None,
+    clock: Optional[LogClock] = None,
 ) -> Iterator[dict]:
     """Yield one :func:`f3_record` dict per decodable F3 frame in ``data``.
 
@@ -560,12 +708,14 @@ def iter_f3_records(
 
     ``stats``, when given, is updated in place: the resolution counters from
     :func:`iter_f3_samples` plus ``records_<kind>`` per kind yielded.
+    ``clock`` puts each ``ts`` on the log time base, as it does there.
     """
     if isinstance(data, (bytes, bytearray, memoryview)):
-        samples = iter_f3_samples(bytes(data), qdb, stats=stats, qsh=qsh)
+        samples = iter_f3_samples(bytes(data), qdb, stats=stats, qsh=qsh,
+                                  clock=clock)
     else:
         samples = iter_f3_samples_stream(data, qdb, flush_tail=True, stats=stats,
-                                         qsh=qsh)
+                                         qsh=qsh, clock=clock)
     for s in samples:
         _bump(stats, f"records_{s.kind}")
         yield f3_record(s)
@@ -742,6 +892,11 @@ def decode(
 
     ``stats`` (a dict) is filled in place with the counters behind that line.
 
+    Every ``ts`` is put on the capture's log time base, and ``ts_raw`` keeps a
+    wire value that was replaced (:class:`F3Sample`). A streamed source is held
+    back until its log time is known, but for 1 MiB at most. To decode a live
+    source without that wait, use :func:`iter_f3_records`.
+
     A generator: nothing is read until it is iterated.
     """
     if stats is None:
@@ -756,21 +911,24 @@ def decode(
     def _on_bytes(n: int) -> None:
         done[0] = n
 
+    clock = LogClock()
     if isinstance(capture, (bytes, bytearray, memoryview)):
         total = len(capture)
         source: HdlcInput = bytes(capture)
         done[0] = total
+        clock.prime([source[:PRIME_BYTES]], counters=qsh)
     elif isinstance(capture, (str, os.PathLike)):
         total = os.path.getsize(capture)
+        clock.prime(open_capture_chunks(capture), counters=qsh)
         source = open_capture_chunks(capture, on_bytes=_on_bytes)
     else:
         def _metered(chunks: Iterable[bytes]) -> Iterator[bytes]:
             for c in chunks:
                 done[0] += len(c)
                 yield c
-        source = _metered(capture)
+        source = clock.primed(_metered(capture), counters=qsh, max_bytes=1 << 20)
 
-    for rec in iter_f3_records(source, qdb, qsh=qsh, stats=stats):
+    for rec in iter_f3_records(source, qdb, qsh=qsh, stats=stats, clock=clock):
         if on_progress is not None and done[0] >= next_beat[0]:
             on_progress(done[0], total, _summary(stats))
             next_beat[0] = (done[0] // PROGRESS_BYTES + 1) * PROGRESS_BYTES

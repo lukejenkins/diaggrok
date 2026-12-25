@@ -1,187 +1,343 @@
-"""0x1755 — LTE PHY measurement block, 4 chipset-keyed variants.
+"""0x1755 — oscillator and PMIC temperature sampling log.
 
-The code has four (size, version) forms, so a single fixed-size filter
-(614 B) would reject ~20% of corpus records (the EG25-G/MDM9207 394B variant
-alone is 14.4%).
+Each record is a batch of up to five timestamped events from the modem task
+that samples the crystal-oscillator thermistor and the PMIC die temperature:
+"a sampling timer fired" and "a sensor was read". The temperatures equal the
+ADC results of 0x158C. Earlier versions of this parser called the code an LTE
+PHY measurement; that was inferred only from LTE debug prints that happened at
+the same time, and the evidence below refutes it.
 
-Corpus walk (247 captures, 296,475 records) — 4 substantive (size, version)
-profiles, one per major baseband generation:
+Five (size, version) forms are accepted. Only the 414-byte form is decoded past
+the version and size. The others have the same frame, but their entries differ
+and are not decoded yet.
 
-  profile      | records  | share | chipset gen | example modems
-  -------------+----------+-------+-------------+-----------------------
-  614 / 0x04   | 235,996  | 79.6% | SDX55 + NR  | Inseego M2000, Telit FN980,
-                                                  Sierra EM9190, Quectel RM500Q
-  394 / 0x02   |  42,827  | 14.4% | MDM9207     | Quectel EG25-G
-  390 / 0x01   |   5,926  |  2.0% | MDM9x30     | Sierra MC7455
-  534 / 0x03   |   5,728  |  1.9% | MDM9240     | Quectel EP06-A
+  size / version | form                      | example modems
+  ---------------+---------------------------+-----------------------------
+  614 / 0x04     | 9 + 5 x 121 bytes         | Inseego M2000, Telit FN980,
+                 |                           | Sierra EM9190, Quectel RM500Q
+  414 / 0x02     | 9 + 5 x 81, decoded       | Quectel BG95-M1 (MDM9205)
+  394 / 0x02     | 9 + 5 x 77                | Quectel EG25-G
+  390 / 0x01     | 5 + 5 x 77                | Sierra MC7455
+  534 / 0x03     | 9 + 5 x 105               | Quectel EP06-A
 
-Common header pattern across all 4: byte+1 = 0x01 (constant). Byte+0
-encodes the chipset-gen-specific version. Past-the-header layouts differ
-by generation; the MDM9x07/9x30 variants are smaller and likely simpler
-than the SDX55 one.
+Two forms share version 0x02, so the version alone does not select a layout and
+the parser dispatches on size and version together. Every other size is refused.
+Single records of 286, 1221 and 3523 bytes are frames joined or cut by a lost
+delimiter; a single 188-byte one comes from a capture that lost data in transit.
 
-One singleton outlier (600B/v=0x04, 1 record) excluded — likely a
-truncated SDX55 record from a mid-capture interruption.
+## The 414-byte form (little-endian)
 
-Body-field semantics per variant remain open. Cross-correlating byte+8
-(consistently 0x05 across SDX55/MDM9207/MDM9x07 variants but 0x00 on
-MDM9x30) with serving-cell EARFCN/PCI is a follow-up.
+4,135 records from 3 captures of one BG95-M1 unit, 20,675 entries.
 
-Body geometry — 390B / v=0x01 / MDM9x30 MC7455 (bounded 2,000-record
-sample, 5 captures, MC7455-only):
-  **390 = 5-byte header + 5 x 77-byte blocks.** Header [0:5]: only [2]
-  varies (byte+0 version=0x01, byte+1=0x01 the cross-variant constant,
-  [3]/[4] invariant). Each 77-byte block carries variable fields at
-  block-relative offsets {0, 1, 2, 4, 25, 45} — consistent across all 5
-  blocks; the rest of each block is invariant/reserved. Single-chipset
-  so far (no second MDM9x30 modem to corroborate). The 5-block array shape
-  echoes the header+N*block pattern of 0x1894 / 0x18F5 / 0x1C5F. Per-block
-  field semantics (the {0,1,2,4,25,45} positions) still need serving-cell
-  correlation.
+Record header, 9 bytes:
 
-- **614B / v0x04 geometry.**
-  Per-offset invariance over 2000 RM500Q-AE 614B/v04 records: **554/614 bytes
-  CONST (90%), 60 VAR** — and the body is the SAME 5-block-array family as the
-  small variant above. Layout: `[0:32]` header (mixed const/var), then a
-  **stride-121 array of 5 entries**, each a **98-byte fixed/mostly-zero block**
-  (CONST runs at offsets 32/153/274/395/516) separated by a **23-byte variable
-  field** (at 130/251/372/493). I.e. `32 + 5×98 + 4×23 = 614`. The 98B blocks are
-  fixed-capacity sub-records, sparsely populated in this camped RF state (only the
-  23B inter-block fields carry per-record data here). Per-entry field
-  semantics still need serving-cell correlation. The 394B/534B variants have
-  no geometry pass yet.
+    off  type  field          evidence
+    0    u8    version        0x02
+    1    u8    header_byte_1  0x01 on every record; meaning open
+    2    u16   sequence       +1 per record on 4,132/4,132 steps
+    4    u32   tick_ms        millisecond tick, 0 or 1 ms after the last entry
+    8    u8    entry_count    5 on every record
 
-F3 grounding — per-version identity, from a co-temporal (±10..25 ms of the
-code's own records) LTE-ML1/RF-LTE F3 cluster on each version's silicon:
+Then five 81-byte slots, of which ``entry_count`` are filled. Every entry
+starts with:
 
-  - **v0x01 (390B, MDM9x30)** — EM7455 all-diag+F3 capture, 309
-    records @ ~500 ms. Co-temporal (±25 ms) F3: lte_ml1_sleepmgr_stm.c (1998),
-    lte_ml1_rfmgr_stm.c (795), lte_ml1_rfmgr.c (507), lte_ml1_mdb.c (495),
-    lte_ml1_md.c (473), lte_ml1_sm_idle.c (435), lte_mac_dl.c (538),
-    rflte_mc_rx_config.c (142). GROUND (identity = LTE PHY/ML1).
-  - **v0x02 (394B, MDM9207)** — EG25-G F3 capture,
-    1487 records @ ~197 ms. Co-temporal (±10 ms) LTE-ML1 *measurement* prints:
-    lte_ml1_mdb_idle.c "apply rsrp offset flag …" (43), lte_ml1_md.c "Ngbr srch
-    req (earfcn …)" (16) — names the LTE-PHY *measurement* activity outright.
-    GROUND (identity = LTE PHY measurement).
-  - **v0x03 (534B, MDM9240)** — F3 **ABSENT / N/A**: all 4 EP06-A captures
-    carrying 0x1755 v0x03 (and every EP06-A capture in the corpus) have zero
-    0x79/0x99/0x98 F3, so in-capture F3 grounding is not possible from the
-    current corpus.
-  - **v0x04 (614B, SDX55+)** — RM520N-GL SDX62 LTE-VoLTE capture, 1392
-    records @ ~190 ms. Co-temporal (±25 ms) RF-LTE/NR-modem PHY: rflm_qlnk_
-    policy_mgmt.c (31543), rflm_sqp.c (15754), rflm_qlnk_thread.cpp, plus
-    lte_ml1_rfmgr.c / lte_rrc_stm.c (0x79). Corroborated by RM500Q
-    (rflte_*/lte_LL1_*), RM520N-GL (lte_ml1_dlm_ard_new.c/lte_ml1_rfmgr.c) and
-    SDX62 band 12 (rflte_msm.c) captures. GROUND.
+    0    u32   tick_ms        millisecond tick of the event, never decreasing
+    4    u8    entry_type     3 = timer, 4 = sensor read; no other value seen
 
-Body-field (byte-offset) semantics remain open per variant — identity is
-grounded, but no 0x1755 body byte is yet matched 1:1 to an F3-printed value.
+Type 3, a sampling timer fired (6,892 entries):
+
+    5    u32   sensors_due    sensor bit mask, 0x03
+    9    u32   word_9         zero; meaning open
+    13   u32   elapsed_ms     time since the previous type 3 entry: equal to the
+                              tick difference on 6,889/6,889 pairs, across records
+    17   u32   client_sensors sensor bit mask of the client, 0x03
+    21   u32   client_ms_21   100
+    25   u32   client_ref     one constant firmware address
+    29   u16   client_ms_29   100
+    31   u16   client_word_31 1; meaning open
+
+``client_ms_21`` and ``client_ms_29`` are the client's sampling period and the
+time left on its timer. Both are always 100, so which is which is open. In the
+394-byte form an entry can list two clients; here the bytes after the first
+client are zero on every entry.
+
+Type 4, a sensor was read (13,783 entries):
+
+    5    u32   sensors_pending  sensors still to read in this cycle
+    9    u32   sensors_done     sensors read so far in this cycle
+    13   i32   oscillator_temp  last oscillator thermistor result
+    17   i32   pmic_temp_mc     last PMIC die temperature, millidegrees C
+
+Sensor bits: 0x01 = PMIC die temperature, 0x02 = oscillator thermistor. A cycle
+is a (pending 2, done 1) entry followed by a (pending 0, done 3) entry.
+
+``raw`` holds, as hex, whatever the fields above do not cover: the bytes past
+the last field of a type 3 or 4 entry if any is nonzero, else None, and the
+whole 76-byte body of any other entry type.
+
+## Evidence for the temperatures
+
+- Same captures, 0x158C: the entry that marks a sensor as just read carries the
+  ``physical`` value of the 0x158C record written within 3.5 ms of it, channel 1
+  for the PMIC bit and channel 8 for the oscillator bit. 13,779 of 13,783
+  entries match; the other 4 are at a capture edge with no 0x158C record, and
+  none differs. The sensor not marked keeps its previous value.
+- Unit of ``pmic_temp_mc``: channel 1 of 0x158C reads microvolts / 2 - 273,150
+  to within 1 on 6,893/6,893 records, which is 2 mV per kelvin.
+- ``oscillator_temp`` is the same number 0x158C reports. Its scale is not
+  proven, so it is not converted.
+- Sensor names: the ADC debug print names its channel. In an SDX62 capture of
+  the 614-byte form, the entries for bit 0x01 match the ``PMIC_THERM`` prints on
+  2,163/2,163 and those for bit 0x02 match ``XO_THERM_GPS_HIGH`` on 2,195/2,195.
+  Those counts cover the entries with a print within 10 ms (of 2,331 and 2,335).
+  Two of the three BG95-M1 captures carry the print in hashed form, with the
+  same channel number and values as 0x158C; its text is not resolved here, so on
+  that modem the names rest on the shared layout and the PMIC conversion above.
+- The BG95-M1 captures hold GNSS and housekeeping logs and no LTE log at all,
+  and still carry 6 of these records per second.
+
+## The other forms
+
+The frame above was checked on 54 modem models (81 captures): five slots of the listed size,
+each starting with a non-decreasing millisecond tick, and (except on version
+0x01) an entry type that is almost always 3 or 4. A short record holds fewer
+entries at the same total size. In the 394 and 534-byte forms the temperatures
+match 0x158C the same way (14,293 of 14,295 and 3,377 of 3,377 entries). In the
+614-byte form the PMIC value matches, but on several models the oscillator value
+does not. Those entries stay undecoded here.
+
+The ``lte_phy_*`` variant strings of these forms are kept as labels so existing
+output does not change. They do not describe the content.
 
 Log name: LOG_EVENT_DS_HPLMN_TIMER_EXPIRED
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from struct import calcsize, unpack_from
 from typing import Any
 
 from diaggrok.registry import register
 
+# The four lte_phy_* labels predate the finding that this is a temperature
+# sampling log. They are kept so existing output does not change.
 _1755_VARIANTS: dict[tuple[int, int], str] = {
     (614, 0x04): "lte_phy_614_v04",   # SDX55+ — M2000 / FN980 / EM9190 / RM500Q
     (394, 0x02): "lte_phy_394_v02",   # MDM9207 — Quectel EG25-G
     (390, 0x01): "lte_phy_390_v01",   # MDM9x30 — Sierra MC7455
     (534, 0x03): "lte_phy_534_v03",   # MDM9240 — Quectel EP06-A
+    (414, 0x02): "temp_sampling_414_v02",   # MDM9205 — Quectel BG95-M1
 }
+
+_DECODED_VARIANT = "temp_sampling_414_v02"
+_HEADER_FMT = '<BBHIB'
+_HEADER_SZ = calcsize(_HEADER_FMT)
+_ENTRY_SZ = 81
+_ENTRY_SLOTS = 5
+_ENTRY_HEAD_FMT = '<IB'
+_ENTRY_HEAD_SZ = calcsize(_ENTRY_HEAD_FMT)
+_TIMER_FMT = '<6I2H'
+_READ_FMT = '<2I2i'
+assert _HEADER_SZ + _ENTRY_SLOTS * _ENTRY_SZ == 414
+
+ENTRY_TIMER = 3
+ENTRY_SENSOR_READ = 4
+
+# "No value" marker for a temperature. Seen in the 394, 534 and 614-byte forms
+# when a client does not sample that sensor; not seen at 414 bytes.
+_TEMP_NONE = -0x80000000
+
+
+@dataclass
+class Diag0x1755Entry:
+    """One event of the 414-byte form. Fields of the other type are None."""
+
+    tick_ms: int
+    entry_type: int                       # 3 = timer fired, 4 = sensor read
+    # type 3
+    sensors_due: int | None = None        # bit 0 PMIC, bit 1 oscillator
+    word_9: int | None = None             # always 0; open
+    elapsed_ms: int | None = None         # since the previous type 3 entry
+    client_sensors: int | None = None     # same bits as sensors_due
+    client_ms_21: int | None = None       # period or time left; always 100
+    client_ref: int | None = None         # firmware address
+    client_ms_29: int | None = None       # period or time left; always 100
+    client_word_31: int | None = None     # always 1; open
+    # type 4
+    sensors_pending: int | None = None    # bits still to read in this cycle
+    sensors_done: int | None = None       # bits read so far in this cycle
+    oscillator_temp: int | None = None    # as 0x158C ``physical``; scale open
+    pmic_temp_mc: int | None = None       # millidegrees C
+    raw: str | None = None                # hex of undecoded bytes, see docstring
+
+    def to_dict(self) -> dict[str, Any]:
+        """The fields of this entry's type, plus ``raw``."""
+        out: dict[str, Any] = {
+            'tick_ms': self.tick_ms,
+            'entry_type': self.entry_type,
+        }
+        if self.entry_type == ENTRY_TIMER:
+            out.update(
+                sensors_due=self.sensors_due,
+                word_9=self.word_9,
+                elapsed_ms=self.elapsed_ms,
+                client_sensors=self.client_sensors,
+                client_ms_21=self.client_ms_21,
+                client_ref=self.client_ref,
+                client_ms_29=self.client_ms_29,
+                client_word_31=self.client_word_31,
+            )
+        elif self.entry_type == ENTRY_SENSOR_READ:
+            out.update(
+                sensors_pending=self.sensors_pending,
+                sensors_done=self.sensors_done,
+                oscillator_temp=self.oscillator_temp,
+                pmic_temp_mc=self.pmic_temp_mc,
+            )
+        out['raw'] = self.raw
+        return out
 
 
 @dataclass
 class Diag0x1755:
-    """LTE PHY measurement (0x1755) — 4 chipset-keyed (size, version) variants.
+    """Oscillator and PMIC temperature sampling log (0x1755).
 
-    Body-field semantics per variant are open.
+    ``entries`` and the header fields after ``payload_size`` are set only on the
+    414-byte form, and only that form's ``to_dict()`` carries them.
     """
     log_time: int
     version: int
     variant: str
     payload_size: int
+    header_byte_1: int | None = None
+    sequence: int | None = None
+    tick_ms: int | None = None
+    entry_count: int | None = None
+    entries: list[Diag0x1755Entry] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             'type': 'Diag0x1755',
             'log_time': self.log_time,
             'version': self.version,
             'variant': self.variant,
             'payload_size': self.payload_size,
         }
+        if self.entries is not None:
+            out.update(
+                header_byte_1=self.header_byte_1,
+                sequence=self.sequence,
+                tick_ms=self.tick_ms,
+                entry_count=self.entry_count,
+                entries=[e.to_dict() for e in self.entries],
+            )
+        return out
 
 
-# Ground-truth recipe — keyed to the Foxconn T99W640 (SDX72). The body fields
-# (per-variant) remain open; this recipe confirms the SDX55+ 614/v04 variant on
-# SDX72 hardware and leaves the body semantics to a body-decode pass.
+def _temp(value: int) -> int | None:
+    return None if value == _TEMP_NONE else value
+
+
+def _parse_entry(slot: bytes) -> Diag0x1755Entry:
+    """Decode one 81-byte slot of the 414-byte form."""
+    tick_ms, entry_type = unpack_from(_ENTRY_HEAD_FMT, slot)
+    entry = Diag0x1755Entry(tick_ms=tick_ms, entry_type=entry_type)
+    end = _ENTRY_HEAD_SZ
+    if entry_type == ENTRY_TIMER:
+        (entry.sensors_due, entry.word_9, entry.elapsed_ms,
+         entry.client_sensors, entry.client_ms_21, entry.client_ref,
+         entry.client_ms_29, entry.client_word_31,
+         ) = unpack_from(_TIMER_FMT, slot, end)
+        end += calcsize(_TIMER_FMT)
+    elif entry_type == ENTRY_SENSOR_READ:
+        (entry.sensors_pending, entry.sensors_done, oscillator, pmic,
+         ) = unpack_from(_READ_FMT, slot, end)
+        entry.oscillator_temp = _temp(oscillator)
+        entry.pmic_temp_mc = _temp(pmic)
+        end += calcsize(_READ_FMT)
+    else:
+        entry.raw = slot[end:].hex()
+        return entry
+    rest = slot[end:]
+    entry.raw = rest.hex() if any(rest) else None
+    return entry
+
 
 @register(
     0x1755,
     name="0x1755",
-    description="LTE PHY measurement (0x1755) — 4 chipset-keyed variants spanning MDM9x30..SDX55+; header u32@4 = 1 kHz metronome tick",
-    version=8,
+    description="Oscillator and PMIC temperature sampling log (0x1755): batches of five timestamped timer / sensor-read events; entries decoded on the 414-byte MDM9205 form, version and size only on the four other forms",
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    # METRONOME: the header field u32 @offset 4 is a
-    # monotonic system tick, a clean linear function of the record ts64 — R²=1.0 with
-    # Δts64/Δtick == 52428.8 on BOTH a Wistron LV55 (SDX55, n=37) and a Casa CFW-3212
-    # (SDX62, n=1403) capture, in the shared 614B/v04 variant. 52428.8 ts64-units ==
-    # exactly 1 ms (ts64 unit = 1/52428800 s), so it is a 1 kHz / 1 ms hardware clock
-    # (same family as 0x1646). A u32 read at off=3 gives a ratio of 204.8 instead:
-    # that is a one-byte misalignment shadow (÷256, 52428.8/256 == 204.8); the
-    # aligned field is off=4. The same
-    # 1 ms tick value is also mirrored at body offsets 130 and 493. Metronome only
-    # (no wall/GPS-time mapping → not ts-anchor).
+    # METRONOME: the header field u32 @offset 4 (offset 2..3 is a record counter)
+    # is a monotonic system tick, a clean linear function of the record ts64 —
+    # R²=1.0 with Δts64/Δtick == 52428.8 on BOTH a Wistron LV55 (SDX55, n=37) and a
+    # Casa CFW-3212 (SDX62, n=1403) capture, in the 614B/v04 form. 52428.8
+    # ts64-units == exactly 1 ms (ts64 unit = 1/52428800 s), so it is a 1 kHz /
+    # 1 ms hardware clock (same family as 0x1646). On the 414 B form it stays
+    # within 2.1 ms of ts64/52428.8 over each of the 3 captures. The ticks at
+    # offsets 130 and 493 of the 614 B form are those of its entries 1 and 4.
+    # Metronome only (no wall/GPS-time mapping → not ts-anchor).
     timebase_roles=("metronome",),
     source_detail=(
-        "Per-version F3 identity bound to co-temporal LTE-ML1/RF-LTE prints on "
-        "each variant's own silicon — v0x01 GROUND (em7455 MDM9x30: lte_ml1_* + rflte_mc_rx_config), "
-        "v0x02 GROUND (EG25-G MDM9207: lte_ml1_mdb_idle 'rsrp offset' + lte_ml1_md "
-        "'Ngbr srch earfcn'), v0x04 GROUND (RM520N-GL SDX62: rflm_* PHY + lte_ml1_rfmgr/"
-        "lte_rrc_stm, corroborated by RM500Q/SDX62 sites). "
-        "v0x03 F3-ABSENT/N/A — no EP06-A/MDM9240 capture in the corpus carries any F3. "
-        "Identity (LTE PHY measurement) grounded; body-field byte-offset semantics "
-        "remain open per variant. timebase_roles=(metronome,): the header u32 "
-        "@offset 4 is monotonic and "
-        "linear in the record ts64 — R²=1.0 on both LV55 SDX55 (n=37) and CFW-3212 "
-        "SDX62 (n=1403) in the 614B/v04 variant, Δts64/Δtick == 52428.8 == exactly "
-        "1 ms (ts64 unit 1/52428800 s), i.e. a 1 kHz system tick. A read at off=3 "
-        "gives 204.8 (a one-byte misalignment shadow, ÷256); off=4 is the aligned "
-        "field, also mirrored at body offsets "
-        "130/493. Cross-chipset → usable as a metronome for cross-file alignment + "
-        "ts64 gap detection; metronome only (no wall/GPS-time mapping). "
-        "Cross-chipset corpus walk: 296,475 records / "
-        "247 captures. 4 substantive (size, version) profiles, one per "
-        "major baseband generation: 614/0x04 (SDX55+ — M2000/FN980/EM9190/RM500Q, "
-        "79.6%), 394/0x02 (MDM9207 EG25-G, 14.4%), 390/0x01 (MDM9x30 "
-        "MC7455, 2.0%), 534/0x03 (MDM9240 EP06-A, 1.9%). "
-        "byte+1=0x01 is a corpus-wide invariant across all variants."
+        "Clean-room reverse engineering. The record is a header and five "
+        "timestamped slots. On the 414-byte form (4,135 records, one BG95-M1 "
+        "unit) the temperature an entry marks as just read equals the 0x158C "
+        "ADC result written within 3.5 ms of it on 13,779 of 13,783 entries; "
+        "the other 4 have no 0x158C record to compare. The PMIC value is in "
+        "millidegrees C (2 mV per kelvin, 6,893 of 6,893 ADC records). The "
+        "sensor names come from the firmware's ADC debug prints in an SDX62 "
+        "capture of the 614-byte form: PMIC_THERM on 2,163 of 2,163 entries "
+        "and XO_THERM_GPS_HIGH on 2,195 of 2,195. The earlier LTE PHY identity "
+        "rested on debug prints that were only simultaneous and is withdrawn. "
+        "Header tick at offset 4 is a 1 ms system tick, usable as a metronome. "
+        "Known gaps: the scale of oscillator_temp, header byte 1, two constant "
+        "words of the timer entry, which of two equal times is the period, and "
+        "the entries of the 390, 394, 534 and 614-byte forms."
     ),
     source_url="",
-    fields_identified=3,
-    fields_parsed=3,
+    fields_identified=18,  # header_byte_1, word_9 and client_word_31 are open
+    fields_parsed=21,
     issues=(),
     field_invariants={
         "version": {"enum": [0x04, 0x02, 0x01, 0x03]},
-        "payload_size": {"enum": [614, 394, 390, 534]},
+        "payload_size": {"enum": [614, 394, 390, 534, 414]},
+        # The next two are present on the 414-byte form only.
+        "header_byte_1": {"enum": [0x01]},
+        "entry_count": {"range": [0, _ENTRY_SLOTS]},
     },
 )
 def parse_0x1755(log_time: int, data: bytes) -> Diag0x1755 | None:
+    """Parse one 0x1755 record.
+
+    Returns None for a (size, version) pair outside ``_1755_VARIANTS``, and for
+    a 414-byte record whose entry count exceeds its five slots.
+    """
     if len(data) < 1:
         return None
     key = (len(data), data[0])
     variant = _1755_VARIANTS.get(key)
     if variant is None:
         return None
-    return Diag0x1755(
+    result = Diag0x1755(
         log_time=log_time,
         version=data[0],
         variant=variant,
         payload_size=len(data),
     )
+    if variant != _DECODED_VARIANT:
+        return result
+    _, header_byte_1, sequence, tick_ms, count = unpack_from(_HEADER_FMT, data)
+    if count > _ENTRY_SLOTS:
+        return None
+    result.header_byte_1 = header_byte_1
+    result.sequence = sequence
+    result.tick_ms = tick_ms
+    result.entry_count = count
+    result.entries = [
+        _parse_entry(data[start:start + _ENTRY_SZ])
+        for start in range(_HEADER_SZ, _HEADER_SZ + count * _ENTRY_SZ, _ENTRY_SZ)
+    ]
+    return result

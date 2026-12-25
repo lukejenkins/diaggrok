@@ -9,7 +9,15 @@ widen to u32 at [55] / [59] / [63:79]; ``n_counters`` at [79]; ``ff ff`` tags
 at [3], [19], [39]), **40 B cells** (``value`` u16 at +12, after the +10
 byte's pad) and the **same 37 B trailer** (mask = 2**N - 1). So
 ``payload_size = 117 + 40*N``: 157/197/237/277 B for N = 1..4, on 257/257
-clean corpus records. See :func:`_parse_v2`.
+clean corpus records. See :func:`_parse_v2`. The Inseego FX4200 (also SDX72) emits
+the same v0x02 layout with both markers 0 on every record; the T99W640 has 0x0D and
+0x0F on every record. Size law, cell indexes and trailer masks hold on both. On the
+FX4200 every ``lmtsmgr_core.c:11216`` "ASDIV Data: Antenna: %u in use by Tech" print has
+a record within 0.1 ms: 84 of 84 in one capture and 41 of 41 in another (0.03% by
+chance). The "TRM ANT update received" print has one within 0.2 ms on 94 of 108 and 38
+of 581. Most records there have neither print beside them. The ``NumEntries == 2 *
+n_counters`` rule below does NOT hold on the FX4200: it fits 12 of 41 lists, all with
+n_counters 1, and 3 entries go with 1 or 3, and 9 with 4.
 
 *F3 (enrichment, not raw co-occurrence).* Both versions are emitted ~1.2-1.4k
 ticks after the limits manager's ``lmtsmgr_task.c:490 "TRM ANT update
@@ -140,6 +148,8 @@ _MIN_LEN = _HEADER_LEN + _CELL_LEN  # 86 — one counter would make 123; a
 # v0x02 (T99W640 / SDX72): the same record with naturally-aligned fields.
 _V2_HEADER_LEN = 80
 _V2_CELL_LEN = 40
+#: The u32 pair at [55] / [59]: 13 / 15 on the T99W640, 0 / 0 on the FX4200.
+_V2_MARKERS = ((0x0D, 0x0F), (0, 0))
 _TRAILER_LEN = 37                     # K == 1 trailer: 1 + 36 (both versions)
 _V2_BASE = _V2_HEADER_LEN + _TRAILER_LEN  # 117: payload_size = 117 + 40*N
 _GROUP_LEN = 36                       # one trailer group (packed, both versions)
@@ -246,7 +256,7 @@ class Diag0x1D2E:
              # DOMAIN_VOCAB match.
     name="0x1D2E",
     description="LOG_1D2E (0x1D2E) — cell-array record: v0x01 49-B header + N×37-B cells, v0x02 80-B header + N×40-B cells, then u8 K + K×36-B groups whose masks partition the cells; N = LTE carriers in the TRM antenna-state freq list (F3)",
-    version=5,
+    version=6,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -254,7 +264,7 @@ class Diag0x1D2E:
         "Clean-room RE from RM520N-GL SDX62 + a Sierra EM9291 SDX62 "
         "edge-case suite. Variable length 86+37*N; cell count at "
         "data[48], cross-checked by data[11] and the trailer presence bitmask. "
-        "v0x02 (T99W640/SDX72) is the "
+        "v0x02 (T99W640 and FX4200, SDX72) is the "
         "aligned-field variant (117+40*N, n_counters at [79], 257/257 corpus "
         "records); both versions F3-grounded to lmtsmgr TRM antenna-state "
         "updates (v0x02 36/86 vs 3/8000 control, v0x01 37/123 vs 0/2000) and "
@@ -357,7 +367,7 @@ def _parse_v2(log_time: int, data: bytes) -> Diag0x1D2E | None:
     # The [3] / [19] / [39] tags are values, not constants, on v0x02 too:
     # T99W640 FW FDE2.F0.0.0.1.2.TO.001 emits 0000 / 0300 / 0000 there
     # with an otherwise valid record. Same lesson as the v0x01 tags.
-    if unpack_from('<II', data, 55) != (0x0D, 0x0F):
+    if unpack_from('<II', data, 55) not in _V2_MARKERS:
         return None
 
     counters: list[CounterCell] = []

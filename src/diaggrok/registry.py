@@ -106,13 +106,16 @@ SOURCE_KINDS = frozenset({
     "other",    # anything else, free-form (documented in value/notes)
 })
 
-# F3 rendering families. A kind="f3" source is EITHER self-rendered 0x79
-# plaintext (no qdb) OR 0x99/0x98-wrapped QSR4-terse (needs a GUID-matched
-# qdb). The family disambiguates the two so a provenance audit reads a
-# declared value instead of inferring it from prose. The ground_truth loader
-# requires it on every f3 source; Source itself enforces it only when set,
-# because older inline f3 sources predate the field and must still import.
-F3_FAMILIES = frozenset({"plaintext", "qsr4"})
+# F3 rendering families. A kind="f3" source is one of: self-rendered 0x79
+# plaintext (no qdb); 0x99 QSR4-terse or 0x9D QSH-trace (both need a GUID-matched qdb);
+# or 0x92 legacy-QSR terse, resolved through an index built from the exact
+# build's modem ELF where no qdb exists (needs that index, its checksum and the
+# attribution-rules version that named the print's file). The family tells
+# them apart so a provenance audit reads a declared value instead of inferring
+# it from prose. The ground_truth loader requires it on every f3 source; Source
+# itself enforces it only when set, because older inline f3 sources predate the
+# field and must still import.
+F3_FAMILIES = frozenset({"plaintext", "qsr4", "qsh", "qsr_legacy"})
 
 # Recipe validation modes. Selects how a recipe is validated and
 # whether a canary liveness control is required:
@@ -182,8 +185,9 @@ class Source:
     modem: str | None = None
     notes: str = ""
     # F3 rendering family. Only meaningful on kind="f3": "plaintext" (0x79,
-    # self-rendered, no qdb) or "qsr4" (0x99/0x98-wrapped, needs a
-    # GUID-matched qdb). None = unset. The ground_truth loader requires it on
+    # self-rendered, no qdb), "qsr4" (0x99, needs a GUID-matched qdb), "qsh"
+    # (0x9D QSH-trace, same qdb) or "qsr_legacy" (0x92, needs the build-exact legacy-QSR index).
+    # None = unset. The ground_truth loader requires it on
     # f3 sources; Source only validates it here when it is set, so older
     # inline f3 sources (f3_family=None) still construct.
     f3_family: str | None = None
@@ -1513,7 +1517,17 @@ _UNHANDLED_WARN_SEEN: set[tuple[int, int | None]] = set()
 # ring-buffer sub-records, a DSDS mirror's base decode), or ``None`` for a
 # top-level record. A nested drop is a fragment the container carved out, not a
 # record of the inner code, so it must never read as a top-level gap of that code.
+#
+# ``lengths`` counts the drops per payload size. One (code, version) can
+# drop two sizes for two different reasons (a real new layout and a misframe), and
+# a single representative length hid whichever came second.
 _UNHANDLED_TALLY: dict[tuple[int, int | None, int | None], dict[str, Any]] = {}
+
+# Distinct payload sizes counted per tally key. A variable-length code can
+# drop thousands of sizes; past this many, a drop of a further new size is counted
+# in ``lengths_other`` instead of growing the dict. The sizes counted are the first
+# met, not the most common, so the limit is far above what a real layout drops.
+UNHANDLED_LENGTHS_MAX = 1024
 
 # Codes whose parser is running right now on this thread, outermost first
 #. parse() pushes around the parser call, so a container that calls
@@ -1559,26 +1573,31 @@ def unhandled_seen() -> list[tuple[int, int | None]]:
 def unhandled_tally() -> list[dict[str, Any]]:
     """Rich rows for the unhandled collector — one per dropped ``(code, version)``.
 
-    Each row carries ``code`` (int), ``version`` (int | None), ``length`` (a
-    representative dropped-payload length), ``count`` (total drops this run),
+    Each row carries ``code`` (int), ``version`` (int | None), ``length`` (the
+    most common of the sizes counted), ``lengths`` (the first
+    ``UNHANDLED_LENGTHS_MAX`` sizes dropped as ``[length, count]``, most common
+    first), ``lengths_other`` (drops of any further size), ``count`` (total drops
+    this run, always the sum of ``lengths`` plus ``lengths_other``),
     ``module`` / ``func`` (the parser that dropped it), and ``via``: the
     container code whose parser re-dispatched the payload, or ``None`` for a
     top-level drop. One ``(code, version)`` can appear twice, once per ``via``.
     Ordered most-dropped first so the loudest blind spot reads at the top of a
     sweep report.
     """
-    rows = [
-        {
+    rows = []
+    for (code, version, via), rec in _UNHANDLED_TALLY.items():
+        lengths = sorted(rec["lengths"].items(), key=lambda kv: (-kv[1], kv[0]))
+        rows.append({
             "code": code,
             "version": version,
             "via": via,
-            "length": rec["length"],
+            "length": lengths[0][0],
+            "lengths": [[n, c] for n, c in lengths],
+            "lengths_other": rec["lengths_other"],
             "count": rec["count"],
             "module": rec["module"],
             "func": rec["func"],
-        }
-        for (code, version, via), rec in _UNHANDLED_TALLY.items()
-    ]
+        })
     rows.sort(
         key=lambda r: (
             -r["count"],
@@ -1615,13 +1634,22 @@ def _warn_unhandled(
     rec = _UNHANDLED_TALLY.get(key)
     if rec is None:
         _UNHANDLED_TALLY[key] = {
-            "length": len(data),
+            "lengths": {len(data): 1},
+            "lengths_other": 0,
             "count": 1,
             "module": entry.func.__module__,
             "func": getattr(entry.func, "__name__", "?"),
         }
     else:
         rec["count"] += 1
+        lengths = rec["lengths"]
+        n = len(data)
+        if n in lengths:
+            lengths[n] += 1
+        elif len(lengths) < UNHANDLED_LENGTHS_MAX:
+            lengths[n] = 1
+        else:
+            rec["lengths_other"] += 1
 
     # Log emission: silenceable + rate-limited once per (code, version).
     if os.environ.get("DIAGGROK_QUIET_UNHANDLED") == "1":

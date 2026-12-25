@@ -752,6 +752,28 @@ def parse_qsr4_terse_frame(frame: bytes) -> Qsr4Frame:
     )
 
 
+def peek_qsr4_terse_hash(frame: bytes) -> Optional[int]:
+    """The format hash of a ``0x99`` terse frame, or ``None`` if it is malformed.
+
+    Applies exactly the checks :func:`parse_qsr4_terse_frame` applies, and
+    returns ``None`` precisely where that function raises, but builds no
+    argument tuple. A caller that drops most frames by their hash (a source-file
+    filter, say) can decide before paying for the full decode, and still count
+    the same frames the full decode would.
+    """
+    if len(frame) < _QSR4_TERSE_HEADER_LEN or frame[0] != QSR4_TERSE_CMD:
+        return None
+    _cmd, _ts_type, num_size_args, _drop, _ts, h, _unk = unpack_from(
+        _QSR4_TERSE_HEADER, frame, 0
+    )
+    arg_num = num_size_args & 0x0F
+    arg_size = (num_size_args >> 4) & 0x0F
+    tail = len(frame) - _QSR4_TERSE_HEADER_LEN
+    if arg_size == 0:
+        return h if arg_num == 0 and tail == 0 else None
+    return h if tail == arg_num * arg_size else None
+
+
 @dataclass(frozen=True)
 class QshTraceFrame:
     """A decoded ``0x9D DIAG_QSH_TRACE_PAYLOAD_F`` (QSH trace) frame header.
@@ -776,9 +798,10 @@ class QshTraceFrame:
     (the latter also handles the signed-``%d`` and empty-record traps that make
     :func:`format_qsr4` the wrong tool here).
 
-    :attr:`subtype` is **0x45 on every corpus inspected** — 22,761/22,814 on the
-    RM520N-GL (the rest 0x49) and 381,146/381,425 on the Casa cfw3212 — so it
-    reads as a genuine format-version constant. (An earlier revision of this
+    :attr:`subtype` is 0x45 for a frame that holds one print, which is nearly
+    every frame. 0x49 is a **bundle** of prints: split it with
+    :func:`diaggrok.hdlc.split_qsh_trace_frame` before parsing, or its header
+    fields are read as the timestamp and the hash. (An earlier revision of this
     docstring briefly claimed the RM520N-GL banked "0x69"; that was a decimal
     ``69`` misread as hex: 69 decimal **is** 0x45.)
 

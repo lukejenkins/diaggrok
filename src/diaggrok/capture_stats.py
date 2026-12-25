@@ -2,9 +2,10 @@
 # Copyright 2026 Luke Jenkins
 """Statistics of a raw DIAG HDLC capture, live (a growing file) or after the fact.
 
-    from diaggrok.capture_stats import scan_file, Tail
+    from diaggrok.capture_stats import scan_file, Stats, Tail
     st = scan_file("cap.hdlc", on_progress=lambda done, total, line: print(line))
     st.total.count, st.bad_crc, st.log_codes, st.f3_share(window_s=1e9)
+    st = Stats(log_version=reader)      # also count LOG frames per (code, version)
 
     python -m diaggrok.capture_stats cap.hdlc
 
@@ -18,7 +19,7 @@ Every good frame is sorted twice:
 
 * by **category**: the DIAG command code, the payload's first byte. A
   DIAG_MULTI_RADIO_CMD_F (0x98) envelope is opened first: its inner frame starts
-  at offset 8 (``[0]=0x98 [1]=radio_id [2:4] [4:8]=tx_mask [8:]=inner frame``,
+  at offset 8 (``[0]=0x98 [1]=version [2:4] [4:8]=u32 id [8:]=inner frame``,
   with no inner CRC) and the frame is counted under the inner command code;
   ``Stats.wrapped`` counts the envelopes.
 * by **code**, inside the categories whose header says what the frame is:
@@ -51,10 +52,18 @@ Every good frame is sorted twice:
 0x99 (QSR4 terse F3) carries a message hash but no subsystem id, so its frames
 are counted by category only; so are 0x9C (small message) and everything else.
 
-**LOG packet version is deliberately not reported.** Where a log packet keeps its
+**The LOG packet version is not read here.** Where a log packet keeps its
 version differs per log code (byte 0 of the log payload for most codes, a u32 for
-some, another byte offset for others, none at all for a few), so a single
-"version" column would be wrong for part of the traffic.
+some, another byte offset for others, none at all for a few), and only the parser
+registry knows which. A caller that wants LOG frames counted per (code, version)
+passes a reader: ``Stats(log_version=reader)``, where ``reader(code, payload)``
+returns ``(version, assumed)`` for one log payload (``version`` an int or None;
+``assumed`` true when the version is a guess). ``diaggrok.coverage.version_reader()``
+makes one from the registry. The counts are in ``Stats.log_versions``, keyed
+``(code, version)``, and the guessed pairs in ``Stats.version_assumed``; read them
+with ``rows(LOG_VERSION)`` / ``top_codes(kind=LOG_VERSION)``. A reader that raises
+costs that one frame its version (``Stats.version_errors``), never its count.
+Without a reader nothing is counted by version.
 
 "bytes" means bytes on the wire (the escaped frame plus its 0x7E), so the
 category byte counts add up to the file, except for event ids: one 0x60 frame
@@ -76,7 +85,7 @@ from typing import NamedTuple
 __all__ = [
     "Stats", "Tail", "Counter", "Row", "scan_file", "walk_events",
     "decode_frame", "encode_frame", "crc16", "category_name", "code_name",
-    "LOG", "EVENT", "F3_SS", "QSH", "KINDS", "F3_CMDS", "HORIZON_S",
+    "LOG", "EVENT", "F3_SS", "QSH", "KINDS", "LOG_VERSION", "F3_CMDS", "HORIZON_S",
 ]
 
 HORIZON_S = 120               # rate buckets kept per counter (seconds)
@@ -85,6 +94,9 @@ MAX_PARTIAL = 1 << 20         # longest run without a 0x7E before it is dropped
 
 LOG, EVENT, F3_SS, QSH = "log", "event", "f3_ss", "qsh"
 KINDS = (LOG, EVENT, F3_SS, QSH)
+#: ``rows`` / ``top_codes`` kind for the per (log code, version) table. It is not
+#: in KINDS: the table exists only when ``Stats`` was given a version reader.
+LOG_VERSION = "log_version"
 
 CATEGORY_NAMES = {
     0x10: "LOG",
@@ -220,8 +232,8 @@ class Counter:
 
 
 class Row(NamedTuple):
-    kind: str            # "category" or one of KINDS
-    key: int
+    kind: str            # "category", one of KINDS, or LOG_VERSION
+    key: int | tuple[int, int | None]   # LOG_VERSION: (code, version), version may be None
     name: str
     count: int
     bytes: int
@@ -231,18 +243,30 @@ class Row(NamedTuple):
     last_seen: float | None
 
 
-def code_name(kind: str, key: int) -> str:
+def code_name(kind: str, key: int | tuple[int, int | None]) -> str:
     if kind == "category":
         return category_name(key)
     if kind == LOG:
         return f"0x{key:04X}"
+    if kind == LOG_VERSION:      # the code only: how wide a version prints is the registry's
+        return f"0x{key[0]:04X}"
     return str(key)
 
 
-class Stats:
-    """Everything counted so far. Fed by :class:`Tail` or :func:`scan_file`."""
+def _order(key):
+    """A sort key for a Row key. In a (code, version) key, None (no version), or
+    anything else a reader gave that is not an int, sorts before every version."""
+    return key if isinstance(key, int) else tuple(x if isinstance(x, int) else -1 for x in key)
 
-    def __init__(self) -> None:
+
+class Stats:
+    """Everything counted so far. Fed by :class:`Tail` or :func:`scan_file`.
+
+    ``log_version(code, payload) -> (version, assumed)``, when given, is called
+    for every LOG frame, and the frame is also counted in :attr:`log_versions`.
+    """
+
+    def __init__(self, log_version=None) -> None:
         self.total = Counter()
         self.categories: dict[int, Counter] = {}
         self.codes: dict[str, dict[int, Counter]] = {k: {} for k in KINDS}
@@ -253,6 +277,10 @@ class Stats:
         self.wrapped = 0          # 0x98 envelopes opened
         self.event_unparsed = 0   # 0x60 frames whose items did not walk
         self.started: float | None = None   # time of the first read
+        self.log_version = log_version
+        self.log_versions: dict[tuple[int, int | None], Counter] = {}
+        self.version_assumed: set[tuple[int, int | None]] = set()   # the guessed pairs
+        self.version_errors = 0   # LOG frames whose version the reader failed on
 
     # convenience views
     @property
@@ -283,6 +311,7 @@ class Stats:
         total = self.total
         logs, events, f3ss, qsh = (self.codes[LOG], self.codes[EVENT],
                                    self.codes[F3_SS], self.codes[QSH])
+        read, versions = self.log_version, self.log_versions
         for raw in parts:
             if not raw:
                 continue
@@ -307,6 +336,18 @@ class Stats:
                 if n < 16:
                     continue
                 key, table = p[6] | (p[7] << 8), logs
+                if read is not None:
+                    try:                  # a reader's fault must not cost the frame
+                        version, assumed = read(key, p[16:])
+                        pair = (key, version)
+                        k = versions.get(pair)
+                        if k is None:
+                            k = versions[pair] = Counter()
+                            if assumed:
+                                self.version_assumed.add(pair)
+                        k.add(wire, now, sec)
+                    except Exception:
+                        self.version_errors += 1
             elif cmd == 0x99:
                 continue
             elif cmd == 0x9D:
@@ -385,10 +426,12 @@ class Stats:
 
     def rows(self, kind: str = "category", window_s: float = 10,
              now: float | None = None) -> list[Row]:
-        """One :class:`Row` per counter of ``kind`` ("category" or a KINDS entry)."""
+        """One :class:`Row` per counter of ``kind`` ("category", a KINDS entry, or
+        LOG_VERSION: one row per (log code, version), empty without a reader)."""
         now = time.monotonic() if now is None else now
         lo, span = self._span(window_s, now)
-        table = self.categories if kind == "category" else self.codes[kind]
+        table = (self.categories if kind == "category" else
+                 self.log_versions if kind == LOG_VERSION else self.codes[kind])
         out = []
         for key, c in table.items():
             n, b = c.window(lo)
@@ -406,9 +449,9 @@ class Stats:
             raise ValueError(f"by must be 'rate' or 'total', not {by!r}")
         rows = self.rows(kind, window_s, now)
         if by == "rate":
-            rows.sort(key=lambda r: (-r.rate, -r.count, r.key))
+            rows.sort(key=lambda r: (-r.rate, -r.count, _order(r.key)))
         else:
-            rows.sort(key=lambda r: (-r.count, -r.rate, r.key))
+            rows.sort(key=lambda r: (-r.count, -r.rate, _order(r.key)))
         return rows[:n]
 
 

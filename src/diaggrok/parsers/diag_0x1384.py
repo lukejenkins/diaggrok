@@ -51,7 +51,7 @@ generations** — MC7700 8,911 (SWI9200X, MDM9200), MC7455 5,879 and EM7455
 3. **LG290P reference receiver — GROUND (external).**  MC7455 run vs
    5,690 mode-3 gpsd TPV fixes: mean-fix separation **3.7 m** horizontal;
    altitude **−0.8 m** MSL-vs-MSL (and +2.4 m HAE-vs-HAE once
-   ``parsed.geoid_sep_m = −13.0`` is applied, which independently confirms
+   ``parsed.geoid_sep_m`` is applied, which independently confirms
    the geoid-separation field).
 4. **``0x60 DIAG_EVENT_REPORT_F`` — ABSENT.**  No 0x60 frames in any of the
    12 v0x32 captures (outer opcodes are 0x10/0x79/0x92 only).  Absent, not

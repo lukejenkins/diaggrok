@@ -1,4 +1,4 @@
-"""0x1516 — GNSS engine parameter/config report (ME parameter table + SDP registry).
+"""0x1516 — GNSS engine parameter/config report (parameter table + SDP registry).
 
 See the module body for the per-version field map and evidence.
 
@@ -14,8 +14,8 @@ from diaggrok.registry import register
 
 
 # ---------------------------------------------------------------------------
-# 0x1516 — GNSS engine parameter/config report, two disjoint (version, size)
-# forms
+# 0x1516 — GNSS engine parameter/config report: a parameter table (v0x00 50 B,
+# v0x02, v0x05, v0x06) and an SDP registry pair (v0x00 143 B, v0x03)
 # ---------------------------------------------------------------------------
 #
 # Corpus field map, F3-grounded. The structural map comes from per-capture
@@ -24,7 +24,11 @@ from diaggrok.registry import register
 # uses an F3-rich EG18-NA extended-GNSS capture (1.14 GB all-diag; 1.16M
 # plaintext 0x79 + 3.7k 0x60 events).
 #
-# v=0x06  (72 B) — GNSS MEASUREMENT-ENGINE (ME) PARAMETER TABLE.
+# v=0x06  (72 B) — GNSS PARAMETER TABLE. Earlier notes call it the "ME"
+#   (measurement engine) table because it is phase-locked to the ME epoch. The
+#   v0x02 builder (below) fills the same bytes from stored configuration, at
+#   least part of it the navigation filter's, so read "ME" as when the record is
+#   emitted, not as who owns the values.
 #   Full 72-byte record decoded. Across ~15 distinct modems (MDM9607 EG25-G →
 #   MDM9x55 EM7455/EM7565 → SDX55 fleet → SDX62 RM520N-GL / T99W640) the
 #   record is a firmware-baked constant table EXCEPT two single-byte fields:
@@ -139,14 +143,13 @@ from diaggrok.registry import register
 # independent discriminator.
 # ---------------------------------------------------------------------------
 
-def _decode_v06_config(data: bytes) -> dict[str, Any]:
-    """Decode the v=0x06 (72 B) GNSS ME parameter table.
+def _decode_table(data: bytes) -> dict[str, Any]:
+    """Decode the 64 bytes that v=0x05 and v=0x06 share.
 
     Fields are exposed as OBSERVED values (little-endian float32 / u32) with
     offset-keyed neutral names — semantic labels are CANDIDATE only (see the
-    module F3-VERDICT block), so the parser does not name them. off 66 / off 68
-    are the only fleet-varying bytes; the raw regions off 38..41 and off 62..63
-    are kept verbatim rather than guessed.
+    module F3-VERDICT block), so the parser does not name them. The raw regions
+    off 38..41 and off 62..63 are kept verbatim rather than guessed.
     """
     return {
         'f32_14': unpack_from('<f', data, 14)[0],
@@ -162,6 +165,13 @@ def _decode_v06_config(data: bytes) -> dict[str, Any]:
         'u32_54': unpack_from('<I', data, 54)[0],
         'u32_58': unpack_from('<I', data, 58)[0],
         'raw_62_63': data[62:64].hex(),
+    }
+
+
+def _decode_v06_config(data: bytes) -> dict[str, Any]:
+    """Decode the v=0x06 (72 B) table: the shared part + two varying bytes."""
+    return {
+        **_decode_table(data),
         'var_66': data[66],   # fleet-varying: {0x00, 0x42}
         'var_68': data[68],   # fleet-varying: {0x04, 0x10, 0x14}
     }
@@ -172,7 +182,7 @@ _V03_SIZE = 295
 # v=0x00 — the MDM9200 (Sierra MC7700, two firmware builds A and B)
 # generation. Two exact-size forms, each byte-1-tagged like the
 # modern pair (byte1 0x01 = registry-style, 0x00 = parameter table):
-#   50 B, byte1 0x00 — the ME PARAMETER TABLE's predecessor. Bytes [13:50] are
+#   50 B, byte1 0x00 — the v0x06 PARAMETER TABLE's predecessor. Bytes [13:50] are
 #     the v=0x06 table byte-for-byte at the SAME offsets (f32 5.0/1.5/0.8/0.15/
 #     0.0/6.0/100.0/0.01; only byte 38 differs, 0x82 vs 0x92); it ends before
 #     v0x06's u32 30/45/60 tier. Header words u32@5 and f32@9 (25.0) are v0x00-only.
@@ -197,9 +207,72 @@ _V03_SIZE = 295
 #     started late, and the pair trails the 50 B by 29,596 ms but is still +2.5 ms
 #     after the first 0x150B. So the pair has its own trigger, the position engine
 #     start: v0x03's trigger (c), the first SDP PE update after engine ON.
-#   The 50 B / 143 B split into ME table + PE-side pair is therefore emission-
-#   grounded. The 143 B body and the 50 B header words stay raw (no label exists).
+#   The 50 B / 143 B split into parameter table + PE-side pair is therefore
+#   emission-grounded. The 143 B body and the 50 B header words stay raw (no label exists).
+#   Offset 5 is a float32 (3.0e-9, the same bytes as v0x02), not an integer.
 _V00_SIZES = {50: 0x00, 143: 0x01}     # size -> required byte 1
+
+# v=0x02 — the MDM9615 generation (Sierra EM7355), exactly 56 B, byte 1 = 0x00.
+# The v0x00 50 B header ([1:13]) + the v0x06 table through u32@50 ([13:54]
+# identical at the same offsets) + the byte pair v0x06 carries at 62..63.
+# Corpus: 3 records / 3 captures / 1 unit, byte-identical, so no value here is
+# an invariant.
+#
+#   F3-VERDICT v0x02: GROUND (emission site and trigger; F3 prints no value).
+#   * In wire order each record directly precedes the capture's FIRST
+#     mc_gnsssearchstrategy.c:7058 "StrategyHandler: Select - Strategy State"
+#     print, on the same diag tick, 3/3. That line prints 141 / 41 / 60 times per
+#     capture, so the record belongs to the first measurement epoch, not to the
+#     line. The preceding frames are 0x1477 and 0x1375 of the same epoch.
+#   * Within +/-1 s of the record no F3 argument or text holds one of the
+#     table's float values, and the small integers match only unrelated prints.
+#     One capture lost many F3 messages in that window, so its search is partial.
+#
+#   Field map: from the record's builder in a sibling MDM9x15 build, which packs
+#   members of exactly these widths (sum 56 B) under this code. It emits at the
+#   first epoch with the code enabled, then once 600,000 ms have passed, the
+#   cadence measured for v0x06 (also on a backwards time step, or when forced).
+#   The sibling's live values equal this record's in every member but u16_38.
+#     off  1 u32  constant 0; `sub_type` is its low byte
+#     off  5 f32  narrowed from a double in the navigation filter's state
+#     off  9 f32  the value the firmware's "NF NHC set config: velocity
+#                 constraint var = %f" handler stores (NHC: read as
+#                 non-holonomic constraint)
+#     off 13 u8   set to 1 at init
+#     off 14 f32  NV 3486 * 0.01       off 18 f32  NV 3487 * 1e-5
+#     off 22 f32  NV 3488 * 1e-5       off 26 f32  NV 3489 * 1e-5
+#     off 30 f32  NV 3490 * 0.01       off 34 f32  NV 3492 * 0.01
+#     off 38 u16  NV 3491, a flag mask
+#     off 40 u8   NV 3494 bits 6..8 when its bit 5 is set, else 2
+#     off 41 u8   from NV 7141
+#     off 42 f32  2 ** (NV 7142 as i8 * 0.1), 100.0 when unset
+#     off 46 f32  2 ** (NV 7143 as i8 * 0.1), 0.01 when unset
+#                 (read from the code; every value seen so far is the default)
+#     off 50 u32, off 54 u8, off 55 u8: constants set at init
+#   The EM7355's own NV 3486..3489, 3491 and 3492 reproduce their fields
+#   bit-exactly, including the one-ulp errors that int * float32(1e-5) leaves in
+#   0.8 and 0.15. NV 3490, 3494 and 7141..7143 read all-zero there, as an unset
+#   item also does, so they are not a check. The NV items have no known names, so
+#   those fields keep offset-keyed names.
+_V02_SIZE = 56
+_V02_KEYS = (
+    'f32_5', 'nhc_velocity_constraint_var', 'u8_13',
+    'f32_14', 'f32_18', 'f32_22', 'f32_26', 'f32_30', 'f32_34',
+    'u16_38', 'u8_40', 'u8_41', 'f32_42', 'f32_46', 'u32_50', 'u8_54', 'u8_55',
+)
+
+# v=0x05 — the MDM9x35 generation (Netgear AC791L), exactly 64 B, byte 1 = 0x00.
+# Bytes [1:64] equal v0x06's: the same table without v0x06's last 8 bytes.
+# Corpus: 4 records / 2 captures / 1 unit, byte-identical.
+#
+#   F3-VERDICT v0x05: GROUND (emission site and trigger; F3 prints no value).
+#   * All 4 records sit in one measurement epoch's 0x1477 -> 0x1375 ->
+#     "StrategyHandler: Select - Strategy State GPS/GLO/BDS" group
+#     (mc_gnsssearchstrategy.c:8716/8721/8726), within 0.01 ms.
+#   * One capture shows both triggers: the first record at its first epoch, the
+#     second 600,003 ms later, mid-run (print 1,208 of 1,521).
+#   * No table value is printed within 400 frames of any record.
+_V05_SIZE = 64
 _SDP_REGISTRY_VERSION = 6        # sdp_core.c:577 "Version 6" — the format guard
 _GPS_WEEK_MS = 604_800_000
 
@@ -264,13 +337,15 @@ def _decode_v03_sdp(data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
 
 @dataclass
 class Diag0x1516:
-    """GNSS engine parameter/config report (0x1516) — two disjoint forms.
+    """GNSS engine parameter/config report (0x1516): parameter table or SDP registry.
 
-    v=0x06 (72 B) is the periodic ME parameter table (F3-grounded); its
-    decoded config words live in ``v06_config``. v=0x03 (295 B) is the SDP
-    sensor-calibration registry snapshot + SDP status (F3-grounded):
-    ``pair_index`` (byte 5), ``sdp_registry_version`` (u32@6), and the
-    ``sdp_registry`` / ``sdp_status`` dicts.
+    v=0x06 (72 B) is the periodic parameter table (F3-grounded); its
+    decoded config words live in ``v06_config``. v=0x05 (64 B), v=0x02 (56 B)
+    and v=0x00 (50 B) are its predecessors (``v05_config`` / ``v02_config`` /
+    ``v00_config``). v=0x03 (295 B) is the SDP sensor-calibration registry
+    snapshot + SDP status (F3-grounded): ``pair_index`` (byte 5),
+    ``sdp_registry_version`` (u32@6), and the ``sdp_registry`` / ``sdp_status``
+    dicts.
     """
     log_time: int
     version: int       # byte 0
@@ -283,6 +358,8 @@ class Diag0x1516:
     sdp_registry: dict[str, Any] | None = None
     sdp_status: dict[str, Any] | None = None
     v00_config: dict[str, Any] | None = None
+    v02_config: dict[str, Any] | None = None
+    v05_config: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -302,25 +379,31 @@ class Diag0x1516:
             d['sdp_status'] = self.sdp_status
         if self.v00_config is not None:
             d['v00_config'] = self.v00_config
+        if self.v02_config is not None:
+            d['v02_config'] = self.v02_config
+        if self.v05_config is not None:
+            d['v05_config'] = self.v05_config
         return d
 
 
 @register(
     0x1516, domain="gnss",
     name="0x1516",
-    description="GNSS engine parameter/config report (0x1516) — v0x06 ME table + v0x03 SDP sensor registry, both F3-grounded",
-    version=5,
+    description="GNSS engine parameter/config report (0x1516) — v0x00/v0x02/v0x05/v0x06 parameter table + v0x03 SDP sensor registry",
+    version=6,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    source_detail="Clean-room RE from FN980m SDX55 + EG18-NA SDX20 V2 and a fleet of ~15 modems. v0x06 (72 B) is the periodic ME parameter table, F3-grounded by phase-lock to the ME measurement epoch and a strict 600 s cadence; its values are exposed raw (no F3 label exists). v0x03 (295 B) is the SDP sensor registry + SDP status, F3-grounded vs the sdp_core.c registry dump and HEPE prints (EG18-NA, EG25-G). v0x00 is the MC7700 MDM9200 generation, two exact-size forms: 50 B (byte1 0x00) = the v0x06 ME table predecessor, [13:50] identical to v0x06 at the same offsets; 143 B (byte1 0x01) = a byte5 1/0 pair like v0x03, body raw (u32@6 = 0, not registry v6); 15 records / 5 captures / 2 units / 2 builds, grounded by LOG co-emission only. A payload shorter than its version's fixed record (v0x06 72 B / v0x03 295 B) returns None.",
+    source_detail="Clean-room RE from FN980m SDX55 + EG18-NA SDX20 V2 and a fleet of ~15 modems. v0x06 (72 B) is the periodic parameter table, F3-grounded by phase-lock to the ME measurement epoch and a strict 600 s cadence; its values are exposed raw (no F3 label exists). v0x03 (295 B) is the SDP sensor registry + SDP status, F3-grounded vs the sdp_core.c registry dump and HEPE prints (EG18-NA, EG25-G). v0x00 is the MC7700 MDM9200 generation, two exact-size forms: 50 B (byte1 0x00) = the v0x06 table predecessor, [13:50] identical to v0x06 at the same offsets; 143 B (byte1 0x01) = a byte5 1/0 pair like v0x03, body raw (u32@6 = 0, not registry v6); 15 records / 5 captures / 2 units / 2 builds, grounded by LOG co-emission only. v0x02 (56 B) is the MDM9615 generation: 3 records / 3 captures / 1 unit, emission site F3-grounded, field map from the record builder in a sibling MDM9x15 build and checked against the unit's own NV items 3486-3489, 3491 and 3492. v0x05 (64 B) is the MDM9x35 generation: 4 records / 2 captures / 1 unit, the v0x06 table without its last 8 bytes, emission site and 600 s cadence F3-grounded. A payload shorter than its version's fixed record (v0x06 72 B / v0x03 295 B) returns None.",
     source_url="",
     issues=(),
     primary_issue=None,
     # Corpus-wide (version, payload_size) 1:1 mapping:
     #   v=0x03 ↔ 295 B  (the FN980m SDX55 / EG18-NA SDX20 V2 form)
-    #   v=0x06 ↔ 72 B   (ME parameter table)
+    #   v=0x06 ↔ 72 B   (parameter table)
     #   v=0x00 ↔ 50 / 143 B (MDM9200)
+    #   v=0x02 ↔ 56 B   (MDM9615 parameter table)
+    #   v=0x05 ↔ 64 B   (MDM9x35 parameter table)
     # Locks the enum so a future capture emitting an undocumented byte+0
     # surfaces as an invariant violation rather than misroute through the
     # header-only passthrough.
@@ -329,8 +412,8 @@ class Diag0x1516:
     # corpus. A registry v7 in the same 295 B is flagged here and left
     # undecoded by the parse-time gate below.
     field_invariants={
-        "version": {"enum": [0x00, 0x03, 0x06]},
-        "payload_size": {"enum": [50, 72, 143, 295]},
+        "version": {"enum": [0x00, 0x02, 0x03, 0x05, 0x06]},
+        "payload_size": {"enum": [50, 56, 64, 72, 143, 295]},
         "sdp_registry_version": {"enum": [_SDP_REGISTRY_VERSION]},
     },
 )
@@ -340,16 +423,20 @@ def parse_0x1516(log_time: int, data: bytes) -> Diag0x1516 | None:
     # Layer-1 version gate: reject out-of-enum byte[0] before structural
     # decode, matching field_invariants["version"]["enum"]. Guards against
     # silently mis-decoding a same-length foreign payload.
-    if data[0] not in (0x00, 0x03, 0x06):
+    if data[0] not in (0x00, 0x02, 0x03, 0x05, 0x06):
         return None
     if data[0] == 0x00:
         return _parse_v00(log_time, data)
+    if data[0] == 0x02:
+        return _parse_v02(log_time, data)
+    if data[0] == 0x05:
+        return _parse_v05(log_time, data)
     # Each version is a fixed-size record (v0x06 72 B, v0x03 295 B). A
     # shorter payload is truncated and returns None (registry WARN) rather
     # than degrading silently to a header-only record.
     if len(data) < (72 if data[0] == 0x06 else _V03_SIZE):
         return None
-    # v=0x06 decodes to the 72 B ME parameter table (F3-grounded).
+    # v=0x06 decodes to the 72 B parameter table (F3-grounded).
     v06_config = (
         _decode_v06_config(data)
         if data[0] == 0x06 and len(data) >= 72
@@ -387,7 +474,7 @@ def _parse_v00(log_time: int, data: bytes) -> Diag0x1516 | None:
     v00_config = pair_index = None
     if len(data) == 50:
         v00_config = {
-            'u32_5': unpack_from('<I', data, 5)[0],
+            'f32_5': unpack_from('<f', data, 5)[0],
             'f32_9': unpack_from('<f', data, 9)[0],
             'f32_14': unpack_from('<f', data, 14)[0],
             'f32_18': unpack_from('<f', data, 18)[0],
@@ -409,4 +496,33 @@ def _parse_v00(log_time: int, data: bytes) -> Diag0x1516 | None:
         body_raw=data[4:],
         pair_index=pair_index,
         v00_config=v00_config,
+    )
+
+
+def _parse_v02(log_time: int, data: bytes) -> Diag0x1516 | None:
+    """v=0x02 (MDM9615): exactly 56 B with byte 1 = 0x00, else None."""
+    if len(data) != _V02_SIZE or data[1] != 0x00:
+        return None
+    return Diag0x1516(
+        log_time=log_time,
+        version=0x02,
+        sub_type=data[1],
+        payload_size=len(data),
+        body_raw=data[4:],
+        v02_config=dict(zip(
+            _V02_KEYS, unpack_from('<2fB6fH2B2fI2B', data, 5), strict=True)),
+    )
+
+
+def _parse_v05(log_time: int, data: bytes) -> Diag0x1516 | None:
+    """v=0x05 (MDM9x35): exactly 64 B with byte 1 = 0x00, else None."""
+    if len(data) != _V05_SIZE or data[1] != 0x00:
+        return None
+    return Diag0x1516(
+        log_time=log_time,
+        version=0x05,
+        sub_type=data[1],
+        payload_size=len(data),
+        body_raw=data[4:],
+        v05_config=_decode_table(data),
     )

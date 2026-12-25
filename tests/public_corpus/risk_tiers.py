@@ -45,12 +45,12 @@ RISK_TIER: dict[int, int] = {
     0x1544: 1,  # GNSS SV aggregate: body_kind can be 'nmea' -> NMEA sentence carries lat/lon/UTC
     0x1587: 1,  # GNSS tracking detail: mid_raw (6B opaque) + variable body_raw undecoded (doubt)
     0x1589: 1,  # SAP-SDP transition event: [1:7] gps_week + gps_tow_ms = GNSS absolute time
-    0x158C: 1,  # Per-constellation RF stats: unverified/undecoded tail -- real snippet could hide PII -> synthetic-only
+    0x158C: 1,  # PMIC ADC conversion result: temperatures and supply voltage, no identity -> synthetic-only
     0x15BD: 1,  # Rare GNSS report: undecoded body_raw/raw tail -- real snippet could hide PII -> synthetic-only
     0x1634: 0,  # Per-SV range measurement: meas_a/b/cno_dbhz measurement fields only
     0x1636: 1,  # GNSS notch table: rtc_ms (GNSS RTC time) + undecoded v3 trailer_raw -- real snippet could hide PII -> synthetic-only
     0x163D: 1,  # GNSS RF Bandpass AGC status: undecoded body_raw/raw tail -- real snippet could hide PII -> synthetic-only
-    0x1646: 1,  # GLONASS RF bandpass: undecoded body_raw/raw tail -- real snippet could hide PII -> synthetic-only
+    0x1646: 1,  # TCXO-manager RGS retrievals: raw_* slot fields of open meaning, some leftover bytes -> synthetic-only
     0x1837: 1,  # GNSS per-fix position record: latitude_deg/longitude_deg/altitude_m explicit
     0x1843: 1,  # Galileo E6 skeleton: undecoded body_raw/raw tail -- real snippet could hide PII -> synthetic-only
     0x184E: 1,  # CM SS MSIM event (not GNSS): opaque subs_block + stack residue, carries PLMNs -> synthetic-only

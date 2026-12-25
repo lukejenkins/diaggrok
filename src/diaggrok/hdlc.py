@@ -18,8 +18,10 @@ Why this matters:
     come over ``0x98`` while higher-layer LTE + GNSS + LTE PHY come over
     bare ``0x10``. The split is by per-RAT diag routing: when the kernel
     diag driver hands a record off to a per-RAT subsystem demuxer, that
-    demuxer wraps it in ``0x98`` with a ``radio_id`` (byte 1) and a
-    ``tx_mask`` (bytes 4:8) identifying which radio produced it. The
+    demuxer wraps it in ``0x98``: byte 1 is ``1`` in every CRC-valid frame
+    measured (SDX24, SDX55, SDX72), so it reads as a version, and the u32 at
+    bytes 4:8 is the field that varies (0, 1, 2, 0xFFFFFFFF; one copy per
+    subscription is the likely reading). Split a wrapped stream by that u32. The
     wrapper is NOT an SDX72/5G-NR-only construct — chipset class is not
     a sufficient predictor.
 
@@ -88,7 +90,7 @@ OPCODE_NAMES: dict[int, str] = {
 # but the bytes after it are a frame-counter + QShrink4 header, NOT an
 # inner LOG_F. See ``parse_subsys_v2_header``.
 _MULTI_RADIO_WRAPPER_OFFSET: dict[int, int] = {
-    0x98: 8,  # [0]=0x98, [1]=radio_id, [2:4]=pad, [4:8]=tx_mask, [8:]=inner 0x10 frame
+    0x98: 8,  # [0]=0x98, [1]=version (always 1), [2:4]=pad, [4:8]=u32 id, [8:]=inner 0x10 frame
 }
 #: Public name for the wrapper table: ``diagmunge.framefilter`` (and its
 #: C twin's test vectors) read the inner-frame offset from here so there is one
@@ -704,8 +706,16 @@ def parse_secure_log_envelope(body: bytes) -> "SecureLog0x9EHeader | None":
 # all — but several sub-fields are CHIPSET-SPECIFIC (const within a chipset,
 # divergent across). Layout (offsets/widths) is universal; field VALUES are not:
 #   [0]     u8   opcode = 0x92            (const, universal)
-#   [1]     u8   = 0x00                   (const, universal — both chipsets)
-#   [2:4]   u16  num_args (LE)            — body_len == 24 + 4*num_args (100%, universal)
+#   [1]     u8   timestamp type — 0x00 on MDM9207 / MDM9230, 0x02 on the EM7355
+#                (MDM9x15). Not asserted.
+#   [2]     u8   num_args                 — body_len == 24 + 4*num_args (100%, universal)
+#   [3]     u8   drop_count — messages lost since the previous one, saturating
+#                at 255. Reading [2:4] as one u16 count rejected every frame
+#                that reports a loss. Measured on an EM7355 capture:
+#                381 of 1,084,681 frames have it non-zero, all 381 satisfy
+#                len == 24 + 4*[2], and they follow a clock gap of 6.3 ms
+#                (median) against 0.0 ms for the rest. It stayed 0 in 1.2 M
+#                EG25-G and 5.2 M AC791L frames.
 #   [4]     u8   QSR terse format/version marker — CHIPSET-SPECIFIC, NOT universal:
 #                0x09 const on MDM9207 (EG25-G), 0x00 const on MDM9230 (EM7455).
 #                The parser deliberately does NOT assert this byte (see below).
@@ -776,6 +786,7 @@ def parse_secure_log_envelope(body: bytes) -> "SecureLog0x9EHeader | None":
 # correct rather than a mis-parse risk.
 _QSR_0x92_HEADER_LEN = 24
 _QSR_0x92_NUM_ARGS_OFFSET = 2
+_QSR_0x92_DROP_COUNT_OFFSET = 3
 _QSR_0x92_TS_OFFSET = 5
 _QSR_0x92_TS56_LEN = 7      # [5:12] — the u32 above plus the 3 high bytes
 _QSR_0x92_LINE_OFFSET = 12
@@ -794,7 +805,7 @@ class Qsr0x92Header:
     ``timestamp``, the message ``hash`` (message identity), and the raw
     ``args``. Clean-room characterized from EG25-G (MDM9207) captures.
     """
-    num_args: int      # offsets 2-3 (u16 LE) — body_len == 24 + 4*num_args
+    num_args: int      # offset 2 (u8) — body_len == 24 + 4*num_args
     timestamp: int     # offsets 5-8 (u32 LE) — the LOW word of timestamp64
     hash: int          # offsets 20-23 (u32 LE) — QSR message-DB key. NOT per-build:
                        # 761 hashes are shared between an MDM9207 and an MDM9230
@@ -814,6 +825,7 @@ class Qsr0x92Header:
     line: int = 0      # offsets 12-13 (u16 LE)
     ss_id: int = 0     # offsets 14-15 (u16 LE)
     ss_mask: int = 0   # offsets 16-19 (u32 LE)
+    drop_count: int = 0  # offset 3 (u8) — messages lost since the previous one
 
 
 def parse_qsr_terse_0x92_envelope(body: bytes) -> "Qsr0x92Header | None":
@@ -827,7 +839,7 @@ def parse_qsr_terse_0x92_envelope(body: bytes) -> "Qsr0x92Header | None":
     """
     if len(body) < _QSR_0x92_HEADER_LEN or body[0] != 0x92:
         return None
-    num_args = struct.unpack_from("<H", body, _QSR_0x92_NUM_ARGS_OFFSET)[0]
+    num_args = body[_QSR_0x92_NUM_ARGS_OFFSET]
     if len(body) != _QSR_0x92_HEADER_LEN + 4 * num_args:
         return None
     timestamp = struct.unpack_from("<I", body, _QSR_0x92_TS_OFFSET)[0]
@@ -845,6 +857,7 @@ def parse_qsr_terse_0x92_envelope(body: bytes) -> "Qsr0x92Header | None":
         line=struct.unpack_from("<H", body, _QSR_0x92_LINE_OFFSET)[0],
         ss_id=struct.unpack_from("<H", body, _QSR_0x92_SS_ID_OFFSET)[0],
         ss_mask=struct.unpack_from("<I", body, _QSR_0x92_SS_MASK_OFFSET)[0],
+        drop_count=body[_QSR_0x92_DROP_COUNT_OFFSET],
     )
 
 
@@ -999,7 +1012,8 @@ def _tally_qsh_trace(stats: "HdlcStats", frame_no_crc: bytes) -> None:
     allocated per frame**. Four things come out of that one ``unpack_from``:
 
     * ``subsys_id`` / ``sub_stream`` — the per-subsystem histogram;
-    * ``hash`` — the Qtrace **site** census;
+    * ``hash`` — the Qtrace **site** census, one count per print (a bundle
+      frame holds several, :func:`split_qsh_trace_frame`);
     * ``subtype`` — the envelope's record-kind discriminator;
     * ``timestamp`` — first/last, giving the plane a co-temporal span.
 
@@ -1049,8 +1063,17 @@ def _tally_qsh_trace(stats: "HdlcStats", frame_no_crc: bytes) -> None:
     sub_stream = (w2 >> 1) & 0x1F
     stats.qsh_trace_sub_streams.setdefault(subsys_id, set()).add(sub_stream)
     stats.qsh_trace_sub_stream_frames[(subsys_id, sub_stream)] += 1
-    stats.qsh_trace_hashes[site_hash] += 1
     stats.qsh_trace_subtypes[subtype] += 1
+    if subtype != _QSH_TRACE_SINGLE:
+        # A bundle: one site per print, and the last print's time.
+        for one in split_qsh_trace_frame(frame_no_crc):
+            if len(one) >= _QSH_TRACE_HDR_LEN:
+                ts, site_hash = struct.unpack_from("<II", one, 8)
+                stats.qsh_trace_hashes[site_hash] += 1
+        if subtype == _QSH_TRACE_TIME:
+            ts = struct.unpack_from("<I", frame_no_crc, 4)[0]
+    else:
+        stats.qsh_trace_hashes[site_hash] += 1
     # Span, not a sorted list: the walk is in capture order, so first-seen and
     # last-seen bound the plane. Tracked separately from `min`/`max` on purpose —
     # a wrapped DIAG clock would make min/max lie about the span's ENDS, and the
@@ -1577,6 +1600,30 @@ def resolve_replay_seam(raw_frame: bytes) -> bytes:
         raw_frame = tail
 
 
+# Bytes of a whole buffer split at a time. Small enough that the fragments in
+# hand cost a few MB, large enough that the per-window overhead does not show.
+_FRAGMENT_WINDOW = 1 << 20
+
+
+def iter_raw_fragments(data: bytes, *, window: int = _FRAGMENT_WINDOW) -> Iterator[bytes]:
+    """Yield exactly the elements of ``data.split(b"\\x7e")``, a window at a time.
+
+    ``for frag in data.split(...)`` builds the whole list before the first
+    iteration and keeps it for the walk, which is a second copy of the capture
+    plus an object header per fragment: 3.6 GiB for a 1.43 GiB capture.
+    """
+    pos, end = 0, len(data)
+    while end - pos > window:
+        cut = data.rfind(b"\x7e", pos, pos + window)
+        if cut < 0:  # one fragment is longer than the window
+            cut = data.find(b"\x7e", pos + window)
+            if cut < 0:
+                break
+        yield from data[pos:cut].split(b"\x7e")
+        pos = cut + 1
+    yield from data[pos:].split(b"\x7e")
+
+
 def _process_frame(
     raw_frame: bytes,
     *,
@@ -1813,7 +1860,7 @@ def iter_log_records(
     if stats is None:
         stats = HdlcStats()
 
-    for raw_frame in data.split(b"\x7e"):
+    for raw_frame in iter_raw_fragments(data):
         rec = _process_frame(raw_frame, verify_crc=verify_crc, stats=stats,
                              drop_desync=drop_desync, crc_census=crc_census)
         if rec is not None:
@@ -1968,7 +2015,7 @@ def iter_outer_frames(
     path, distinct from the census walk in :func:`iter_log_records`, so the two
     never double-count.
     """
-    for raw_frame in data.split(b"\x7e"):
+    for raw_frame in iter_raw_fragments(data):
         yield from _outer_frames_from_raw(
             raw_frame, verify_crc=verify_crc,
             unwrap_multi_radio=unwrap_multi_radio)
@@ -2072,6 +2119,52 @@ def iter_outer_frames_stream(
             unwrap_multi_radio=unwrap_multi_radio)
 
 
+#: Subtype of a ``0x9D`` frame that carries a bundle of prints.
+_QSH_TRACE_BUNDLE = 0x49
+_QSH_TRACE_SINGLE = 0x45
+#: Subtype of a ``0x9D`` frame that carries no print. Its u64 at offset 4 is the
+#: 19.2 MHz counter in full; the two words after it are not understood.
+_QSH_TRACE_TIME = 0x0D
+
+
+def split_qsh_trace_frame(body: bytes) -> list[bytes]:
+    """The single-print ``0x9D`` bodies in ``body``, in the order they were logged.
+
+    A frame of subtype ``0x45`` holds one print and comes back unchanged. Subtype
+    ``0x0D`` holds none. Subtype ``0x49`` is a bundle::
+
+        [0]=0x9D [1]=0x49 [2:4]=w2 (subsystem, as in a single)
+        [4:8]    u32 length of the records that follow
+        records: u32 header, u32 timestamp, u32 hash, u32 args ...
+
+    A record has the same layout as a single from its offset 4 on. The low four
+    bits of its header count its 32-bit words, header included. Zero words between
+    records are padding. Each record is returned as the ``0x45`` body it would
+    have been, so every reader of singles can take it.
+
+    Records after a malformed one are dropped, because nothing marks where the
+    next one starts.
+    """
+    if len(body) >= 8 and body[0] == _QSH_TRACE_CMD and body[1] == _QSH_TRACE_TIME:
+        return []
+    if len(body) < 8 or body[0] != _QSH_TRACE_CMD or body[1] != _QSH_TRACE_BUNDLE:
+        return [body]
+    head = bytes((_QSH_TRACE_CMD, _QSH_TRACE_SINGLE)) + body[2:4]
+    end = min(len(body), 8 + struct.unpack_from("<I", body, 4)[0])
+    out: list[bytes] = []
+    pos = 8
+    while pos + 4 <= end:
+        if body[pos:pos + 4] == b"\0\0\0\0":
+            pos += 4
+            continue
+        size = 4 * (body[pos] & 0x0F)
+        if size < _QSH_TRACE_HDR_LEN - 4 or pos + size > end:
+            break
+        out.append(head + body[pos:pos + size])
+        pos += size
+    return out
+
+
 def qsh_trace_bodies_from_raw_frame(
     raw_frame: bytes, *, verify_crc: bool = False,
 ) -> Iterator[bytes]:
@@ -2079,9 +2172,10 @@ def qsh_trace_bodies_from_raw_frame(
 
     ``raw_frame`` is a still-escaped, delimiter-stripped frame — i.e. one element
     of ``data.split(b"\\x7e")``, or one frame handed up by a live reader. Yields
-    the CRC-stripped ``0x9D`` body ready for
-    :func:`diaggrok.qsr4.parse_qsh_trace_frame`: at most one, and **zero** for
-    every non-QSH frame.
+    each CRC-stripped ``0x9D`` body ready for
+    :func:`diaggrok.qsr4.parse_qsh_trace_frame`: one for a single print, one per
+    print for a bundle (:func:`split_qsh_trace_frame`), and **zero** for every
+    non-QSH frame.
 
     A hand-rolled ``unescape, drop non-0x9D, strip CRC`` loop is top-level-only
     by construction, so it silently drops every ``0x98``-wrapped ``0x9D``. On an
@@ -2101,7 +2195,7 @@ def qsh_trace_bodies_from_raw_frame(
         raw_frame, verify_crc=verify_crc, unwrap_multi_radio=True
     ):
         if frame.opcode == _QSH_TRACE_CMD:
-            yield frame.body
+            yield from split_qsh_trace_frame(frame.body)
 
 
 def iter_qsh_trace_bodies(
@@ -2113,7 +2207,7 @@ def iter_qsh_trace_bodies(
     counterpart to :func:`iter_outer_frames`; see
     :func:`qsh_trace_bodies_from_raw_frame`.
     """
-    for raw_frame in data.split(b"\x7e"):
+    for raw_frame in iter_raw_fragments(data):
         yield from qsh_trace_bodies_from_raw_frame(
             raw_frame, verify_crc=verify_crc)
 
@@ -2151,7 +2245,7 @@ def iter_qsh_trace_bodies_stream(
         flush_tail=flush_tail,
     ):
         if frame.opcode == _QSH_TRACE_CMD:
-            yield frame.body
+            yield from split_qsh_trace_frame(frame.body)
 
 
 #: Public alias for the LOG_F body decoder. A consumer walking

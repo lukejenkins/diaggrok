@@ -15,7 +15,9 @@ Covers the decode paths in diaggrok.parsers.diag_0x1516:
   * v=0x03, 295 B, registry version 6 -> the SDP sensor-calibration registry
     + SDP status (``sdp_registry`` / ``sdp_status``; F3-grounded); an
     unknown registry version is surfaced, not decoded.
-  * v=0x06 -> the 72 B ME parameter table exposed as observed float32/u32
+  * v=0x02 -> the 56 B parameter table (``v02_config``).
+  * v=0x05 -> the 64 B parameter table (``v05_config``).
+  * v=0x06 -> the 72 B parameter table exposed as observed float32/u32
     fields in ``v06_config`` (F3-grounded).
 """
 import struct
@@ -169,3 +171,62 @@ def test_1516_truncated_by_one_byte_returns_none_5171():
         assert parse_0x1516(1000, full[:-1]) is None
         for n in range(len(full)):
             parse_0x1516(1000, full[:n])  # never raises
+
+
+def _synthetic_1516_v02() -> bytes:
+    """A fabricated 56 B v0x02 frame: every member holds a distinct invented
+    value, so a swapped or shifted offset cannot pass. Integers have the high
+    bit set, so a signed read cannot pass either."""
+    body = struct.pack('<IffBffffffHBBffIBB', 0, 0.5, 1.25, 0x83, 2.5, 3.5, 4.5,
+                       5.5, 6.5, 7.5, 0x9234, 0x84, 0x85, 8.5, 9.5,
+                       0x80000077, 0x86, 0x87)
+    frame = diag_frame(0x1516, 0x02, body)
+    assert len(frame) == 56
+    return frame
+
+
+def test_1516_v02_config():
+    frame = _synthetic_1516_v02()
+    rec = parse_0x1516(1000, frame)
+    assert rec is not None
+    assert (rec.log_time, rec.version, rec.sub_type) == (1000, 0x02, 0x00)
+    assert (rec.payload_size, rec.body_raw) == (56, frame[4:])
+    assert rec.to_dict()['v02_config'] == {
+        'f32_5': 0.5, 'nhc_velocity_constraint_var': 1.25, 'u8_13': 0x83,
+        'f32_14': 2.5, 'f32_18': 3.5, 'f32_22': 4.5, 'f32_26': 5.5,
+        'f32_30': 6.5, 'f32_34': 7.5, 'u16_38': 0x9234, 'u8_40': 0x84,
+        'u8_41': 0x85, 'f32_42': 8.5, 'f32_46': 9.5,
+        'u32_50': 0x80000077,
+        'u8_54': 0x86, 'u8_55': 0x87,
+    }
+
+
+def test_1516_v02_is_exact_size():
+    full = _synthetic_1516_v02()
+    assert parse_0x1516(1000, full + b'\x00') is None
+    for n in range(len(full)):
+        assert parse_0x1516(1000, full[:n]) is None
+
+
+def _synthetic_1516_v05() -> bytes:
+    """v0x05 is the v0x06 layout cut to 64 B."""
+    return b'\x05' + _synthetic_1516_v06()[1:64]
+
+
+def test_1516_v05_config():
+    frame = _synthetic_1516_v05()
+    rec = parse_0x1516(1000, frame)
+    assert (rec.log_time, rec.version, rec.sub_type) == (1000, 0x05, 0x00)
+    assert (rec.payload_size, rec.body_raw) == (64, frame[4:])
+    cfg = rec.to_dict()['v05_config']
+    assert (cfg['u32_50'], cfg['u32_54'], cfg['u32_58']) == (30, 45, 60)
+    assert cfg['raw_62_63'] == '020a'
+    assert 'var_66' not in cfg
+    assert parse_0x1516(1000, frame + b'\x00') is None
+    assert parse_0x1516(1000, frame[:-1]) is None
+
+
+def test_1516_v02_v05_require_byte1_zero():
+    for full in (_synthetic_1516_v02(), _synthetic_1516_v05()):
+        for b1 in range(1, 256):
+            assert parse_0x1516(1000, full[:1] + bytes([b1]) + full[2:]) is None

@@ -75,6 +75,12 @@ _GPS_EPOCH = datetime(1980, 1, 6, tzinfo=timezone.utc)
 # The outer field is **Q16 fixed-point 1.25 ms ticks**, so one raw tick
 # is 1.25e-3 / 65536 = 19.0735 ns. This module used to multiply the raw field by
 # the un-shifted 1.25e-3, which is off by exactly 65536.
+#
+# Q16 is right for whole ticks and slightly wrong inside one: the low 16 bits
+# only run 0..49151 and count 1/32 chips of the 1.2288 MHz clock. Read
+# as Q16, a stamp lands up to 0.3125 ms early in its tick. That never adds up
+# and keeps the order. A future fix must convert raw values before it multiplies
+# or fits, because time is then not proportional to the raw field.
 _TS64_Q16_SHIFT = 65536
 _TS64_TICK_S = 1.25e-3 / _TS64_Q16_SHIFT     # 19.0735 ns
 
@@ -135,6 +141,32 @@ _GPS_WEEK_INVALID = 65535
 #: ``apps/diaggpsd/gpsd_server.py``.
 GPS_UTC_LEAP_SECONDS = 18
 
+#: The broadcast GPS week number is 10 bits, so it repeats every 1024 weeks.
+GPS_ROLLOVER_WEEKS = 1024
+
+#: First week of the current era: it began at the rollover of 2019-04-07.
+#:
+#: A receiver that puts the 10-bit week in the wrong era reports an exact time of
+#: day on a date 7,168 days early. An MC7700 says week 1397 for 2421, and
+#: an RM520N-GL does the same in some sessions and not in others, so a firmware
+#: list cannot decide it. Nor can the DIAG stream: a capture really made before
+#: this week looks the same. So an earlier date is only *suspect*, and only a
+#: caller with another clock (``era_hint``) gets a correction.
+LAST_GPS_ROLLOVER_WEEK = 2 * GPS_ROLLOVER_WEEKS
+
+
+def rollover_cycles_to(gps_week: int, era_hint: datetime) -> int:
+    """How many 1024-week cycles to add to ``gps_week`` to land nearest ``era_hint``.
+
+    0 when the week is already in the right era. ``era_hint`` is any date within
+    about 9.8 years of the capture: the host clock, a capture directory's date.
+    A naive datetime is taken as UTC.
+    """
+    if era_hint.tzinfo is None:
+        era_hint = era_hint.replace(tzinfo=timezone.utc)
+    hint_week = (era_hint - _GPS_EPOCH) / timedelta(weeks=1)
+    return round((hint_week - gps_week) / GPS_ROLLOVER_WEEKS)
+
 
 def fit_line(xs: list[float], ys: list[float]) -> Optional[tuple[float, float, list[float]]]:
     """Least-squares fit of ``y = intercept + slope * x``.
@@ -173,9 +205,10 @@ def fit_line(xs: list[float], ys: list[float]) -> Optional[tuple[float, float, l
 class Ts64Anchor:
     """A single ts64 ↔ UTC anchor point from a GNSS position report."""
     ts64: int              # OUTER HDLC/DLF ts64 (1.25 ms ticks) — see module docstring
-    utc: datetime          # UTC from GPS time
-    gps_week: int
+    utc: datetime          # UTC from GPS time, with `rollover_cycles` applied
+    gps_week: int          # as the modem reported it
     gps_tow_ms: int
+    rollover_cycles: int = 0
 
 
 @dataclass
@@ -195,6 +228,10 @@ class Ts64Calibrator:
     #: instance rather than only applied, so a consumer can tell what was
     #: assumed.
     leap_seconds: int = GPS_UTC_LEAP_SECONDS
+    #: A date from another clock, near the capture's. Each anchor added after it
+    #: is set is moved by whole 1024-week cycles to the era of this date.
+    #: None (the default) moves nothing; read :attr:`rollover_suspect` then.
+    era_hint: Optional[datetime] = None
     #: Seconds per raw ts64 tick. **Fitted** from the anchors when there are at
     #: least two; :data:`TS64_NOMINAL_TICK_S` otherwise.
     tick_s: float = TS64_NOMINAL_TICK_S
@@ -211,6 +248,7 @@ class Ts64Calibrator:
     #: ignored. None when there are no anchors.
     num_inliers: Optional[int] = None
     _epoch_s: Optional[float] = None    # cached: UTC epoch seconds at ts64 == 0
+    _median_utc_s: Optional[float] = None   # of the anchors the line was fitted on
 
     def add_anchor(self, ts64: int, gps_week: int, gps_tow_ms: int,
                    *, refit: bool = True) -> bool:
@@ -235,9 +273,12 @@ class Ts64Calibrator:
         if gps_tow_ms > 604800000:  # > 7 days in ms
             return False
 
-        utc = gps_to_utc(gps_week, gps_tow_ms, self.leap_seconds)
-        anchor = Ts64Anchor(ts64=ts64, utc=utc,
-                            gps_week=gps_week, gps_tow_ms=gps_tow_ms)
+        cycles = (0 if self.era_hint is None
+                  else rollover_cycles_to(gps_week, self.era_hint))
+        utc = gps_to_utc(gps_week + cycles * GPS_ROLLOVER_WEEKS, gps_tow_ms,
+                         self.leap_seconds)
+        anchor = Ts64Anchor(ts64=ts64, utc=utc, gps_week=gps_week,
+                            gps_tow_ms=gps_tow_ms, rollover_cycles=cycles)
         self.anchors.append(anchor)
         if refit:
             self._update_calibration()
@@ -298,6 +339,20 @@ class Ts64Calibrator:
         return len(self.anchors) - self.num_inliers
 
     @property
+    def rollover_suspect(self) -> bool:
+        """The dates handed out lie before the current GPS week era.
+
+        Nothing was corrected on that suspicion. Pass ``era_hint`` to correct.
+        """
+        return (self._median_utc_s is not None and
+                self._median_utc_s < _ERA_START.timestamp())
+
+    @property
+    def rollover_cycles(self) -> int:
+        """Largest 1024-week correction applied to any anchor, 0 for none."""
+        return max((a.rollover_cycles for a in self.anchors), key=abs, default=0)
+
+    @property
     def drift_ppm(self) -> Optional[float]:
         """Modem clock drift vs the nominal tick rate, in parts per million.
 
@@ -337,6 +392,7 @@ class Ts64Calibrator:
             self.rate_fitted = False
             self.residual_stdev_s = None
             self.num_inliers = None
+            self._median_utc_s = None
             return
 
         xs = [float(a.ts64) for a in self.anchors]
@@ -350,6 +406,7 @@ class Ts64Calibrator:
             else:
                 consensus = False
         n = len(xs)
+        self._median_utc_s = statistics.median(ys)
         self.num_inliers = n if consensus else len(keep)
         no_consensus = (
             f"no consensus among anchors: only {self.num_inliers} of {n} agree "
@@ -482,7 +539,8 @@ def gnss_anchor_from_payload(ts64: int, payload: bytes) -> Optional[tuple[int, i
 
 
 def build_calibrator(records,
-                     leap_seconds: int = GPS_UTC_LEAP_SECONDS) -> Ts64Calibrator:
+                     leap_seconds: int = GPS_UTC_LEAP_SECONDS,
+                     era_hint: Optional[datetime] = None) -> Ts64Calibrator:
     """Build a :class:`Ts64Calibrator` from an iterable of ``(code, ts64, payload)``.
 
     Walks the records once and feeds every usable GNSS-position (0x1476) anchor
@@ -495,8 +553,13 @@ def build_calibrator(records,
     ``leap_seconds`` is threaded through to :func:`gps_to_utc` and recorded on
     the returned calibrator, so a consumer can read the assumption back
     rather than having to know it.
+
+    ``era_hint`` corrects a receiver that is a whole number of 1024-week cycles
+    off: give it any date near the capture's from another clock. Without
+    it nothing is corrected, and ``rollover_suspect`` on the result says whether
+    the dates look wrong.
     """
-    cal = Ts64Calibrator(leap_seconds=leap_seconds)
+    cal = Ts64Calibrator(leap_seconds=leap_seconds, era_hint=era_hint)
     for code, ts64, payload in records:
         if code != GNSS_POS_LOG_CODE:
             continue
@@ -580,3 +643,24 @@ def utc_to_gps(dt: datetime, leap_seconds: int = GPS_UTC_LEAP_SECONDS) -> tuple[
         gps_week += 1
         tow_ms -= 604800000
     return gps_week, tow_ms
+
+
+#: Start of the current 1024-week era, in UTC.
+_ERA_START = gps_to_utc(LAST_GPS_ROLLOVER_WEEK, 0)
+
+
+def rollover_note(model) -> Optional[str]:
+    """One line for a tool to print about the GPS week era, or None.
+
+    ``model`` is a :class:`Ts64Calibrator` or an ``AnchorTable``. A correction is
+    always worth a line: the dates are then not what the modem reported.
+    """
+    if model.rollover_cycles:
+        return (f"GPS week rollover corrected: the modem's dates were moved by "
+                f"{model.rollover_cycles:+d} x 1024 weeks to match the era hint")
+    if model.rollover_suspect:
+        return ("GPS week rollover suspected: the modem's dates lie before "
+                "2019-04-07, which on a newer capture means they are 1024 weeks "
+                "(19.6 years) early. The time of day is right. Nothing was "
+                "corrected; give an era hint (--era-hint) near the capture date to correct it")
+    return None

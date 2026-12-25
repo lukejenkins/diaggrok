@@ -40,7 +40,7 @@ Layout (80 bytes, version 0):
     [76:80] u32  reserved (0)
 
 Note: energy_a/energy_b are raw searcher energy, not calibrated RSRP.
-For calibrated NR5G RSRP, use 0xB97F or 0xB8FF. (0x1C64 is not an
+For calibrated NR5G RSRP, use 0xB97F. (0x1C64 is not an
 alternative: it carries DSM heap-pool watermarks, not NR5G measurements.)
 
 F3 status v0x00: not applicable (searcher internal metrics are not

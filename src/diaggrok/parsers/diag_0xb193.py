@@ -333,7 +333,8 @@ _V48_CARRIER_HEADER_SIZE = 12
 # Measured: v48 on the 1- / 2- / 3-cell fixtures (152 / 292 / 432 = 12 + n x
 # 140), v50 / v56 164 (the 344 B two-cell RM520N-GL record), v59 148 (serving +
 # 3 neighbours at 148 B on a correlate capture), v60 148 (v59's cell).
-_COUNT_DRIVEN_CELL_STRIDE = {48: 140, 50: 164, 56: 164, 59: 148, 60: 148, 66: 144}
+# v57 is v56's cell: 164 on its 1- / 2- / 3-cell records (180 / 344 / 508 B).
+_COUNT_DRIVEN_CELL_STRIDE = {48: 140, 50: 164, 56: 164, 57: 164, 59: 148, 60: 148, 66: 144}
 
 # v59 (SDX62 RM520N-GL / RG520N) per-cell BITFIELD layout, RE'd from a
 # 28,879-record capture by bit-slice correlation against time-aligned AT
@@ -516,6 +517,24 @@ _V6_RSRP_OFF = 24         # u32 bits0..11, raw/16 - 180 dBm (best Rx)
 _V6_RSRQ_OFF = 32         # u32 bits0..9,  raw/16 -  30 dB
 _V6_MIN_BODY = 36         # need the full u32 at sp+32
 _V6_RSSI_OFF = 36         # u32 bits0..11, raw/16 - 110 dBm (v3 shares it)
+
+# v2 (MDM9600: Pantech UML290) — the small-header family's oldest member. Always
+# 72 B, single serving cell; 2,941 records / 27 captures, one model.
+#   sp+0   u16  EARFCN, sp+2 u16 serving PCI: == the latest 0xB17F's pair on
+#               2,932 of 2,941. The u32 read folded the PCI into the EARFCN.
+#   sp+16  u32  bits 0..10 rsrp  raw/16 - 141 dBm  <- entries.rsrp
+#   sp+20  u32  bits 0..8  rsrq  raw/16 -  30 dB   <- entries.rsrq
+#   sp+24  u32  bits 0..7  rssi  raw/2  - 141 dBm  <- entries.rssi
+# ITS OWN SCALE: not the family's 12-bit raw/16 - 180. An unfitted scan of every
+# bit window against the adjacent 0xB17F v0x01 (whose scales rest on this modem's
+# own F3 rsrp / rssi prints) ranks these three first at r >= 0.999, and the
+# values, truncated to 0xB17F's 1/4 dB steps, reproduce it exactly on 2,886 of
+# 2,892 pairs for each field (RSRP -111.5..-88.75 dBm).
+_V2_SUBPACKET = 2
+_V2_RSRP_OFF = 16
+_V2_RSRQ_OFF = 20
+_V2_RSSI_OFF = 24
+_V2_MIN_BODY = 28         # need the full u32 at sp+24
 
 # v22 (Quectel EP06-A) — the v35/v36 carrier-header shape (EARFCN u32-low18
 # @sp+0, num_cells u16 @sp+4, per-cell array @sp+8, PCI low-9 @cell+0). Identity
@@ -893,6 +912,12 @@ _FIXED_SLOT_STRIDE = {22: 120, 35: 124, 36: 128, 40: _V40_CELL_STRIDE, 41: 140}
 # from vendor F3 (Quectel led_modem.c) or AT, not SDX55 ML1.
 _V50_SUBPACKET = 50
 _V56_SUBPACKET = 56
+# v57 (SDX62 TCL MW513U) is v56 under a new number: 16,169 records / 30 captures,
+# 16 + n x 164. PCI and EARFCN == 0xB17F on 1,199/1,199 single-cell pairs. With
+# the 0xB17F of the same cycle (within 40 ms), rsrp_avg, rsrq_avg, the
+# instantaneous rsrp and rssi are all within 1 LSB on 714 of 726; pairs further
+# apart are another cycle and disagree on every field.
+_V57_SUBPACKET = 57
 
 # v60 (SDX72 Foxconn T99W640) is the v59 family on a new chipset. All
 # 1,634 corpus records (23 sessions, 2 units, 9 cells) are 164 B = 16 + ONE
@@ -943,7 +968,7 @@ _V60_NUM_CELLS_MASK = 0x7
 #     wrong field). An unbiased 10/12-bit window scan of the whole cell puts the
 #     same windows on top for each field.
 _V66_SUBPACKET = 66
-_V59_FAMILY = frozenset({_V50_SUBPACKET, _V56_SUBPACKET, _V59_SUBPACKET,
+_V59_FAMILY = frozenset({_V50_SUBPACKET, _V56_SUBPACKET, _V57_SUBPACKET, _V59_SUBPACKET,
                          _V60_SUBPACKET, _V66_SUBPACKET})
 # The u16 at sp+4 carries v60's flag bit on both SDX72 versions.
 _MASKED_COUNT_VERSIONS = frozenset({_V60_SUBPACKET, _V66_SUBPACKET})
@@ -995,9 +1020,9 @@ _V48_SFN_OFF = 16
 # version forever: "size invariance != format invariance" — a version byte the
 # parser has never seen is NOT an invitation to guess.
 _DECODED_SUBPACKET_VERSIONS = frozenset({
-    _V3_SUBPACKET, _V6_SUBPACKET, _V18_SUBPACKET, _V22_SUBPACKET, _V35_SUBPACKET,
-    _V36_SUBPACKET, _V40_SUBPACKET, _V48_SUBPACKET, _V50_SUBPACKET,
-    _V56_SUBPACKET, _V59_SUBPACKET, _V60_SUBPACKET, _V41_SUBPACKET,
+    _V2_SUBPACKET, _V3_SUBPACKET, _V6_SUBPACKET, _V18_SUBPACKET, _V22_SUBPACKET,
+    _V35_SUBPACKET, _V36_SUBPACKET, _V40_SUBPACKET, _V48_SUBPACKET, _V50_SUBPACKET,
+    _V56_SUBPACKET, _V57_SUBPACKET, _V59_SUBPACKET, _V60_SUBPACKET, _V41_SUBPACKET,
     _V66_SUBPACKET,
 })
 
@@ -1010,8 +1035,8 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
 
 @register(LOG_LTE_ML1_SERVING_CELL_MEAS_RSP, domain="lte-signal",
     name="0xB193",
-    description="Serving cell PCI, EARFCN, RSRP, RSRQ, RSSI from the 0xB193 subpacket — outer v=1 corpus-wide; per-cell layout keyed on subpacket_version {3,6,18,22,35,36,40,41,48,50,56,59,60,66}. pci/earfcn grounded on every version; RSRP/RSRQ decoded only where an x16 fixed-point scale is grounded (v3, v6, v18, v22, v35, v36, v40, v41, v48 RSRP, v50/v56/v59/v60 — filtered on the v59 family), single-cell or serving-cell only.",
-    version=42,
+    description="Serving cell PCI, EARFCN, RSRP, RSRQ, RSSI from the 0xB193 subpacket — outer v=1 corpus-wide; per-cell layout keyed on subpacket_version {2,3,6,18,22,35,36,40,41,48,50,56,57,59,60,66}. pci/earfcn grounded on every version; RSRP/RSRQ decoded only where an x16 fixed-point scale is grounded (v2, v3, v6, v18, v22, v35, v36, v40, v41, v48 RSRP, v50/v56/v57/v59/v60 — filtered on the v59 family), single-cell or serving-cell only.",
+    version=43,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -1019,10 +1044,10 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         "Outer version 0x01 corpus-wide (359,915 records); the per-cell layout is "
         "keyed on subpacket_version, which tracks the chipset, through a closed "
         "allowlist (unknown versions emit the carrier header only). EARFCN "
-        "(carrier header, u32-low18; u16 on v3) and PCI are grounded on every "
+        "(carrier header, u32-low18; u16 on v2/v3/v6) and PCI are grounded on every "
         "version against AT+QENG / AT!LTEINFO / AT#RFSTS and co-captured, "
         "independently verified 0xB116 config_word / 0xB0C0 / 0xB192 / 0xB17F: "
-        "v3 MC7700 (2175/<pci>), v6 T77W595 MDM9625 (u16 header like v3; 2,681/2,681 == 0xB116), v18 EG25-G and EM7455 (inline serving cell), v22 "
+        "v2 UML290 MDM9600 (2,932/2,941 == 0xB17F), v3 MC7700 (2175/<pci>), v6 T77W595 MDM9625 (u16 header like v3; 2,681/2,681 == 0xB116), v18 EG25-G and EM7455 (inline serving cell), v22 "
         "EP06-A, v35 MC7411/EM7565, v36 LM960, v40 EM120R-GL/EM160R-GL, v48 "
         "RM500Q-AE/LV55 (12 B carrier header), v50 FN980, v56/v59 RM520N-GL and "
         "CFW-3212, v60 T99W640 (SDX72; 1,623/1,634 == 0xB0C0 AND 0xB116). RSRP/RSRQ are x16 fixed-point (raw/16-180 dBm, raw/16-30 dB) "
@@ -1037,6 +1062,8 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         "own F3 lmtsmgr_cmd.c:1932 rx_power_rsrp median +0.04 dB); v36 (cell+20 / cell+36; 45 dB drive sweep, own-F3 "
         "tick-paired max error 0.032 dB, AT#LAPS -0.31/+0.05 dB, TS 36.214 "
         "closure onto N_RB 100.0/50.1, reconfirmed on a newer firmware build); "
+        "v2 MDM9600 UML290 (own scales, raw/16-141 dBm; exact vs adjacent 0xB17F 2,886/2,892); "
+        "v57 SDX62 MW513U (v56 layout; same-cycle 0xB17F within 1 LSB 714/726); "
         "v3 MDM9200 MC7700/C505 (v6 offsets; bit-exact vs same-cycle 0xB17F 786/786, own F3 lte_ml1_md.c:3241 used-Rx within 0.061 dB 59/59 tick-exact); "
         "v6 (sp+24 best-Rx RSRP / sp+32 RSRQ; rx0 @sp+16 == own F3 ant_switch.c:2766 Filtered RSRP0 within 1/32 dB on 281/281 over 32.75 dB, same-cycle 0xB196 within 1 LSB); "
         "v40 (fixed 4x132 B array; cell+36 / cell+48 b20..31 within 1 LSB / "
@@ -1071,6 +1098,7 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         "version": {"enum": [1]},
         # 608 = the 4-cell v59 size class (267 records in one RM520N-GL
         # correlate capture; serving + 3 neighbours at 148 B stride).
+        # 72 = v2 (MDM9600 UML290); 508 = the v57 THREE-cell class (16 + 3 x 164).
         # 84 = v3 (MDM9200 MC7700); 180 = the v50/v56 single-cell class.
         # 344 = the v56 TWO-cell class (16 + 2 x 164; 82 records: Inseego M3100
         # + RM520N-GL — the same v56 stride as its 180 B single-cell form).
@@ -1083,8 +1111,8 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         # short-record guard returns None for it. A truncation is
         # not a size class; adding it would whitelist the damage.
         "payload_size": {
-            "enum": [84, 100, 160, 164, 180, 300, 312, 344, 440, 460, 496, 512,
-                     528, 544, 576, 580, 608, 304, 448],
+            "enum": [72, 84, 100, 160, 164, 180, 300, 312, 344, 440, 460, 496, 512,
+                     508, 528, 544, 576, 580, 608, 304, 448],
         },
         # subpacket_version — THE structural discriminator (it tracks the
         # chipset). Corpus-attested set (full walk of 807 captures / 482 with
@@ -1102,7 +1130,9 @@ _DECODED_SUBPACKET_VERSIONS = frozenset({
         # + v6: MDM9625 T77W595, 2,687 records, 84 B; v3 small-header family.
         # + v41: SDX50M+SM8150 Inseego M1000, 555 records, 576 B; v35 +4 B.
         # + v66: SDX72 Inseego FX4200, 33,702 records, 160/304/448 B; v59 family, 144 B cell.
-        "subpacket_version": {"enum": [3, 6, 18, 22, 35, 36, 40, 41, 48, 50, 56, 59, 60, 66]},
+        # + v2 (MDM9600 UML290, 2,941 records, 72 B; 4 B header, own scales).
+        # + v57: SDX62 MW513U, 16,169 records, 180/344/508 B; v56's layout.
+        "subpacket_version": {"enum": [2, 3, 6, 18, 22, 35, 36, 40, 41, 48, 50, 56, 57, 59, 60, 66]},
     },
     # F3-sweep layout axis: byte 0 is 0x01 on every record, so the
     # unit of F3 work is (0xB193, v0x01, sp.vN) per subpacket_version.
@@ -1166,6 +1196,40 @@ def parse_0xb193(
     # is refused, and surplus past the declared size is trailing (never a cell).
     sp = data[_SUBPACKET_DATA_OFFSET:]
     body_len = subpacket_size - _SUBPACKET_HDR_OFFSET
+
+    # --- v2 (MDM9600) — the 4-byte carrier header, its own signal scales ---
+    if subpacket_version == _V2_SUBPACKET:
+        if body_len < _V2_MIN_BODY:
+            return None
+        v2_earfcn, v2_pci = unpack_from('<HH', sp, 0)
+        v2_entries: list[LteMl1ServingCellMeasEntry] = []
+        if v2_pci <= 503:
+            rsrp_raw = unpack_from('<I', sp, _V2_RSRP_OFF)[0] & 0x7FF
+            rsrq_raw = unpack_from('<I', sp, _V2_RSRQ_OFF)[0] & 0x1FF
+            rssi_raw = unpack_from('<I', sp, _V2_RSSI_OFF)[0] & 0xFF
+            v2_rsrp = round(rsrp_raw / 16.0 - 141.0, 2) if rsrp_raw else None
+            v2_rsrq = round(rsrq_raw / 16.0 - 30.0, 2) if rsrq_raw else None
+            v2_rssi = rssi_raw / 2.0 - 141.0 if rssi_raw else None
+            # The main path's plausibility gates; identity always survives.
+            if v2_rsrp is not None and not (-140.0 <= v2_rsrp <= -30.0):
+                v2_rsrp = None
+            if v2_rssi is not None and not (-110.0 <= v2_rssi <= -20.0):
+                v2_rssi = None
+            v2_entries.append(LteMl1ServingCellMeasEntry(
+                pci=v2_pci, earfcn=v2_earfcn, rsrp=v2_rsrp, rsrq=v2_rsrq,
+                rssi=v2_rssi, pci_word=v2_pci,
+            ))
+        return Diag0xB193(
+            log_time=log_time,
+            version=version,
+            subpacket_version=subpacket_version,
+            counter=counter,
+            earfcn=v2_earfcn,
+            num_cells=len(v2_entries),
+            payload_size=len(data),
+            entries=v2_entries,
+            **raw,
+        )
 
     # --- v3 (MDM9200) / v6 (MDM9625) — the 4-byte carrier header ----------
     # Read BEFORE the u32 path: their EARFCN is a u16 @sp+0, so the u32-low18
@@ -1393,7 +1457,7 @@ def parse_0xb193(
                 # (and sets bit15), grounded against same-tick 0xB17F. So does
                 # v66: single-cell grounded over 45 dB; its multi-cell
                 # records keep the identity-only gate below.
-                # v50/v56: bit15 is NOT a serving flag here (v50's AT-matched
+                # v50/v56/v57: bit15 is NOT a serving flag here (v50's AT-matched
                 # serving cell has bit15=0 on all 1,408 grounded records), so the
                 # v59 neighbour gate must not be applied. Every corpus v50/v56
                 # record is single-cell, and that one cell IS the serving cell

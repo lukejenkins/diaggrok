@@ -1,303 +1,285 @@
-"""GLONASS RF bandpass status parser (0x1646).
+"""TCXO-manager rotator (RGS) retrieval log parser (0x1646).
 
-The record layout below is established, but the GLONASS-bandpass field names
-are legacy: F3 shows the slots carry TCXO-manager temperature / rotator
-samples (see "F3 grounding" at the end). The field names are kept for
-compatibility.
+Each record is a batch of ten retrievals from the modem's TCXO manager: the
+crystal temperature, the rotator value (the crystal's frequency error) handed
+back to the caller, and which client asked. It is emitted whenever ten
+retrievals have accumulated, with or without a GNSS session.
 
-Observed across **13 modem families spanning 5+ chipset generations**
-(MDM9x07, MDM9x40, MDM9x50, SDX20, SDX55, SDX62) — one of the most
-broadly-attested GNSS log codes in the corpus (~30,000 records).
+The code used to be labelled a GLONASS RF bandpass report. That reading is
+refuted: the slot values equal the TCXO manager's own debug prints.
 
-## Cross-generation size split
-
-| Modems / chipset                                          | `version` | Payload |
-|-----------------------------------------------------------|-----------|---------|
-| MC7455 (MDM9x40)                                          | `0x02`    | 445 B   |
-| EM9190/EM7511/EG25-G/EP06A/EG18NA/RM500Q/RM520N/FN980/    |           |         |
-| LM960/SIM7600/EG12-GT/LV55                                | `0x03`    | 449 B   |
-
-Both variants share an identical 13-byte fixed header AND a 9-element
-slot array of 44-byte slots. The 4-byte v2→v3 size delta lives in the
-trailer (36 B v2 / 40 B v3) — slot stride invariant across versions.
-
-## The slot INTERNAL layout is NOT version-invariant
-
-While the slot stride is 44 B in both versions, the bytes inside the slot
-are **shifted by 4 bytes around the marker** between v2 and v3. The v3
-i16/u16 slot layout does NOT apply to v2.
-
-**Verified by aligning the `0d 0d 01 00`-family marker across all 4
-fixtures** (a single-byte distribution scan does not surface this; it
-needs aligned multi-byte patterns):
-
-| Fixture                | size | marker offsets (within record) | inter-marker stride | first-marker slot offset |
-|------------------------|-----:|--------------------------------|---------------------|--------------------------|
-| eg25g_mdm9x07 (v3)     | 449  | 45,89,...,441 (10 hits)         | 44                  | +32                      |
-| mc7455_mdm9x40 (v2)    | 445  | 41,85,...,437 (10 hits)         | 44                  | +28                      |
-
-The em9190 and rm520ngl v3 fixtures show 1 and 0 marker hits
-respectively because their slot+33 byte is `0x11` not `0x0d` — but the
-slot+32 byte is uniformly populated and the slot+34..+35 = `01 00` tail
-is invariant on v3. The em9190 + rm520 results don't contradict the
-layout, they just have a different slot_marker high byte.
-
-Concrete v2 vs v3 alignment of slot[0] (eg25g v3 + mc7455 v2 dump):
+## Framing
 
 ```
-v3 eg25g  +0..+3:  54 6f 00 00     u16 metric_a, +0x00 pad, +0x00 state_flag
-v2 mc7455 +0..+3:  00 00 00 80     u32 sentinel low (NO metric_a/flag here)
-
-v3 eg25g  +4..+7:  00 00 00 80     u32 sentinel = 0x80000000
-v2 mc7455 +4..+7:  00 02 00 00     u32 const1   = 0x00000200  ← v3 const1 lives here on v2
-
-v3 eg25g  +8..+11: 00 02 00 00     u32 const1   = 0x00000200
-v2 mc7455 +8..+11: 00 00 00 00     u32 reserved zero          ← v3 reserved zero lives here on v2
-
-v3 eg25g  +16..+19: 7b 06 00 00    i16 rf_metric_1 + 2-byte sign-ext
-v2 mc7455 +12..+15: 75 07 00 00    i16 rf_metric_1 + 2-byte sign-ext  ← shifted -4
-
-v3 eg25g  +32..+35: 0d 0d 01 00    u32 slot_marker
-v2 mc7455 +28..+31: 0d 0d 01 00    u32 slot_marker  ← shifted -4
-
-v3 eg25g  +40..+43: 2b 7f 11 00    u32 final_metric (4 bytes)
-v2 mc7455 +36..+43: 76 05 07 57    u32 flags2  ← v3 dropped these 4 bytes
-                    3d 66 00 00    u32 final_metric
-
-v2 has TWO u32 values in the post-flags region (8 bytes); v3 has ONE
-(4 bytes). That's where v3 saved 4 bytes per slot — but the savings are
-spent again in the trailer (40 B v3 vs 36 B v2). Net per-slot delta is
-0; payload delta of +4 lives entirely in the trailer.
++0  u8   version
++1  u8   subtype       selects the slot layout (1 or 2)
++2  u16  record_counter
++4  u8   slot_count    10 in every record seen
++5  u32  timestamp_ms  v3 only: uptime in ms when the record was written
+then slot_count identical slots, to the last byte of the record
 ```
 
-Size invariance is not format invariance: matching slot stride does NOT
-imply matching slot internal layout. v2 and v3 are decoded by different
-code paths.
+| version | subtype | header | slot | record |
+|---------|---------|-------:|-----:|-------:|
+| `0x01`  | 1       |  5 B   | 42 B |  425 B |
+| `0x02`  | 1       |  5 B   | 44 B |  445 B |
+| `0x02`  | 2       |  5 B   | 50 B |  505 B |
+| `0x03`  | 1       |  9 B   | 44 B |  449 B |
+| `0x03`  | 2       |  9 B   | 50 B |  509 B |
 
-## Known structure (header invariants verified across 5 chipset families)
+The v2 and v3 slots are the same; only the header differs. Parser versions up
+to 7 read a 13-byte header, nine slots and a trailer that "contained a tenth
+marker". That slot origin was wrong (by 4 bytes on v3, 8 on v2), which is
+also why v2 appeared to have a shifted slot without a temperature.
 
-- `byte[0]`     = `version` — `0x02` on MDM9x40, `0x03` on MDM9x07+SDX2x/5x/6x.
-- `byte[1]`     = `0x01` constant — subtype / report-class selector.
-- `byte[2:4]`   = u16 record counter (per-record monotonic per chipset).
-- `byte[4]`     = `0x0a` constant — marker / format tag.
-- `byte[5:9]`   = u32 timestamp_a — **1 ms (1 kHz) monotonic system tick**.
-  Cadence sweep: linear in record ts64 at R²=1.0, Δts64/Δtick == 52428.8 ==
-  exactly 1 ms (ts64 unit 1/52428800 s), cross-chipset (LV55 SDX55 + CFW3212 SDX62).
-  This is why the code carries `timebase_roles=("metronome",)`.
-- `byte[9:13]`  = u32 timestamp_b — paired tick value (correlated with _a).
-
-## v3 slot layout (44 B — 9 slots × 3 chipsets verified)
+## Slot
 
 ```
-+0..+1   : u16   metric_a       (e.g. EP06A=23100, EM9190=32584)
-+2       : u8    pad            (0x00 corpus-wide)
-+3       : u8    state_flag     (0x00 91.8% / 0x80 8.2% — per-record state discriminator)
-+4..+7   : u32   sentinel       (0x80000000 constant)
-+8..+11  : u32   const1         (0x00000200 = 512 — coefficient base)
-+12..+15 : u32   reserved_zero
-+16..+17 : i16   rf_metric_1    (range -32768..+32767)
-+18..+19 : pad   sign-ext of rf_metric_1 (0x00 0x00 if positive, 0xff 0xff if negative)
-+20..+21 : i16   rf_metric_2    (paired with _1, often within ±20 LSB)
-+22..+23 : pad   sign-ext of rf_metric_2
-+24..+25 : i16   rf_metric_3
-+26..+27 : pad   sign-ext of rf_metric_3
-+28..+31 : u32   reserved_zero_2 (0x00000000 typically; 0xffffffff sentinel on rm520)
-+32..+35 : u32   slot_marker    (0x0001 0d 0d / 0x0001 0d 11 — varies, +33..+35 = 0d 01 00)
-+36..+39 : u32   flags
-+40..+43 : u32   final_metric
+sub 1  sub 2
+ +0     +0    u32  timestamp        v3: ms of uptime; v1/v2: whole seconds
+ +4     +4    i32  xo_temp_mdegc    crystal temperature, 0.001 degC
+ +8     +8    i32  pmic_temp_mdegc  PMIC temperature, 0.001 degC; 0x80000000 = none
+ +12    +12   u32  rot_uncertainty  2^-10 ppm
+ +16    +16   u32  raw_16           0, rarely 0xFFFFFFFF
+ +20    +20   i32  wwan_curve_rot   WWAN calibration curve at xo_temp, 2^-10 ppm
+ +24    +24   i32  curve_2_rot      second calibration curve at xo_temp, 2^-10 ppm
+ -      +28   u32  raw_28           0, 5718 or 7168
+ +28    +32   i32  rot              rotator returned to the caller, 2^-10 ppm
+ +32    -     i32  rot_change       WWAN curve now minus at the last push
+ -      +36   u32  raw_36           0
+ -      +40   u32  raw_40           0
+ +36    +44   u8   system           client system id (13 most often)
+ +37    +45   u8   vco_type
+ +38    +46   u8   uncertainty_type
+ +39    +47   u8   rot_from_curve   1 = rot is wwan_curve_rot, no client
+ +40    -     u8   wwan_curve_state 0, 1, 3, 4 or 5
+ +41    -     u8   curve_2_state    same scale; both 1 = curves are equal
+ -      +48   u8   raw_48           leftover bytes, any value
+ -      +49   u8   raw_49           leftover bytes, any value
+ +42    -     i8   as_id            subscription id, -1 = none (v2/v3)
+ +43    -     u8   retrieval_api    0 direct, 1 client, 2 subscription (v2/v3)
 ```
-
-i16 sign-extension verified at 100% across **27 slot positions** (3 v3
-chipsets × 9 slots). The +3 state_flag rate (0x80 in 8.2% of records) may
-include v2 MC7455 records mis-aligned into the v3 framing; the per-version
-split is not yet measured.
-
-## v2 slot layout (44 B — shifted -4 from v3 around the marker)
-
-```
-+0..+3   : u32   sentinel       (0x80000000 — v3's at +4)
-+4..+7   : u32   const1         (0x00000200 — v3's at +8)
-+8..+11  : u32   reserved_zero  (v3's at +12)
-+12..+13 : i16   rf_metric_1
-+14..+15 : pad   sign-ext
-+16..+17 : i16   rf_metric_2
-+18..+19 : pad   sign-ext
-+20..+21 : i16   rf_metric_3
-+22..+23 : pad   sign-ext
-+24..+27 : u32   reserved_zero_2
-+28..+31 : u32   slot_marker
-+32..+35 : u32   flags
-+36..+39 : u32   flags2         (v3 dropped these 4 bytes)
-+40..+43 : u32   final_metric
-```
-
-i16 sign-extension verified at 100% across 9 slot positions on the v2
-MC7455 fixture. Note v2 has NO equivalent of v3's metric_a / state_flag at
-slot start — those fields appear to be v3-only additions.
-
-## Open questions
-
-- Per-slot identity — what distinguishes the 9 slots? Slot internals match
-  closely across slots within a chipset (e.g. eg25g rf_metric_1 ranges
-  +1659..+1660 across all 9 slots).
-- Trailer layout (36 B on v2 / 40 B on v3) — contains a 10th marker
-  pattern at trailer+28 (v2) / trailer+32 (v3), suggesting it may be a
-  smaller "10th slot" with a vestigial structure.
-- Why 9 slots: 9 is a fixed configuration constant. An LG290P reference
-  sees 3-6 GLONASS PRNs in stationary captures while the modem always
-  emits exactly 9 slots, so the slot count does not track visible SVs.
-
-## Test fixtures
-
-449 B v3 records from EM9190 (Sierra SDX55), EG25-G (Quectel MDM9x07) and
-RM520N-GL (Quectel SDX62), plus a **445 B v2** record from MC7455 (Sierra
-MDM9x40).
 
 ## F3 grounding
 
-v0x02 and v0x03 both: layout right, semantics of the legacy names wrong.
-v0x03 ``slots[].metric_a`` equals the ``tcxomgr_rot_client_handling.c`` XO
-``Temp`` and ``rf_metric_1`` / ``rf_metric_3`` equal its ``Rot`` on
-6,670/7,928 records with such a print nearby (21 captures); v0x02
-``rf_metric_3`` equals the ``$PQME1`` XO-rot field (205/240) and ``flags2``
-/ ``timestamp_a`` equal the ``gpstask.c`` session timestamp (107/241,
-EM7455). The slots are TCXO-manager temperature / rotator samples, not
-GLONASS RF bandpass or per-FCN state, consistent with the alias
-``LOG_TCXOMGR_RGS_RETRIEVAL_LOG``.
+Slots were joined to the TCXO manager's prints (``Temp``, ``Rot``, ``VCO
+Type``, ``Uncertainty``, ``system``, ``AS_ID``) within 1.5 ms, on twelve
+captures.
 
-Log name: LOG_WCDMA_RLC_CONFIG
-Also known as: LOG_TCXOMGR_RGS_RETRIEVAL_LOG
+- v3 subtype 1: on every slot with ``retrieval_api`` 1 and a
+  ``tcxomgr_get_client_rgs`` print beside it, all six printed values
+  (temperature, ``rot``, ``vco_type``, ``uncertainty_type``, ``system``,
+  ``as_id``) are equal: 10,860/10,860 slots over nine captures. Paired with a
+  randomly chosen other slot, 38 match.
+- v3 subtype 2, ``Retrieve RGS``: temperature 954/954 (580 distinct), ``rot``
+  954/954 (467 distinct). ``rot_uncertainty`` equals the ``unc`` of ``Retrieve
+  aging RGS`` on 954/954, though with only 6 distinct values.
+- v1: the ``(Temp, Rot, VCO Type, Uncertainty, system)`` tuple of a print
+  equals a slot on 286/290 slots of two captures (60 distinct pairs);
+  temperature with a shuffled ``rot`` matches 16 times.
+- v2, both subtypes: ``(Temp, Rot)`` equals a print on 180/180 slots;
+  shuffled, 6.
+- ``pmic_temp_mdegc`` equals ``temp_pmic`` of the ``update RGS`` print on
+  177/183 slots, 13 distinct values.
+- ``retrieval_api`` is 0, 1 or 2 according to which of the three functions
+  printed the matching values.
+
+## Calibration curves
+
+The TCXO manager holds the crystal's frequency error as a function of
+temperature, and each slot carries two such curves evaluated at the slot's
+own temperature. The counts below are for v3 subtype 1 unless stated.
+
+- The debug print ``freq_err / ft_uncertainty / temp / ... / state`` gives one
+  of the two curve values. Joined to a slot of equal temperature within 2 s,
+  it equals ``wwan_curve_rot`` on 1,646/1,646 prints of one FX3100 capture
+  (of 1,714; 19 with the slots shuffled) and ``curve_2_rot`` on 557/557 prints
+  of three R562L5 captures (of 705; 16 shuffled). The prints left out have no
+  slot at their temperature. The printed ``state`` is always 3, as is the
+  state byte of the curve that matched; only the FX3100 slots (states 3 and 1)
+  can tell the two bytes apart.
+- ``wwan_curve_rot`` is the WWAN curve. It steps, by one unit, in six captures,
+  each time at an ``Attempting WWAN field Cal`` print whose calibration
+  completed (6 of 9 completed attempts, 0 of 17 rejected ones that can be
+  checked), with the sign
+  of the printed C0 change on the five that print one. ``curve_2_rot`` does
+  not move there.
+- ``curve_2_rot`` is probably the GPS curve, the only other one the firmware
+  names, but none of the captures searched holds a completed GPS
+  calibration, so the field keeps a neutral name. It is updated on its own:
+  one RM500Q capture, which has no debug prints, shows three steps of -1
+  about 30 s apart in which ``wwan_curve_rot`` does not move.
+- While both states are 1 the two curves are equal: 23,682/23,682 slots, and
+  45,090/45,090 on v2. With any other pair they normally differ, though 1,076
+  slots still have equal values. One state at 1 is not enough.
+- Every slot with ``system`` 0 has ``rot`` equal to ``wwan_curve_rot``: no
+  client value stands behind it. ``rot_from_curve`` 1 occurs only there, but
+  some MDM9250 and Wistron 81UMV91 builds leave the flag at 0 on such slots,
+  so test ``system`` as well. All v3 subtype 2 slots seen have ``system`` 0.
+- ``rot_change`` is the shift of the WWAN curve since the last ``update RGS``
+  print of the same system, so ``rot`` is the last pushed value corrected for
+  the temperature change since. With a print accepted up to 1 ms after the
+  slot (the slot clock is in whole ms) this holds on 7,265/7,678 slots where
+  either curve shifted (752 shuffled). Of the 413 misses, 292 are in one
+  RM520N capture that also lacks many retrieval prints; without it,
+  6,750/6,871. Where the two shifts differ, 3,386 slots then follow the WWAN
+  curve and 3 the second one.
+- On slots with a client, ``rot_uncertainty`` depends on
+  ``wwan_curve_state``. In state 1 it is 512 (22,298/22,582; v2
+  44,833/44,833). In states 0, 3 and 4 it is 512 + |rot - wwan_curve_rot| on
+  about 98% of the slots (v2 57,030/57,030). In state 5 (2,066/7,920) and on
+  v1 (68/289) that mostly fails, and it never holds with ``system`` 0.
+
+## Unit
+
+One unit is 2^-10 ppm of the crystal frequency. The WCDMA print ``Rot from
+RGS`` gives the negated rotator in Hz together with the carrier it was
+computed for: Hz * 1024 / MHz is an integer on 6,088/6,088 prints (nine
+captures, 1,153 carriers from 871 to 2168 MHz; 305 when read as parts per
+billion) and equals minus the ``rot`` of an adjacent slot within one unit on
+5,862 (116 shuffled). The LTE frequency-control print, also negated, agrees:
+the ratio is the serving downlink carrier on 676/677 prints of one capture.
+WCDMA format strings in the firmware name the unit, though no such print was
+captured.
+
+This was measured on ``rot`` in v3 subtype 1. The other layouts share the
+slot fields, and the curves, ``rot_change`` and ``rot_uncertainty`` are sums
+and differences of ``rot`` values, so the unit is carried over to them.
+
+The GNSS engine converts with 1540/1024 Hz per unit, 2.25% below what this
+unit gives at GPS L1. The reason is not known.
+
+## Open questions
+
+- Whether ``curve_2_rot`` belongs to GPS.
+- What selects the curve in the ``freq_err`` print: the build, or
+  ``curve_2_state`` (1 on the FX3100, 3 on the R562L5).
+- What tells the states 0, 3, 4 and 5 apart.
+- ``raw_28``.
+- ``as_id`` holds leftover bytes when ``retrieval_api`` is 0.
+- On some builds a slot has ``system`` 0 while the ``Retrieve RGS`` print
+  beside it says 13 or 17.
+- Whether byte 1 is a layout selector or a count that adds 6 bytes per slot;
+  only 1 and 2 have been seen.
+
+Log name: LOG_TCXOMGR_RGS_RETRIEVAL_LOG
+Also seen applied to this code, but belonging to a different log: LOG_WCDMA_RLC_CONFIG
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from struct import unpack_from
 from typing import Any
 
 from diaggrok.registry import register
 
 
-LOG_GNSS_ME_RF_GLO_BP = 0x1646
+LOG_TCXOMGR_RGS_RETRIEVAL_LOG = 0x1646
 
+# (version, subtype) -> (header bytes, slot bytes)
+_LAYOUTS = {
+    (1, 1): (5, 42),
+    (2, 1): (5, 44),
+    (2, 2): (5, 50),
+    (3, 1): (9, 44),
+    (3, 2): (9, 50),
+}
 
-# Body-layout constants
-HEADER_BYTES = 13              # fixed packet header through timestamp_b
-SLOT_COUNT = 9                 # constant across v2 + v3
-SLOT_STRIDE = 44               # per-slot bytes
-SLOT_ARRAY_BYTES = SLOT_COUNT * SLOT_STRIDE  # 396
-# Trailer = payload - HEADER_BYTES - SLOT_ARRAY_BYTES = 36 (v2) / 40 (v3).
+_TEMP_NONE = -0x80000000
+
+_RETRIEVAL_APIS = {0: 'direct', 1: 'client', 2: 'subscription'}
 
 
 @dataclass
-class GnssRfGloBpSlot:
-    """One of 9 GLONASS RF filter-bank slots inside a 0x1646 record.
+class TcxoRgsSlot:
+    """One retrieval of the crystal's temperature and rotator value."""
+    index: int
+    timestamp: int                 # v3: uptime ms; v1/v2: whole seconds
+    xo_temp_mdegc: int
+    pmic_temp_mdegc: int | None    # None when the record carries 0x80000000
+    rot_uncertainty: int           # 2^-10 ppm, like every rot field
+    raw_16: int
+    wwan_curve_rot: int            # WWAN calibration curve at xo_temp
+    curve_2_rot: int               # second calibration curve at xo_temp
+    rot: int                       # value returned to the caller
+    rot_change: int | None         # subtype 1 only
+    system: int
+    vco_type: int
+    uncertainty_type: int
+    rot_from_curve: int            # 1: rot is wwan_curve_rot
+    wwan_curve_state: int | None = None  # subtype 1 only
+    curve_2_state: int | None = None     # subtype 1 only
+    as_id: int | None = None          # v2/v3 subtype 1 only
+    retrieval_api: int | None = None  # v2/v3 subtype 1 only
+    raw_28: int | None = None         # subtype 2 only
+    raw_36: int | None = None         # subtype 2 only
+    raw_40: int | None = None         # subtype 2 only
+    raw_48: int | None = None         # subtype 2 only
+    raw_49: int | None = None         # subtype 2 only
 
-    Both v2 and v3 slots are 44 B but their internal layouts differ by a
-    4-byte shift around the slot_marker (see module docstring). Fields
-    that are v3-only (metric_a, state_flag) are populated as None on v2.
-    """
-    index: int                 # 0..8
-    # v3-only fields (None on v2)
-    metric_a: int | None       # u16 at v3+0..+1; absent on v2
-    state_flag: int | None     # u8 at v3+3 (0x00 / 0x80); absent on v2
-    # Shared structure (offsets differ between v2 and v3)
-    sentinel: int              # u32 = 0x80000000 typically
-    const1: int                # u32 = 0x00000200 (= 512) typically
-    reserved_zero: int         # u32 typically 0
-    rf_metric_1: int           # i16, sign-extended
-    rf_metric_2: int           # i16, sign-extended
-    rf_metric_3: int           # i16, sign-extended
-    reserved_zero_2: int       # u32 typically 0; 0xffffffff sentinel on rm520
-    slot_marker: int           # u32 (e.g. 0x00010d0d, 0x00010d11)
-    flags: int                 # u32
-    final_metric: int          # u32 (last 4 bytes of slot)
-    # v2-only field (None on v3)
-    flags2: int | None         # u32 — present only on v2 (v3 dropped these 4 bytes)
+    @property
+    def retrieval_api_name(self) -> str | None:
+        """Which retrieval function filled the slot, or None if unknown."""
+        if self.retrieval_api is None:
+            return None
+        return _RETRIEVAL_APIS.get(self.retrieval_api)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            'index': self.index,
-            'metric_a': self.metric_a,
-            'state_flag': self.state_flag,
-            'sentinel': self.sentinel,
-            'const1': self.const1,
-            'reserved_zero': self.reserved_zero,
-            'rf_metric_1': self.rf_metric_1,
-            'rf_metric_2': self.rf_metric_2,
-            'rf_metric_3': self.rf_metric_3,
-            'reserved_zero_2': self.reserved_zero_2,
-            'slot_marker': self.slot_marker,
-            'flags': self.flags,
-            'final_metric': self.final_metric,
-            'flags2': self.flags2,
-        }
+        return {**asdict(self), 'retrieval_api_name': self.retrieval_api_name}
 
 
-def _decode_slot_v3(slot_bytes: bytes, slot_index: int) -> GnssRfGloBpSlot:
-    """Decode a v3 (449B record) slot — i16/u16 layout."""
-    return GnssRfGloBpSlot(
-        index=slot_index,
-        metric_a=unpack_from('<H', slot_bytes, 0)[0],
-        state_flag=slot_bytes[3],
-        sentinel=unpack_from('<I', slot_bytes, 4)[0],
-        const1=unpack_from('<I', slot_bytes, 8)[0],
-        reserved_zero=unpack_from('<I', slot_bytes, 12)[0],
-        rf_metric_1=unpack_from('<h', slot_bytes, 16)[0],
-        rf_metric_2=unpack_from('<h', slot_bytes, 20)[0],
-        rf_metric_3=unpack_from('<h', slot_bytes, 24)[0],
-        reserved_zero_2=unpack_from('<I', slot_bytes, 28)[0],
-        slot_marker=unpack_from('<I', slot_bytes, 32)[0],
-        flags=unpack_from('<I', slot_bytes, 36)[0],
-        final_metric=unpack_from('<I', slot_bytes, 40)[0],
-        flags2=None,
+def _decode_slot(data: bytes, start: int, index: int, version: int,
+                 subtype: int) -> TcxoRgsSlot:
+    timestamp, xo_temp, pmic_temp, uncertainty, raw_16, wwan_curve, curve_2 = (
+        unpack_from('<IiiIIii', data, start))
+    common = dict(
+        index=index,
+        timestamp=timestamp,
+        xo_temp_mdegc=xo_temp,
+        pmic_temp_mdegc=None if pmic_temp == _TEMP_NONE else pmic_temp,
+        rot_uncertainty=uncertainty,
+        raw_16=raw_16,
+        wwan_curve_rot=wwan_curve,
+        curve_2_rot=curve_2,
     )
-
-
-def _decode_slot_v2(slot_bytes: bytes, slot_index: int) -> GnssRfGloBpSlot:
-    """Decode a v2 (445B record) slot — shifted -4 from v3 around the marker."""
-    return GnssRfGloBpSlot(
-        index=slot_index,
-        metric_a=None,
-        state_flag=None,
-        sentinel=unpack_from('<I', slot_bytes, 0)[0],
-        const1=unpack_from('<I', slot_bytes, 4)[0],
-        reserved_zero=unpack_from('<I', slot_bytes, 8)[0],
-        rf_metric_1=unpack_from('<h', slot_bytes, 12)[0],
-        rf_metric_2=unpack_from('<h', slot_bytes, 16)[0],
-        rf_metric_3=unpack_from('<h', slot_bytes, 20)[0],
-        reserved_zero_2=unpack_from('<I', slot_bytes, 24)[0],
-        slot_marker=unpack_from('<I', slot_bytes, 28)[0],
-        flags=unpack_from('<I', slot_bytes, 32)[0],
-        flags2=unpack_from('<I', slot_bytes, 36)[0],
-        final_metric=unpack_from('<I', slot_bytes, 40)[0],
+    if subtype == 1:
+        rot, common['rot_change'] = unpack_from('<ii', data, start + 28)
+        tail = start + 36
+        common['wwan_curve_state'], common['curve_2_state'] = data[tail + 4:tail + 6]
+        if version > 1:
+            common['as_id'], common['retrieval_api'] = unpack_from('<bB', data, tail + 6)
+    else:
+        common['raw_28'], rot, common['raw_36'], common['raw_40'] = (
+            unpack_from('<IiII', data, start + 28))
+        common['rot_change'] = None
+        tail = start + 44
+        common['raw_48'], common['raw_49'] = data[tail + 4:tail + 6]
+    system, vco_type, uncertainty_type, rot_from_curve = data[tail:tail + 4]
+    return TcxoRgsSlot(
+        rot=rot,
+        system=system,
+        vco_type=vco_type,
+        uncertainty_type=uncertainty_type,
+        rot_from_curve=rot_from_curve,
+        **common,
     )
 
 
 @dataclass
 class Diag0x1646:
-    """GLONASS RF bandpass status (0x1646) — v3 slot internals decoded.
-
-    Header fields + 9 decoded slots (v2 or v3 layout per ``size_variant``).
-    Per-slot semantic identity (which slot ↔ which GLONASS FCN / RF
-    chain) and trailer layout remain open.
-    """
+    """A batch of TCXO-manager rotator retrievals (0x1646)."""
     log_time: int
-    version: int               # 0x02 (MDM9x40) or 0x03 (MDM9x07+SDX2x/5x/6x)
-    subtype: int               # 0x01 = documented 445/449 B layout; 0x02 = 505/509 B layout (not yet decoded)
-    record_counter: int        # u16 at [2:4]
-    marker: int                # constant 0x0a at [4]
-    timestamp_a: int           # u32 at [5:9]
-    timestamp_b: int           # u32 at [9:13]
+    version: int
+    subtype: int               # slot layout: 1 or 2
+    record_counter: int
+    slot_count: int
+    timestamp_ms: int | None   # v3 only: uptime ms at record write
     payload_size: int
-    size_variant: str          # 'v2_445' | 'v3_449' | 'unknown'
-    # Body-layout fields
-    slot_count: int            # constant 9 across v2 + v3
-    slot_stride: int           # constant 44
-    trailer_size: int          # 36 (v2) or 40 (v3) — v2→v3 4B delta lives here, not in slots
-    slots: list[GnssRfGloBpSlot] = field(default_factory=list)
+    header_size: int
+    slot_stride: int
+    trailing_bytes: int        # bytes after the last slot; 0 in every record seen
+    slots: list[TcxoRgsSlot] = field(default_factory=list)
     raw: bytes = b''
-    constellation: str = 'GLONASS'
-    band: str = 'L1OF/L2OF'
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -306,143 +288,98 @@ class Diag0x1646:
             'version': self.version,
             'subtype': self.subtype,
             'record_counter': self.record_counter,
-            'marker': self.marker,
-            'timestamp_a': self.timestamp_a,
-            'timestamp_b': self.timestamp_b,
-            'payload_size': self.payload_size,
-            'size_variant': self.size_variant,
             'slot_count': self.slot_count,
+            'timestamp_ms': self.timestamp_ms,
+            'payload_size': self.payload_size,
+            'header_size': self.header_size,
             'slot_stride': self.slot_stride,
-            'trailer_size': self.trailer_size,
+            'trailing_bytes': self.trailing_bytes,
             'slots': [s.to_dict() for s in self.slots],
-            'constellation': self.constellation,
-            'band': self.band,
             'parser_status': 'partial',
             'parser_note': (
-                f'9 × 44B slots decoded ({self.size_variant} layout); '
-                'trailer + per-slot semantic identity open'
+                'all bytes framed; raw_* fields, the owner of curve_2_rot '
+                'and the meaning of the curve states are open'
             ),
         }
 
 
-# Full record size per (version, subtype byte[1]).
-#   subtype 0x01 — the documented layout: 13 B header + 9 x 44 B slots +
-#                  36 B (v2) / 40 B (v3) trailer = 445 / 449 B.
-#   subtype 0x02 — an undocumented longer layout (505 / 509 B) seen in
-#                  corpus samples (v2 + v3); its body is not yet decoded (it
-#                  falls to the 'unknown' skeleton), so its size is the
-#                  attested record size, not a decoded structure.
-# Unknown subtypes get a header-only skeleton.
-_MIN_RECORD_BYTES = {
-    (0x02, 0x01): HEADER_BYTES + SLOT_ARRAY_BYTES + 36,   # 445
-    (0x03, 0x01): HEADER_BYTES + SLOT_ARRAY_BYTES + 40,   # 449
-    (0x02, 0x02): 505,
-    (0x03, 0x02): 509,
-}
-
-
-def _classify_size(payload_size: int, version: int) -> str:
-    if version == 0x02 and payload_size == 445:
-        return 'v2_445'
-    if version == 0x03 and payload_size == 449:
-        return 'v3_449'
-    return 'unknown'
-
-
 # --- Ground-truth recipe ----------------------------------------------------
-# Hypothesis only, not yet run on hardware.
-# Target = Quectel EC25-AF (MDM9607); v=0x03 (449B) is emitted on an EC25
-# capture (211 records). A 9-slot array; per-slot identity is open, so
-# grounding is by SET / RANK correlation across slots, NOT slot[i]→specific-SV
-# value-equality.
+# The anchor is the firmware's own debug print: match (Temp, Rot) of the
+# TCXO-manager retrieval prints to (xo_temp_mdegc, rot) of a slot. A GNSS fix
+# or GLONASS reception is not needed.
 
 @register(
-    # Undomained: F3 shows TCXO-manager temperature / rotator
-    # samples, not GLONASS bandpass status, so it is not GNSS evidence.
-    LOG_GNSS_ME_RF_GLO_BP,
+    # Undomained: TCXO-manager samples are not GNSS evidence.
+    LOG_TCXOMGR_RGS_RETRIEVAL_LOG,
     name="0x1646",
-    description="GLONASS L1/L2 RF front-end + per-FCN state — header + 9-slot internals decoded (v2 + v3)",
-    version=7,
+    description=(
+        "TCXO-manager rotator (RGS) retrievals: ten slots of crystal / PMIC "
+        "temperature, rotator value, calibration curves, uncertainty and "
+        "requesting client (v1, v2, v3)"
+    ),
+    version=9,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
-    # METRONOME: the header field timestamp_a (u32 @5) is a
-    # monotonic system tick that is a clean linear function of the record ts64 —
-    # R²=1.0 with Δts64/Δtick == 52428.8 on BOTH a Wistron LV55 (SDX55) and a
-    # Casa CFW-3212 (SDX62) capture. 52428.8 ts64-units == exactly 1 ms (ts64 unit
-    # = 1/52428800 s), so timestamp_a is a 1 kHz / 1 ms hardware clock. Independent
-    # of ts64 (a separate counter, not ts64/2^k like 0xB116's), and monotonic, so it
-    # is usable for cross-file alignment, ts64 reset/gap detection, and resampling.
-    # Cadence is GNSS-engine-state-dependent (not a fixed wall-rate) → "metronome"
-    # only (NOT ts-anchor: it carries no mapping to wall/GPS time, just a tick).
+    # METRONOME: the v3 header timestamp_ms is a 1 kHz uptime counter, linear
+    # in the record ts64 (52428.8 ts64 units per tick) on every v3 build
+    # checked. It carries no mapping to wall or GPS time, so it is not a
+    # ts-anchor.
     timebase_roles=("metronome",),
     source_detail=(
-        "Structural RE across 13 modem families (MDM9x07 .. SDX62; 28,656 "
-        "records / 250 captures walked): 13 B header + 9 x 44 B slots + "
-        "36 B (v2) / 40 B (v3) trailer. The v2 (MC7455 MDM9x40) slot "
-        "internals are shifted -4 bytes from v3 around the slot_marker, with "
-        "a v2-only flags2 u32; i16 sign-extension verified at 100% across 36 "
-        "slot positions (3 v3 chipsets + 1 v2 chipset x 9 slots). timestamp_a "
-        "(u32 @5) is a 1 kHz system tick, linear in the record ts64 at "
-        "R²=1.0 on LV55 SDX55 (n=42) and CFW-3212 SDX62 (n=122), hence "
-        "timebase_roles=(metronome,); it carries no wall/GPS-time mapping. "
-        "F3 shows the slots carry TCXO-manager temperature / rotator values "
-        "(tcxomgr_rot_client_handling.c Temp/Rot), not GLONASS bandpass "
-        "state; the field names are legacy. A payload shorter than the "
-        "record its (version, subtype) declares returns None; subtype 0x02 "
-        "(505 / 509 B) and the trailer are not yet decoded."
+        "Structural RE plus F3 joins. Header (5 B on v1/v2, 9 B on v3) and "
+        "ten identical slots account for every byte of all five record "
+        "sizes (425 / 445 / 449 / 505 / 509 B). Slot temperature, rotator, "
+        "VCO type, uncertainty type, system and AS id equal the arguments of "
+        "the tcxomgr_rot_client_handling.c / tcxomgr_data.c retrieval prints "
+        "on v1, v2 and v3 (all six on 10,860/10,860 v3 client "
+        "retrievals). Calibration curves equal the tcxomgr_temp.c freq_err "
+        "print on 2,203/2,203 joined prints; rotator unit 2^-10 ppm from the "
+        "WCDMA and LTE rotator prints in Hz. timestamp_ms is a 1 kHz uptime tick, hence "
+        "timebase_roles=(metronome,). Replaces the GLONASS bandpass reading, "
+        "whose nine-slot framing started 4 (v3) or 8 (v2) bytes late."
     ),
     source_url="",
-    field_invariants={"version": {"enum": [0x02, 0x03]}},
-    # Header (8) + structural (3) + slot fields (12 distinct semantic fields
-    # multiplied by 9 slots, but counted once per unique field role) = 23 parsed.
-    # Trailer + per-slot identity still open.
-    fields_parsed=23,
-    fields_identified=25,
+    field_invariants={"version": {"enum": [1, 2, 3]}},
+    # 5 header + 22 slot fields over both slot layouts. All are exposed; those
+    # whose meaning is open are listed in the module docstring.
+    fields_parsed=27,
+    fields_identified=27,
     issues=(),
 )
 def parse_0x1646(log_time: int, data: bytes) -> Diag0x1646 | None:
-    """Parse a LOG_GNSS_ME_RF_GLO_BP (0x1646) log payload.
+    """Parse a TCXO-manager RGS retrieval (0x1646) log payload.
 
-    Returns the decoded record with all 9 slot internals when the payload
-    matches a known (size, version) profile; falls back to skeleton output
-    (empty slots list) on unknown profiles so downstream consumers never
-    see a partial-decode crash.
+    Returns None for an undeclared (version, subtype) and for a payload
+    shorter than its header and slot count require.
     """
-    if len(data) < HEADER_BYTES:
+    if len(data) < 5:
         return None
-    version = data[0]
-    if version not in (0x02, 0x03):
+    version, subtype = data[0], data[1]
+    if version not in (0x01, 0x02, 0x03):
         return None
-    payload_size = len(data)
-    # A payload shorter than the record its (version, subtype) declares is truncated -> None (registry WARN), not a
-    # silent skeleton record. See _MIN_RECORD_BYTES.
-    min_size = _MIN_RECORD_BYTES.get((version, data[1]))
-    if min_size is not None and payload_size < min_size:
+    layout = _LAYOUTS.get((version, subtype))
+    if layout is None:
         return None
-    trailer_size = max(0, payload_size - HEADER_BYTES - SLOT_ARRAY_BYTES)
-    size_variant = _classify_size(payload_size, version)
-
-    slots: list[GnssRfGloBpSlot] = []
-    if size_variant in ('v2_445', 'v3_449') and len(data) >= HEADER_BYTES + SLOT_ARRAY_BYTES:
-        decode_slot = _decode_slot_v3 if size_variant == 'v3_449' else _decode_slot_v2
-        for i in range(SLOT_COUNT):
-            start = HEADER_BYTES + i * SLOT_STRIDE
-            slots.append(decode_slot(data[start:start + SLOT_STRIDE], i))
-
+    header_size, slot_stride = layout
+    slot_count = data[4]
+    end = header_size + slot_count * slot_stride
+    if len(data) < end:
+        return None
     return Diag0x1646(
         log_time=log_time,
         version=version,
-        subtype=data[1],
+        subtype=subtype,
         record_counter=unpack_from('<H', data, 2)[0],
-        marker=data[4],
-        timestamp_a=unpack_from('<I', data, 5)[0],
-        timestamp_b=unpack_from('<I', data, 9)[0],
-        payload_size=payload_size,
-        size_variant=size_variant,
-        slot_count=SLOT_COUNT,
-        slot_stride=SLOT_STRIDE,
-        trailer_size=trailer_size,
-        slots=slots,
+        slot_count=slot_count,
+        timestamp_ms=unpack_from('<I', data, 5)[0] if version == 3 else None,
+        payload_size=len(data),
+        header_size=header_size,
+        slot_stride=slot_stride,
+        trailing_bytes=len(data) - end,
+        slots=[
+            _decode_slot(data, header_size + i * slot_stride, i, version, subtype)
+            for i in range(slot_count)
+        ],
         raw=bytes(data),
     )

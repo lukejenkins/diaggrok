@@ -1,6 +1,6 @@
 """NR5G ML1 measurement-occasion database parser (0xB8CB).
 
-Both on-wire versions carry one nested-TLV container of per-occasion
+Both on-wire versions carry one nested-TLV list of per-occasion
 entries, each stamped with an NR SFN/slot word and 24-bit USTMR (19.2 MHz)
 timestamps. Neither version carries cell identity or signal level: this
 code is not a per-cell RSRP/RSRQ/SINR table (see "No per-cell identity or
@@ -24,15 +24,25 @@ TLV header (4 bytes, little-endian u32 bitfield):
 
     bits  0..7   type   (0xFC container · 0x06/0x08/0x09 entry · 0xFE marker)
     bits  8..19  len    total TLV length INCLUDING this header
-    bits 20..31  tag    small per-TLV qualifier
+    bits 20..31  tag    length of the TLV before this one, in u32 words (1
+                        after the container header): a back-link
 
-The record is exactly one 0xFC container spanning the rest of the payload
-(byte 4 is the container type 0xFC and bytes 5..6 its length; this is not
-a ``config_id`` field). Its children are a flat run of entries interleaved
-with 4-byte 0xFE markers (0xFE tag 0xB after a 0x08 entry, 0x7 after a
-0x06 entry, 0x1/0xA closing the record). The 16-byte idle sentinel
+Except for the spill form below, the record is exactly one 0xFC container
+spanning the rest of the payload (byte 4 is the container type 0xFC and
+bytes 5..6 its length; this is not a ``config_id`` field).
+Its children are a flat run of entries interleaved with 4-byte 0xFE markers
+(tag 0xB after a 0x08 entry, 0xA after a 0x09 entry, 0x7 after a 0x06 entry,
+0x1 after another marker). The 16-byte idle sentinel
 ``02000000 fc0c0000 fe041000 fe041000`` is a container holding just two
 markers.
+
+Spill form (v0x02, 2,056 B): no container. One 0xFD TLV leads a flat run of
+the same entries and markers that ends at the end of the payload with a marker.
+All 21 such records found (RM500Q and R500L5, both SDX55) decode this way
+. The lead is the cut-off tail of earlier data and is not decoded: only
+its length is reported, as ``spill_lead_len``, and ``container_len`` /
+``container_tag`` are 0. The framing is shared with 0xB8C5, 0xB8C8 and 0xB8C9
+(see ``_nr5g_fw_tlv.py``).
 
 Entry body (offsets relative to the end of the 4-byte TLV header):
 
@@ -71,17 +81,15 @@ Grounding (F3-grounded on v0x02 and v0x00):
 * v0x00 clock: the same 24-bit counters advance at 19.26 MHz (RM520N-GL)
   and 19.23 MHz (M3100) over short consecutive-record pairs, i.e. 19.2 MHz
   within the ±0.7 ms log-time jitter.
-* TLV tree, corpus-wide (all 165 captures carrying the code, decoded with
-  this parser via ``diaggrok.parse``): v0x02 2,454,292 / 2,454,386 parse
-  (155 captures), v0x00 162,005 / 162,006 (9 captures). Rejects:
-  20 records of a 2,056 B form whose top TLV is 0xFD (not 0xFC) on 6
-  RM500Q captures, with an entry body following the 4-byte header (likely
-  a buffer-capped spill; returned as None, layout not yet decoded); 75
-  container/payload length mismatches from a merged multi-modem UDP stress
-  capture (misframes, including the code's only byte0=0x10 record); 1
-  truncated 239 B M2000 frame. slot ∈ 0..19 and USTMR < 2^24 hold on every
-  one of the 8.77 M timed entries but one. One 992-record EM9190 capture
-  could not be replayed and is not counted.
+* TLV tree, corpus-wide (all 165 captures carrying the code, decoded with this
+  parser via ``diaggrok.parse``): v0x02 2,454,292 / 2,454,386 parse (155
+  captures), v0x00 162,005 / 162,006 (9 captures). Rejects: 20 records of the
+  spill form on 6 RM500Q captures, which that walk did not decode and this
+  parser does; 75 container/payload length mismatches from a merged
+  multi-modem UDP stress capture (misframes, including the code's only
+  byte0=0x10 record); 1 truncated 239 B M2000 frame. slot ∈ 0..19 and USTMR <
+  2^24 hold on every one of the 8.77 M timed entries but one. One 992-record
+  EM9190 capture could not be replayed and is not counted.
 * No per-cell identity or signal: no v0x02 record of the RXM-G1 capture
   carries the F3-witnessed serving PCI <pci> or NR-ARFCN 521310 (2
   coincidental u16 hits in 11,335 records). The continuously varying
@@ -108,25 +116,18 @@ from dataclasses import dataclass, field
 from struct import unpack_from
 from typing import Any
 
+from diaggrok.parsers._nr5g_fw_tlv import TLV_MARKER, FwTlvElement, walk_fw_tlv
 from diaggrok.registry import register
 
 LOG_NR5G_ML1_MEAS_DB = 0xB8CB
 
-TLV_CONTAINER = 0xFC
-TLV_MARKER = 0xFE
 # entry type → body words that are USTMR timestamps
 _USTMR_TYPES = (0x08, 0x09)
 
 
-def _tlv_header(data: bytes, off: int) -> tuple[int, int, int]:
-    """Return (type, len, tag) of the 4-byte TLV header at ``off``."""
-    w = unpack_from("<I", data, off)[0]
-    return w & 0xFF, (w >> 8) & 0xFFF, w >> 20
-
-
 @dataclass
 class Nr5gMeasDbEntry:
-    """One child TLV of the 0xB8CB container (entry or 0xFE marker)."""
+    """One child TLV of the 0xB8CB list (entry or 0xFE marker)."""
 
     tlv_type: int
     tlv_len: int
@@ -143,7 +144,6 @@ class Nr5gMeasDbEntry:
     ustmr_c: int | None = None
     # remaining body u32s, raw, keyed by body offset
     raw_words: dict[int, int] = field(default_factory=dict)
-    raw_tail: bytes = b""  # body bytes past the last whole u32 (unknown type)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -168,8 +168,6 @@ class Nr5gMeasDbEntry:
             })
         for k, v in self.raw_words.items():
             d[f"word_{k:02d}"] = v
-        if self.raw_tail:
-            d["raw_tail"] = self.raw_tail.hex()
         return d
 
 
@@ -188,6 +186,8 @@ class Diag0xB8CB:
     num_entries: int  # non-marker children (types 0x06/0x08/0x09/…)
     num_markers: int  # 0xFE children
     entries: list[Nr5gMeasDbEntry] = field(default_factory=list)
+    spill: bool = False  # 0xFD-led flat list instead of a 0xFC container
+    spill_lead_len: int | None = None  # bytes in the undecoded 0xFD lead
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -204,41 +204,26 @@ class Diag0xB8CB:
         if self.header_word1 is not None:
             d["header_word1"] = self.header_word1
             d["header_word2"] = self.header_word2
+        if self.spill:
+            d["spill"] = True
+            d["spill_lead_len"] = self.spill_lead_len
         if self.entries:
             d["entries"] = [e.to_dict() for e in self.entries]
         return d
 
 
-def _decode_child(data: bytes, off: int, t: int, ln: int, tag: int) -> Nr5gMeasDbEntry:
-    e = Nr5gMeasDbEntry(tlv_type=t, tlv_len=ln, tlv_tag=tag)
-    body = off + 4
-    end = off + ln
-    if t == TLV_MARKER or ln < 12:
-        if end > body:
-            e.raw_tail = bytes(data[body:end])
-        return e
-    e.entry_rev = unpack_from("<I", data, body)[0]
-    w = unpack_from("<I", data, body + 4)[0]
-    e.timing_word = w
-    e.timing_lo5 = w & 0x1F
-    e.slot = (w >> 5) & 0x1F
-    e.sfn = (w >> 10) & 0x3FF
-    e.timing_hi = w >> 20
-    k = 8
-    while body + k + 4 <= end:
-        v = unpack_from("<I", data, body + k)[0]
-        if t in _USTMR_TYPES and k == 20:
-            e.ustmr_a = v
-        elif t in _USTMR_TYPES and k == 24:
-            e.ustmr_b = v
-        elif t in _USTMR_TYPES and k == 28:
-            e.ustmr_c = v
-        else:
-            e.raw_words[k] = v
-        k += 4
-    if body + k < end:
-        e.raw_tail = bytes(data[body + k:end])
-    return e
+def _entry(e: FwTlvElement) -> Nr5gMeasDbEntry:
+    # words[i] sits at body offset 8 + 4*i
+    raw = {8 + 4 * i: v for i, v in enumerate(e.words)}
+    ustmr = [None] * 3
+    if e.elem_type in _USTMR_TYPES:
+        ustmr = [raw.pop(k, None) for k in (20, 24, 28)]
+    return Nr5gMeasDbEntry(
+        tlv_type=e.elem_type, tlv_len=e.length, tlv_tag=e.tag,
+        entry_rev=e.elem_rev, timing_word=e.timing_word, sfn=e.sfn,
+        slot=e.slot, timing_lo5=e.timing_lo, timing_hi=e.timing_hi,
+        ustmr_a=ustmr[0], ustmr_b=ustmr[1], ustmr_c=ustmr[2], raw_words=raw,
+    )
 
 
 @register(LOG_NR5G_ML1_MEAS_DB,
@@ -246,11 +231,12 @@ def _decode_child(data: bytes, off: int, t: int, ln: int, tag: int) -> Nr5gMeasD
     wigle_direct=False,
     wigle_roles=("rat-context",),
     description=(
-        "NR5G ML1 measurement-occasion DB — nested TLV (0xFC container of "
-        "0x06/0x08/0x09 entries + 0xFE markers), per-entry SFN/slot + 24-bit "
-        "USTMR 19.2 MHz timestamps; v0x02 (SDX55/65) + v0x00 (SDX62)"
+        "NR5G ML1 measurement-occasion DB — nested TLV (0xFC container, or "
+        "0xFD-led spill list, of 0x06/0x08/0x09 entries + 0xFE markers), "
+        "per-entry SFN/slot + 24-bit USTMR 19.2 MHz timestamps; "
+        "v0x02 (SDX55/65) + v0x00 (SDX62)"
     ),
-    version=6,
+    version=7,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -260,7 +246,8 @@ def _decode_child(data: bytes, off: int, t: int, ln: int, tag: int) -> Nr5gMeasD
         "container. USTMR timestamps regress at 19.2 MHz against DIAG log "
         "time and SFN/slot advance at 9,600 ticks/slot on RXM-G1 (v0x02) and "
         "RM520N-GL/M3100 (v0x00); entry SFN matches the firmware's F3 SFN "
-        "print. Non-timing entry words remain raw."
+        "print. The rare 0xFD-led spill records are a flat list of the same "
+        "entries. Non-timing entry words remain raw."
     ),
     source_url="",
     supported_versions=(0x00, 0x02),
@@ -270,14 +257,15 @@ def _decode_child(data: bytes, off: int, t: int, ln: int, tag: int) -> Nr5gMeasD
     },
     issues=(),
     primary_issue=None,
-    fields_identified=16,
-    fields_parsed=16,
+    fields_identified=18,
+    fields_parsed=18,
 )
 def parse_0xb8cb(log_time: int, data: bytes) -> Diag0xB8CB | None:
     """Parse 0xB8CB — both versions into one TLV-tree decode.
 
     Returns None when the header is not a known version or the payload is
-    not exactly one well-formed 0xFC container (malformed / misframed).
+    neither one well-formed 0xFC container nor a complete 0xFD-led spill list
+    (malformed / misframed).
     """
     if len(data) < 8:
         return None
@@ -297,33 +285,27 @@ def parse_0xb8cb(log_time: int, data: bytes) -> Diag0xB8CB | None:
     else:
         return None
 
-    t, ln, ctag = _tlv_header(data, start)
-    if t != TLV_CONTAINER or ln != len(data) - start:
+    walk = walk_fw_tlv(data, start)
+    if walk is None:
         return None
-
-    entries: list[Nr5gMeasDbEntry] = []
-    off = start + 4
-    end = start + ln
-    while off < end:
-        if end - off < 4:
-            return None
-        ct, cl, cg = _tlv_header(data, off)
-        if cl < 4 or off + cl > end:
-            return None
-        entries.append(_decode_child(data, off, ct, cl, cg))
-        off += cl
-
-    n_markers = sum(1 for e in entries if e.tlv_type == TLV_MARKER)
+    elements = iter(walk.elements)
+    entries = [
+        Nr5gMeasDbEntry(tlv_type=t.tlv_type, tlv_len=t.length, tlv_tag=t.tag)
+        if t.tlv_type == TLV_MARKER else _entry(next(elements))
+        for t in walk.tlvs
+    ]
     return Diag0xB8CB(
         log_time=log_time,
         version=version,
         header_word=header_word,
         header_word1=header_word1,
         header_word2=header_word2,
-        container_len=ln,
-        container_tag=ctag,
+        container_len=0 if walk.spill else len(data) - start,
+        container_tag=0,  # the walk accepts no other
         payload_size=len(data),
-        num_entries=len(entries) - n_markers,
-        num_markers=n_markers,
+        num_entries=len(walk.elements),
+        num_markers=walk.num_markers,
         entries=entries,
+        spill=walk.spill,
+        spill_lead_len=walk.lead_len,
     )

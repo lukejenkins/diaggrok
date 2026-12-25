@@ -309,6 +309,7 @@ def _looks_like_flat_dlf_by_chain(data: bytes) -> bool:
     record that runs past the end of ``data`` before the chain is long
     enough (a truncated head window) all return False, as does a chain in
     which fewer than 3/4 of the records are distinct (periodic data).
+    High-entropy bytes pass this test; see :func:`_mostly_crc_valid_hdlc`.
     """
     offset = 0
     ok = 0
@@ -442,7 +443,11 @@ def _classify(data: bytes, registered_codes: set[int]) -> DiagFormat:
     if _looks_like_pcap(data):
         return "pcap"
 
-    if _looks_like_flat_dlf(data, registered_codes) or _looks_like_flat_dlf_by_chain(data):
+    if _looks_like_flat_dlf(data, registered_codes):
+        return "dlf"
+    # Random bytes chain too, so CRC-valid frames overrule the chain arm.
+    if _looks_like_flat_dlf_by_chain(data) and not _mostly_crc_valid_hdlc(
+            data[:_HDLC_HEAD_WINDOW]):
         return "dlf"
 
     if qmdl2_prologue_length(data) is not None:
@@ -455,6 +460,27 @@ def _classify(data: bytes, registered_codes: set[int]) -> DiagFormat:
         return "hdlc"
 
     return "unknown"
+
+
+def _mostly_crc_valid_hdlc(head: bytes) -> bool:
+    """True if at least 4, and at least half, of the frames in ``head`` pass CRC.
+
+    The length chain rejects only a length under 12, so it holds for 64 records
+    of random bytes about 99 % of the time: an R562L5 HDLC capture with large
+    high-entropy frames read as flat-DLF. A random fragment passes the
+    CRC 1 time in 65536. "Half" keeps a flat-DLF whose payloads carry a few whole
+    HDLC frames. The first and last fragments may be cut, so they are not counted.
+    """
+    from diaggrok.hdlc import crc16_ccitt, hdlc_unescape
+
+    frames = [f for f in head.split(b"\x7e")[1:-1] if len(f) >= _MIN_DIAG_FRAME_LEN]
+    ok = 0
+    for raw in frames:
+        frame = hdlc_unescape(raw)
+        if (len(frame) >= _MIN_DIAG_FRAME_LEN and crc16_ccitt(frame[:-2])
+                == struct.unpack_from("<H", frame, len(frame) - 2)[0]):
+            ok += 1
+    return ok >= _HDLC_MIN_DELIMS and 2 * ok >= len(frames)
 
 
 def _looks_like_short_hdlc(head: bytes) -> bool:

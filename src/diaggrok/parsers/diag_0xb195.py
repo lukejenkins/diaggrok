@@ -73,10 +73,15 @@ record at the PCI/RSRP/RSRQ field offsets, so this parser shares the
 extraction primitives with the idle-mode neighbor parser.
 
 **Layouts (response subpacket version, the sp.vN layout axis).**
-Five response versions share ONE 52-byte cell. Four of them share one 8-byte
-carrier header; sp.v3 has a 4-byte one (earfcn u16 @0, num_cells u16 @2, the
+Six of the seven response versions share ONE 52-byte cell; sp.v1 has a 40-byte
+one (0xB192 response ver=1's). sp.v4 / v40 / v56 / v57 share one 8-byte carrier
+header; sp.v1 / v2 / v3 have a 4-byte one (earfcn u16 @0, num_cells u16 @2, the
 shape 0xB192 ver=2 has on the MDM9200):
 
+    sp.v1   MDM9600 (Pantech UML290), 40-byte cell             — request sp.v1
+            (request header 8 B, not 12)
+    sp.v2   MDM9600 / MDM9200 / MDM9x15 (BandLuxe C525 / C505, — request sp.v1
+            Sierra EM7355)
     sp.v3   MDM9625 (Foxconn T77W595)                          — request sp.v2
             (request header 8 B, not 12)
     sp.v4   MDM9207 / SDX24 / SDX55 (EG25-G, LM960, EM160R-GL) — request sp.v3
@@ -139,12 +144,17 @@ _CELL_RECORD_SIZE = 52
 _CARRIER_HEADER_SIZE = 8
 # sp.v3 (MDM9625 / T77W595) uses the 4-byte carrier header 0xB192 ver=2 has on
 # the MDM9200: earfcn u16 @0, num_cells u16 @2. The 52-byte cell is unchanged.
-_RESPONSE_SP_VERSION_SHORT_HDR = 3
+# sp.v2 (BandLuxe C525 / C505, EM7355) is sp.v3's layout; sp.v1 (Pantech UML290)
+# has the same header and a 40-byte cell. The count is bits 0..4 of the
+# word on all three: bits 5 and 6 are live flags on sp.v1 / v2.
+_RESPONSE_SP_VERSIONS_SHORT_HDR = (1, 2, 3)
+_RESPONSE_SP_VERSION_PACKED = 1
+_CELL_RECORD_SIZE_PACKED = 40
 _CARRIER_HEADER_SIZE_SHORT = 4
 # Request subpacket (id=30): a 12-byte header and 16-byte per-neighbour
-# records; request sp.v2 (MDM9625, paired with response sp.v3) has an 8-byte
-# header. Request and response number their versions independently.
-_REQUEST_SP_VERSION_SHORT_HDR = 2
+# records; request sp.v1 (paired with response sp.v1 / v2) and sp.v2 (MDM9625,
+# paired with response sp.v3) have an 8-byte header. Request and response number their versions independently.
+_REQUEST_SP_VERSIONS_SHORT_HDR = (1, 2)
 _REQUEST_HEADER_SIZE = 12
 _REQUEST_HEADER_SIZE_SHORT = 8
 _REQUEST_CELL_SIZE = 16
@@ -202,19 +212,29 @@ class LteMl1ConnectedNeighborEntry:
     rsrq_rx0: float | None
     rsrq_rx1: float | None
     # Raw per-cell measurement words (usable integers, byte-identical to 0xB192):
-    energy0: int         # +4  u32 per-Rx integrated energy (~4-5e6)
-    energy1: int         # +8  u32 per-Rx integrated energy (~4-5e6; RSRP-tracking)
-    energy2: int         # +12 u32 integrated energy (~4-5e6; RSRP-tracking)
-    energy_wide0: int    # +16 u32 wide-scale energy accumulator (~1.5e8)
-    energy_wide1: int    # +20 u32 wide-scale energy accumulator (~1.9e8)
-    meas_index: int      # +24 u16 measurement index/counter (0..~1166; not RSRP)
-    energy_filt: int     # +28 u32 filtered energy (~1.2e6)
+    energy0: int | None  # +4  u32 per-Rx integrated energy (~4-5e6)
+    energy1: int | None  # +8  u32 per-Rx integrated energy (~4-5e6; RSRP-tracking)
+    energy2: int | None  # +12 u32 integrated energy (~4-5e6; RSRP-tracking)
+    energy_wide0: int | None  # +16 u32 wide-scale energy accumulator (~1.5e8)
+    energy_wide1: int | None  # +20 u32 wide-scale energy accumulator (~1.9e8)
+    meas_index: int | None  # +24 u16 measurement index/counter (0..~1166; not RSRP)
+    energy_filt: int | None  # +28 u32 filtered energy (~1.2e6)
     aux0: int            # +36 u16 small field (semantics unresolved; not rsrq_rx0)
     aux1: int            # +38 u16 small field (semantics unresolved; not rsrq_rx1)
     timing: int          # +40 u32 request-echoed timing (+40 == +44 always)
     # +0 u32 bits 9-31 (the word PCI is masked from). Bit 25 (0x10000 here) is
     # set on ~46% of sp.v57 cells and never on v3/v4/v40/v56; unresolved.
     pci_flags: int = 0
+    # The packed 40-byte cell of the MDM9600 layout (response sp.v1) only; None on
+    # every 52-byte cell, whose energy words / meas_index / aux are None here in
+    # turn. Raw words: +8 bits 0..10 equal the larger of +4 bits 0..10 and
+    # +4 bits 11..21 on every idle cell, the shape of a best-Rx value over two
+    # per-Rx values. No dBm is surfaced: the values did not track the same
+    # cell's serving RSRP.
+    packed_word4: int | None = None
+    packed_word8: int | None = None
+    packed_word12: int | None = None
+    packed_word16: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -234,6 +254,10 @@ class LteMl1ConnectedNeighborEntry:
             'aux0': self.aux0,
             'aux1': self.aux1,
             'timing': self.timing,
+            'packed_word4': self.packed_word4,
+            'packed_word8': self.packed_word8,
+            'packed_word12': self.packed_word12,
+            'packed_word16': self.packed_word16,
         }
 
 
@@ -245,15 +269,15 @@ class Diag0xB195:
     earfcn: int
     num_cells: int
     entries: list[LteMl1ConnectedNeighborEntry] = field(default_factory=list)
-    # Response (id=31) subpacket version — 4 (MDM9207) / 40 (SDX20/SDX55). It
-    # moves num_cells, a layout axis; exposed so the sweep can split on it.
+    # Response (id=31) subpacket version, the layout axis: it picks the
+    # carrier header and the cell size (see the module docstring).
     sp_version: int | None = None
     # Carrier header +4 u16 in full: bits 0-6 are num_cells, bits 7-15 an
     # unresolved field (zero on sp.v4, live on v40/56/57).
     num_cells_word: int | None = None
     # Carrier header +6 u16. CANDIDATE subframe counter: 0 on sp.v4, live on
     # sp.v40 (max 639) and sp.v56/57 (0..5119, the SFN*10+subframe range); None
-    # on sp.v3 (no such word). Not F3-labelled.
+    # on sp.v1 / v2 / v3 (no such word). Not F3-labelled.
     sf_counter: int | None = None
     # --- v9: the bytes v8 walked past --------------------------
     # Outer [2:4] u16, live (varies per capture). Same word 0xB192 / 0xB193
@@ -301,8 +325,8 @@ class Diag0xB195:
 
 @register(LOG_LTE_ML1_CONNECTED_NEIGHBOR_MEAS, domain="lte-signal",
     name="0xB195",
-    description="Connected-mode neighbor cell meas 0xB195 — version-dispatched response sp31 {3,4,40,56,57}, full 52B cell record shared with 0xB192 (PCI/EARFCN + per-Rx energy/timing words) + request sp30 + outer counter; rsrp/rsrq None (energy, not dBm)",
-    version=9,
+    description="Connected-mode neighbor cell meas 0xB195 — version-dispatched response sp31 {1,2,3,4,40,56,57}, full 52B cell record (40B on sp.v1) shared with 0xB192 (PCI/EARFCN + per-Rx energy/timing words) + request sp30 + outer counter; rsrp/rsrq None (energy, not dBm)",
+    version=10,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -318,7 +342,10 @@ class Diag0xB195:
         "captures. The per-cell energy words are AGC-flattened accumulators, "
         "not dBm, so rsrp/rsrq are None and the raw words are exposed. "
         "Response layouts sp.v4/v40/v56/v57 share the header and cell "
-        "(sp.v3, MDM9625, has a 4-byte header and the same cell); "
+        "(sp.v3, MDM9625, and sp.v2, BandLuxe C525/C505 and EM7355, have a "
+        "4-byte header and the same cell; sp.v1, Pantech UML290, a 4-byte "
+        "header and a 40-byte cell with raw measurement words; sizes and "
+        "request PCIs agree on 5,925 of 5,928 sp.v1/v2 records); "
         "num_cells = carrier word & 0x7F on 100% of records of all four, "
         "and the request subpacket echoes every response PCI. sp.v56 "
         "identity grounded against the black-box oracle RRC measObject/"
@@ -339,12 +366,13 @@ class Diag0xB195:
     fields_identified=32, fields_parsed=29,
     field_invariants={
         "version": {"enum": [0x01]},
-        # Response subpacket version (layout axis): 3 = MDM9625 (4-byte
-        # carrier header), 4 = MDM9207/SDX24/SDX55,
+        # Response subpacket version (layout axis): 1 = MDM9600 (4-byte
+        # carrier header, 40-byte cell), 2 = MDM9600/MDM9200/MDM9x15 and
+        # 3 = MDM9625 (4-byte carrier header), 4 = MDM9207/SDX24/SDX55,
         # 40 = SDX20/SDX55, 56 = SDX55 (M3100), 57 = SDX62 (RM520N-GL). One
-        # header + cell layout across all four. Pinned so an unseen one is
+        # header + cell layout across the last four. Pinned so an unseen one is
         # loud (the record is still returned).
-        "sp_version": {"enum": [3, 4, 40, 56, 57]},
+        "sp_version": {"enum": [1, 2, 3, 4, 40, 56, 57]},
     },
     # F3-sweep layout axis: byte 0 is 0x01 on every record, the
     # response subpacket version picks the carrier header -> (0xB195, v0x01, sp.vN).
@@ -360,7 +388,7 @@ def parse_0xb195(
     Walks subpackets to find the response subpacket (id=31), extracts per-cell
     PCI, EARFCN, and the raw per-Rx energy/timing words (byte-identical to
     0xB192). The response versions 4/40/56/57 share one carrier header and
-    one cell layout. Since v9 it also returns the outer counter and the
+    one cell layout; 1/2/3 have a shorter header, and 1 a shorter cell. Since v9 it also returns the outer counter and the
     request subpacket (id=30) walked before the response; the request is
     best-effort and never fails the parse.
 
@@ -416,7 +444,7 @@ def _attach_request(result: Diag0xB195, sp_ver: int, sp: bytes) -> None:
     The header is kept verbatim (a body shorter than its header is all
     header); then every whole 16-byte record; then the remainder.
     """
-    hdr = (_REQUEST_HEADER_SIZE_SHORT if sp_ver == _REQUEST_SP_VERSION_SHORT_HDR
+    hdr = (_REQUEST_HEADER_SIZE_SHORT if sp_ver in _REQUEST_SP_VERSIONS_SHORT_HDR
            else _REQUEST_HEADER_SIZE)
     n = max(0, len(sp) - hdr) // _REQUEST_CELL_SIZE
     cells = []
@@ -440,9 +468,10 @@ def _parse_response_subpacket(
 
     One layout for sp versions 4/40/56/57: num_cells is the low 7 bits of the
     u16 at +4 (the high bits are a separate field), clamped to what the body
-    holds.
+    holds. Versions 1/2/3 carry a u16 EARFCN and the count word at +2, whose
+    low 5 bits are the count.
     """
-    if sp_ver == _RESPONSE_SP_VERSION_SHORT_HDR:
+    if sp_ver in _RESPONSE_SP_VERSIONS_SHORT_HDR:
         hdr = _CARRIER_HEADER_SIZE_SHORT
         if len(sp) < hdr:
             return None
@@ -462,20 +491,40 @@ def _parse_response_subpacket(
     # Bits 0-6 are the cell count on every layout (== the body-derived count on
     # 100% of corpus records, v4/v40/v56/v57); bits 7-15 are another field.
     # Clamp to what the body actually holds so a short record cannot over-read.
-    body_cells = (len(sp) - hdr) // _CELL_RECORD_SIZE
-    num_cells = min(num_cells_word & 0x7F, body_cells)
+    packed = sp_ver == _RESPONSE_SP_VERSION_PACKED
+    cell_size = _CELL_RECORD_SIZE_PACKED if packed else _CELL_RECORD_SIZE
+    count_mask = 0x1F if hdr == _CARRIER_HEADER_SIZE_SHORT else 0x7F
+    body_cells = (len(sp) - hdr) // cell_size
+    num_cells = min(num_cells_word & count_mask, body_cells)
 
     entries: list[LteMl1ConnectedNeighborEntry] = []
 
     for i in range(num_cells):
-        cell_offset = hdr + i * _CELL_RECORD_SIZE
-        if cell_offset + _CELL_RECORD_SIZE > len(sp):
+        cell_offset = hdr + i * cell_size
+        if cell_offset + cell_size > len(sp):
             break
 
         co = cell_offset
         # pci: low 9 bits of the u32 at cell +0 (byte-identical to 0xB192).
         pci_word = unpack_from('<I', sp, co)[0]
         pci = pci_word & 0x1FF
+
+        if packed:
+            w4, w8, w12, w16 = unpack_from('<4I', sp, co + 4)
+            aux0, aux1 = unpack_from('<HH', sp, co + 24)
+            entries.append(LteMl1ConnectedNeighborEntry(
+                pci=pci, earfcn=earfcn,
+                rsrp=None, rsrq_rx0=None, rsrq_rx1=None,
+                energy0=None, energy1=None, energy2=None,
+                energy_wide0=None, energy_wide1=None,
+                meas_index=None, energy_filt=None,
+                aux0=aux0, aux1=aux1,
+                timing=unpack_from('<I', sp, co + 28)[0],
+                pci_flags=pci_word >> 9,
+                packed_word4=w4, packed_word8=w8,
+                packed_word12=w12, packed_word16=w16,
+            ))
+            continue
 
         # rsrp / rsrq_rx0 / rsrq_rx1 are None: the per-cell words are
         # AGC-flattened linear-energy accumulators with no capture-stable
@@ -509,5 +558,5 @@ def _parse_response_subpacket(
         sp_version=sp_ver,
         num_cells_word=num_cells_word,
         sf_counter=sf_counter,
-        response_trailing=sp[hdr + len(entries) * _CELL_RECORD_SIZE:],
+        response_trailing=sp[hdr + len(entries) * cell_size:],
     )

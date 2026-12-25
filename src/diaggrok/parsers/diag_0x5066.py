@@ -10,7 +10,23 @@ the cell's **BSIC** and the **reduced TDMA frame number** (T1, T2, T3′).
 
 **There is no version byte.** Byte 0 is the ARFCN low byte (``0xAD`` = 685),
 so a byte-0 version enum would pin ARFCNs, not versions. Payload size is the only format key: 26 B on the MC7700 (MDM9200),
-34 B on the EG25-G (MDM9207), which appends a duplicated u32 metric pair.
+30 B on the T77W595 and EM7355 (MDM9x15), which appends one u32 metric, and
+34 B on the EG25-G (MDM9207), which appends that metric twice.
+
+### The 30 B form (MDM9x15)
+
+110 records / 18 captures / 2 modems, all CRC-valid frames. The first 26 bytes
+are the 26 B layout: ``word_10`` is 11 and ``reserved_6`` is zero on 110/110,
+``sch_word`` is below 2^25 on 110/110, and 109/110 follow a 0x5065 with the same
+``arfcn_raw`` and ``attempt``.
+
+* **F3, labeled.** On the T77W595, ``gl1_hw_gsm.c:1143 SCH: crc error SNR %d``
+  prints at the record's own tick with the value of the trailing u32 on 19/19
+  records (4 captures, 118..266). So ``metric`` is the SCH **SNR** on this form,
+  and status 0 is a CRC error.
+* On the EM7355 that word is 0 on 91/91 records. It is reported as 0.
+* **Every 30 B record seen has status 0**, so the CRC-pass path (BSIC, frame
+  number) is not attested on this form. It decodes as on the other two.
 
 ### F3 joins (EG25-G, 0x79 plaintext)
 
@@ -67,15 +83,16 @@ offset  type   field            ground
                                 frame (5000 QS) after the FCCH's
                                 ``fcch_position_qs``
 +22     u32    word_22          14–67. No label, kept raw
-+26     u32    metric           34 B form only. CANDIDATE quality metric (median
++26     u32    metric           30 B and 34 B forms. SCH SNR on the 30 B form (F3,
+                                above). CANDIDATE on the 34 B form (median
                                 about 900 on CRC pass, about 370 on fail;
-                                the ranges overlap)
+                                the ranges overlap), where no F3 prints it
 +30     u32    metric_dup       34 B only; equals ``metric`` on 54/54 records
                                 (the F3 shows ``rxdControl = 0``)
 ======  =====  ===============  ================================================
 
-Corpus: 55 records / 8 captures. 100% parse, 0 invariant
-violations. Future firmware may change the layout without changing the size.
+The counts in the F3 section and the table are from the 26 B and 34 B forms
+(55 records / 8 captures). Future firmware may change the layout without changing the size.
 
 Log name: LOG_GSM_L1_SCH_ACQUISITION
 """
@@ -89,8 +106,9 @@ from diaggrok.parsers.diag_0x5065 import BAND_NAMES, split_arfcn
 from diaggrok.registry import register
 
 SIZE_MDM9200 = 26
+SIZE_MDM9X15 = 30
 SIZE_MDM9207 = 34
-SIZES = (SIZE_MDM9200, SIZE_MDM9207)
+SIZES = (SIZE_MDM9200, SIZE_MDM9X15, SIZE_MDM9207)
 STATUS_CRC_PASS = 2
 
 
@@ -178,7 +196,7 @@ class Diag0x5066:
         "CRC status, 25-bit SCH word split to BSIC (NCC/BCC) + T1/T2/T3' + TDMA "
         "frame number (F3-joined), burst position (QS), metrics; no version byte"
     ),
-    version=3,
+    version=4,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -189,9 +207,13 @@ class Diag0x5066:
         "on 8/11 (the other 3 at a constant -12286 re-base); the decode-ind "
         "follows 14/14 status-2 and 0/3 status-0 records; T2/T3' are legal on "
         "27/27 status-2 records. ARFCN/band agree with the black-box oracle. Byte 0 is the "
-        "ARFCN low byte, not a version; payload size (26 B MDM9200 / 34 B "
-        "MDM9207) is the only format key. sch_position_qs and metric are "
-        "CANDIDATE; word_10, word_22 kept raw."
+        "ARFCN low byte, not a version; payload size (26 B MDM9200 / 30 B MDM9x15 / "
+        "34 B MDM9207) is the only format key. The 30 B form (110 records, T77W595 "
+        "and EM7355) is the 26 B layout plus one u32: the SCH SNR, equal to F3 "
+        "gl1_hw_gsm.c:1143 'SCH: crc error SNR %d' on 19/19 T77W595 records, and 0 "
+        "on every EM7355 record. All 30 B records are CRC failures. "
+        "sch_position_qs, and metric on the 34 B form, are CANDIDATE; word_10, "
+        "word_22 kept raw."
     ),
     issues=(),
     primary_issue=None,
@@ -213,8 +235,10 @@ def parse_0x5066(log_time: int, data: bytes) -> Diag0x5066 | None:
     raw, attempt, status = unpack_from("<HHH", data, 0)
     word_10, sch_word, pos, word_22 = unpack_from("<IIII", data, 10)
     metric = metric_dup = None
+    if n >= SIZE_MDM9X15:
+        metric = unpack_from("<I", data, 26)[0]
     if n == SIZE_MDM9207:
-        metric, metric_dup = unpack_from("<II", data, 26)
+        metric_dup = unpack_from("<I", data, 30)[0]
     arfcn, band = split_arfcn(raw)
     crc_pass = status == STATUS_CRC_PASS
     return Diag0x5066(

@@ -41,7 +41,12 @@ the inner DIAG-frame ``log_time`` (see :mod:`diaggrok.dlf` /
 from __future__ import annotations
 
 import gzip
+import mmap
+import os
+import shutil
 import subprocess
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -96,6 +101,77 @@ def read_capture_bytes(path: str | Path) -> bytes:
     return path.read_bytes()
 
 
+_COPY_CHUNK = 1 << 20
+
+
+def _scratch_dir() -> str | None:
+    """Directory for the decompressed copy; ``None`` is the platform default.
+
+    ``$DIAGREPLAY_SCRATCH`` wins. Otherwise ``/var/tmp``, which is on disk where
+    ``/tmp`` is often a RAM-backed tmpfs that would put the capture in memory.
+    """
+    env = os.environ.get("DIAGREPLAY_SCRATCH")
+    if env:
+        return env
+    return "/var/tmp" if os.access("/var/tmp", os.W_OK) else None
+
+
+def _decompress_zst(src, dst) -> None:
+    """Stream every zstd frame of ``src`` into ``dst``; raise if one is cut short.
+
+    ``ZstdDecompressor.stream_reader`` / ``copy_stream`` end quietly on a
+    truncated input, which would turn a damaged capture into a short one. A
+    ``decompressobj`` reports ``eof`` per frame, so the cut is detectable.
+    """
+    import zstandard
+
+    dctx = zstandard.ZstdDecompressor()
+    obj = None
+    while chunk := src.read(_COPY_CHUNK):
+        while chunk:
+            if obj is None:
+                obj = dctx.decompressobj()
+            dst.write(obj.decompress(chunk))
+            chunk = b""
+            if obj.eof:
+                chunk, obj = obj.unused_data, None
+    if obj is not None:
+        raise zstandard.ZstdError("truncated .zst capture: last frame is incomplete")
+
+
+@contextmanager
+def _open_capture(path: str | Path):
+    """Yield the decompressed capture as an ``mmap`` (``b""`` if it is empty).
+
+    :func:`~diaggrok.dlf.iter_records` walks an ``mmap`` in bounded slices, so
+    a multi-GB capture costs page cache rather than process memory (a 2 GB
+    capture held as ``bytes`` peaked at 5.7 GiB). A compressed capture is
+    unpacked into an unnamed file in :func:`_scratch_dir`, freed on exit.
+    """
+    path = Path(path)
+    name = str(path)
+    with tempfile.TemporaryFile(dir=_scratch_dir()) if name.endswith(
+        (".zst", ".gz")
+    ) else open(path, "rb") as fh:
+        if name.endswith(".gz"):
+            with gzip.open(path, "rb") as src:
+                shutil.copyfileobj(src, fh, _COPY_CHUNK)
+        elif name.endswith(".zst"):
+            try:
+                import zstandard  # noqa: F401
+            except ImportError:
+                subprocess.run(["zstd", "-dc", name], check=True, stdout=fh)
+            else:
+                with open(path, "rb") as src:
+                    _decompress_zst(src, fh)
+        fh.flush()
+        if fh.seek(0, 2) == 0:  # an empty file cannot be mapped
+            yield b""
+            return
+        with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            yield mm
+
+
 def replay_dlf(
     path: str | Path, codes: Iterable[int] | None = None
 ) -> Iterator[ReplayRecord]:
@@ -112,14 +188,15 @@ def replay_dlf(
     Format detection is delegated to :func:`diaggrok.dlf.iter_records`, which
     classifies the stream by content (flat-DLF vs HDLC vs QMDL2) using the full
     diaggrok parser registry, so a caller never has to pick the right walker
-    and cannot silently misroute a capture.
+    and cannot silently misroute a capture. The file is walked through an
+    ``mmap``, so memory use does not grow with capture size.
     """
-    data = read_capture_bytes(path)
     wanted = set(codes) if codes is not None else None
-    for log_code, ts64, payload in iter_records(data):
-        if wanted is not None and log_code not in wanted:
-            continue
-        yield ReplayRecord(ts=ts64, code=log_code, payload=payload)
+    with _open_capture(path) as data:
+        for log_code, ts64, payload in iter_records(data):
+            if wanted is not None and log_code not in wanted:
+                continue
+            yield ReplayRecord(ts=ts64, code=log_code, payload=payload)
 
 
 def _main(argv: list[str] | None = None) -> int:

@@ -1,12 +1,13 @@
 """0xB11C — LTE LL1 per-subframe firmware timeline (XO/Ts timestamps, subframe, O_STMR).
 
-Every size class is one record per LTE subframe (1 ms cadence) whose u32
-words are **hardware-timer stamps** of LL1 firmware processing for that
-subframe, plus the subframe number.
+Every size class is one record per LTE subframe (1 ms cadence) of **hardware-timer
+stamps** of LL1 firmware processing for that subframe, plus the subframe number.
+The 1,060 B layout differs from the other six: it has a version byte, and most of it
+is a delay profile (see ``ts1060`` below).
 
 ## What the record is
 
-Consecutive records advance word 0 by exactly one millisecond of a timer:
+On the six layouts without a version byte, consecutive records advance word 0 by exactly one millisecond of a timer:
 **19,200 ticks** (19.2 MHz XO / VSTMR) on the 632 B and 760 B layouts,
 **30,720 ticks** (30.72 MHz, LTE ``Ts``) on the 264 / 272 / 400 / 416 B
 layouts.
@@ -15,7 +16,7 @@ stamp**, which is why it takes all 256 values uniformly; it was never an
 SFN or transaction id and never a DIAG version (``version_less=True``
 stands; the real layout key is ``payload_size``).
 
-Six sizes, dispatched on ``payload_size``:
+Seven sizes, dispatched on ``payload_size``:
 
   ======  ===========  ========  =============================================
   size    layout       timebase  observed on (2,445,651-record corpus)
@@ -26,6 +27,7 @@ Six sizes, dispatched on ``payload_size``:
   400 B   ``ts400``    30.72     EP06-A, AC791L, RM520N-class          3,535
   272 B   ``ts272``    30.72     SC200E                               17,887
   264 B   ``ts264``    30.72     Foxconn T77W595 (MDM9625)           172,427
+  1,060 B ``ts1060``   30.72     EM7355 (MDM9615)                  1,420,071
   ======  ===========  ========  =============================================
 
 Whole-corpus check (2,445,750 records / 164 sessions): across every
@@ -99,6 +101,60 @@ Seen only on Foxconn T77W595 (MDM9625) ``T77W595.F0.0.0.6.5.VZ.017``
                             10240) on 165,966/166,469 (99.70%). A record-index
                             control does not match (gaps break it).
 
+### ``ts1060`` (1,060 B, version byte 0x02) — F3-GROUNDED
+
+Seen only on Sierra EM7355 (MDM9615) ``SWI9X15C_05.05.58.01``: one unit, one
+firmware, 22 captures. This layout has a real version byte: byte 0 is 0x02 on
+all 1,420,071 records, and the parser requires it. All stamps are 22-bit
+30.72 MHz Ts values (they wrap every ~136.5 ms).
+
+  off   field               ground
+  ===   ==================  ==================================================
+  0     record_version      u32 bits 0-7, always 2.
+        frame_subframe_idx  bits 8-11, 0-9 on every record.
+        sfn                 bits 12-21. **F3-GROUND**
+                            (``lte_LL1_cmd_proc_ul.c:1252`` "CIQ report sent at
+                            (%d, %d)"): the printed (SFN, subframe) equals the
+                            record's, advanced by the elapsed time, on 54/54
+                            events that have a record within 100 ms; the same
+                            join shifted by 777 ms matches none.
+        subframe_counter    bits 22-28, a counter modulo 125 (+1 per subframe on
+                            1,394,921 of 1,396,287 one-subframe pairs).
+        hdr_flags_raw       bits 29-31. The lowest (bit 29) is set exactly when
+                            ``tap_profile`` is not all zero: on all 182,553
+                            records with a profile and on none without. The other
+                            two have no label.
+  12    timeline_ts         +30,720 per subframe. **F3-GROUND**
+                            (``lte_LL1_tx_grfc_toggling.c:1700`` "@STMR=%d"):
+                            advanced by the elapsed time, the stamp is within
+                            half a subframe of the print on 3,922 of 3,925 events
+                            joined within 20 ms. That grounds the clock; @16 is
+                            never more than 95 ticks away, so the print cannot
+                            tell the two apart.
+  16    subframe_clock_ts   equals u32 @20 of the 0xB117 record for the same
+                            SFN and subframe on 1,352,177 of 1,352,191 joins
+                            within 20 ms.
+  20    ref_delta_ts        s32. ``ref_ts == timeline_ts - ref_delta_ts`` on
+                            every record.
+  24    ref_ts              the stamp that a step is applied to (next row).
+  32    ref_step_ts         s16. When non-zero it is the amount by which
+                            ``ref_ts`` moved beyond 30,720 per subframe since the
+                            previous record (3,537 of 3,592 cases).
+  28    window_ts           ``window_ts == ref_ts - window_lead_ts`` modulo
+  34    window_lead_ts      2^22 on every record; u16, one of 0, 32, 48, 64.
+  36    tap_profile         512 x u16 to the end of the record. All zero except
+                            on 182,553 records (12.9%); None when all zero. In
+                            the same SFN and subframe its log2 lines up tap for
+                            tap with the 0xB135 profile: best alignment at shift
+                            0 on 99.9% of 3,792 pairs whose 0xB135 record has
+                            bit 31 clear, but on 54.8% of 3,701 pairs where it is
+                            set. Records of the same cell at another time give
+                            25% and 19%.
+
+Bytes 4-11 are not labelled and stay in ``body_raw``: an s16, a u16 that is 72
+when the profile is present and 0 otherwise, an s8 that is non-zero only with a
+profile, and three bytes that take two or three small values.
+
 ### ``ts400`` (400 B), ``ts272`` (272 B), ``ts416`` (416 B) — STRUCTURAL
 
 word 0 is the 30.72 MHz stamp (+30,720/record); the subframe index is u32 @16
@@ -110,8 +166,10 @@ captures); these layouts are structurally grounded only.
 
 The canonical log name is ``LOG_LTE_LL1_SERVING_CELL_TTL_RESULTS``; a
 newer item-type list calls it ``LOG_LTE_LL1_FAP_UL_TIMING``. The content (a
-per-subframe LL1 processing timeline) fits a timing/profiling log; no
-time-tracking-loop *result* (timing offset estimate) was identified.
+per-subframe LL1 processing timeline) fits a timing/profiling log. On the
+``ts1060`` layout the first name fits as well: a stepped reference stamp plus a
+delay profile is what a time-tracking loop produces. The other layouts show no
+timing-offset estimate.
 
 Log name: LOG_LTE_LL1_SERVING_CELL_TTL_RESULTS
 Also known as: LOG_SERVING_CELL_TTL_RESULTS, LOG_LTE_LL1_FAP_UL_TIMING
@@ -125,13 +183,16 @@ from typing import Any
 from diaggrok.registry import register
 
 
-#: ``payload_size`` -> layout key. Byte 0 is a timer LSB, never a version.
+#: ``payload_size`` -> layout key. Byte 0 is a timer LSB on all but ``ts1060``.
 _LAYOUT = {760: "xo", 632: "xo", 400: "ts400", 272: "ts272", 416: "ts416",
-           264: "ts264"}
+           264: "ts264", 1060: "ts1060"}
+#: The 1,060 B layout is the only one with a version byte.
+_TS1060_VERSION = 0x02
 #: Tick rate of word 0 per layout (measured: +19,200 / +30,720 per 1 ms record).
 _TIMEBASE_HZ = {"xo": 19_200_000, "ts400": 30_720_000, "ts272": 30_720_000,
-                "ts416": 30_720_000, "ts264": 30_720_000}
-#: Offset of the u32 LTE subframe index per layout.
+                "ts416": 30_720_000, "ts264": 30_720_000,
+                "ts1060": 30_720_000}
+#: Offset of the u32 LTE subframe index per layout (``ts1060`` packs it in word 0).
 _SUBFRAME_OFF = {"xo": 12, "ts400": 16, "ts272": 16, "ts416": 116, "ts264": 16}
 #: Offset of the u32 LTE SFN (0-1023), on the layouts known to carry it.
 _SFN_OFF = {"ts264": 152}
@@ -144,15 +205,17 @@ class Diag0xB11C:
     """LTE LL1 per-subframe firmware timeline (see the module docstring).
 
     ``layout`` is ``"xo"`` (632/760 B, 19.2 MHz XO stamps), ``"ts400"``
-    (400 B), ``"ts272"`` (272 B), ``"ts416"`` (416 B) or ``"ts264"`` (264 B),
-    all 30.72 MHz. Any other size is not decoded: the parser returns None.
-    ``sfn`` is set only on ``ts264``.
+    (400 B), ``"ts272"`` (272 B), ``"ts416"`` (416 B), ``"ts264"`` (264 B) or
+    ``"ts1060"`` (1,060 B), all 30.72 MHz. Any other size is not decoded: the
+    parser returns None. ``sfn`` is set only on ``ts264`` and ``ts1060``. The
+    fields after ``sfn`` are set only on ``ts1060``.
     ``timeline_ts`` ticks at ``timebase_hz``. Stamps in ``task_slots`` are
     given relative to ``timeline_ts`` (``xo_ts_rel``, signed XO ticks).
     """
     log_time: int
     counter: int            # byte[0] == timeline_ts & 0xFF (timer LSB), kept for
                             # back-compat; NOT an SFN and NOT a DIAG version
+                            # (on "ts1060" byte[0] is record_version instead)
     config_word: int        # legacy u32 @4 (a word-0-relative stamp on "xo")
     data_density: float
     payload_size: int
@@ -166,6 +229,17 @@ class Diag0xB11C:
     o_stmr_ts: int | None = None
     task_slots: list[dict[str, int]] | None = None
     sfn: int | None = None
+    # --- "ts1060" only ---
+    record_version: int | None = None
+    subframe_counter: int | None = None   # modulo 125
+    hdr_flags_raw: int | None = None      # word 0 bits 29-31
+    subframe_clock_ts: int | None = None
+    ref_delta_ts: int | None = None       # signed
+    ref_ts: int | None = None
+    ref_step_ts: int | None = None        # signed
+    window_ts: int | None = None
+    window_lead_ts: int | None = None
+    tap_profile: list[int] | None = None  # 512 taps; None when all zero
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -185,7 +259,34 @@ class Diag0xB11C:
             "o_stmr_ts": self.o_stmr_ts,
             "task_slots": self.task_slots,
             "sfn": self.sfn,
+            "record_version": self.record_version,
+            "subframe_counter": self.subframe_counter,
+            "hdr_flags_raw": self.hdr_flags_raw,
+            "subframe_clock_ts": self.subframe_clock_ts,
+            "ref_delta_ts": self.ref_delta_ts,
+            "ref_ts": self.ref_ts,
+            "ref_step_ts": self.ref_step_ts,
+            "window_ts": self.window_ts,
+            "window_lead_ts": self.window_lead_ts,
+            "tap_profile": self.tap_profile,
         }
+
+
+def _decode_ts1060(out: Diag0xB11C, data: bytes) -> None:
+    """Fill the 1,060 B layout (see the module docstring for the evidence)."""
+    word0 = unpack_from('<I', data, 0)[0]
+    out.layout = "ts1060"
+    out.timebase_hz = _TIMEBASE_HZ["ts1060"]
+    out.record_version = word0 & 0xFF
+    out.frame_subframe_idx = (word0 >> 8) & 0x0F
+    out.sfn = (word0 >> 12) & 0x3FF
+    out.subframe_counter = (word0 >> 22) & 0x7F
+    out.hdr_flags_raw = word0 >> 29
+    (out.timeline_ts, out.subframe_clock_ts, out.ref_delta_ts, out.ref_ts,
+     out.window_ts, out.ref_step_ts, out.window_lead_ts) = unpack_from(
+        '<IIiIIhH', data, 12)
+    if any(data[36:]):
+        out.tap_profile = list(unpack_from('<512H', data, 36))
 
 
 @register(
@@ -193,15 +294,16 @@ class Diag0xB11C:
     name="0xB11C",
     description=(
         "LTE LL1 per-subframe FW timeline — timer stamp (19.2 MHz XO on "
-        "632/760 B, 30.72 MHz Ts on 264/272/400/416 B), subframe index, SFN, "
-        "O_STMR, task slots (F3-grounded)"
+        "632/760 B, 30.72 MHz Ts on 264/272/400/416/1060 B), subframe index, "
+        "SFN, O_STMR, task slots, 512-tap delay profile (F3-grounded)"
     ),
-    version=7,
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Six sizes keyed on payload_size (264/272/400/416/632/760 B); word 0 "
+        "Seven sizes keyed on payload_size (264/272/400/416/632/760/1060 B); on "
+        "all but the last, word 0 "
         "is a hardware timer stamp stepping +19,200 (632/760 B, XO) or "
         "+30,720 (264/272/400/416 B, Ts) per 1 ms record, so byte 0 (`counter`) "
         "is its LSB and the log is version-less. F3-grounded on the xo "
@@ -212,23 +314,29 @@ class Diag0xB11C:
         "word @12 (mod 10) on 357/375. The 264 B T77W595 (MDM9625) layout "
         "is F3-grounded by lte_ml1_schdlr2_stm.c 'Current Subframe: %d/%d': "
         "SFN*10+subframe == @152*10 + @16 + 3 on 165,966/166,469 co-timed "
-        "events in 3 captures. The 272/400/416 B layouts are "
+        "events in 3 captures. The 1,060 B EM7355 (MDM9615) layout has a real "
+        "version byte (0x02 on 1,420,071/1,420,071) and a packed SFN/subframe "
+        "that equals the lte_LL1_cmd_proc_ul.c 'CIQ report sent at' print on "
+        "54/54 joined events (0 with a 777 ms shift). The 272/400/416 B layouts are "
         "structurally grounded only. Any other size (e.g. a truncated "
         "record) returns None (registry warning)."
     ),
     source_url="",
     issues=(),
     primary_issue=None,
-    fields_identified=13,
-    fields_parsed=13,
+    fields_identified=23,
+    fields_parsed=23,
     field_invariants={
-        "payload_size": {"enum": [264, 272, 400, 416, 632, 760]},
+        "payload_size": {"enum": [264, 272, 400, 416, 632, 760, 1060]},
         "frame_subframe_idx": {"range": [0, 9]},
         "sfn": {"range": [0, 1023]},
         "state_flag": {"enum": [0, 1, 2]},
+        "record_version": {"enum": [2]},
+        "subframe_counter": {"range": [0, 124]},
     },
-    # byte-0 is the LSB of a free-running timer stamp (NOT a DIAG version);
-    # payload_size is the layout key (layer-2 drops any foreign size).
+    # byte-0 is the LSB of a free-running timer stamp (NOT a DIAG version) on six of
+    # the seven layouts, so payload_size is the layout key. The 1,060 B layout does
+    # have a version byte; the parser checks it itself.
     version_less=True,
     wigle_direct=False,
     wigle_roles=("rat-context",),
@@ -239,6 +347,10 @@ def parse_0xb11c(log_time: int, data: bytes) -> Diag0xB11C | None:
     # layout) cannot be decoded — return None (registry WARN) instead of a
     # size-agnostic stub that layer-2's payload_size enum would drop silently.
     if len(data) not in _LAYOUT:
+        return None
+    # The 1,060 B layout has a version byte and packs its SFN/subframe in word 0.
+    # Another version or an impossible subframe means another layout.
+    if len(data) == 1060 and (data[0] != _TS1060_VERSION or data[1] & 0x0F > 9):
         return None
     counter = data[0]  # timer-stamp LSB, NOT a version (see docstring)
     if len(data) >= 8:
@@ -264,6 +376,9 @@ def parse_0xb11c(log_time: int, data: bytes) -> Diag0xB11C | None:
     )
     layout = _LAYOUT.get(len(data))
     if layout is None:
+        return out
+    if layout == "ts1060":
+        _decode_ts1060(out, data)
         return out
     ts0 = unpack_from('<I', data, 0)[0]
     out.layout = layout

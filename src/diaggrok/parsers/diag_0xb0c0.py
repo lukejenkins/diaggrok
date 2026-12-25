@@ -191,7 +191,14 @@ _NONV20_CHANNEL_NAMES_BY_VERSION: dict[int, dict[int, str]] = {
     # ECGI (MCC 310 / MNC 260 / TAC <tac>) matches the UperReader decode and the
     # same serving location seen in an EG95-NA v12 capture.
     # PCCH stays ct=4 (unique to the MDM9200-era enum; not the v9/v15 numbering).
-    2: {2: "BCCH-DL-SCH", 4: "PCCH"},
+    # ct=7 is UL-CCCH, from a Sierra MC7750 (MDM9600, SWI9600M_03.05.10.06AP)
+    # that transmits: 29 records / 8 captures, each with a same-tick 0x60
+    # EVENT_LTE_RRC_UL_MSG payload 05 01 (channel 5 = UL-CCCH, message 1 =
+    # rrcConnectionRequest) 29/29; stock tshark lte-rrc.ul.ccch 29/29 clean
+    # RRCConnectionRequest, every PDU 6 bytes; F3 lte_rrc_cep.c "Sent Access Req
+    # with Connection Request message to MAC" within 2 ms on 9/9. No Setup was
+    # ever received, so DL-CCCH / DCCH stay unobserved and unmapped.
+    2: {2: "BCCH-DL-SCH", 4: "PCCH", 7: "UL-CCCH"},
     # Pantech UML290 (MDM9600, L0290VWB522F.242 / L0290VWBB12F.248).
     # Same narrow layout as v2, but its own enum: the firmware's
     # canonical RRC channel number (the 0x60 EVENT_LTE_RRC_DL_MSG / UL_MSG
@@ -715,7 +722,7 @@ _VERSIONS_B0C0_4918: tuple[int, ...] = (0x01, 0x02, 0x06, 0x07, 0x09, 0x0C, 0x0D
 @register(LOG_LTE_RRC_OTA_MSG, domain="rrc",
     name="0xB0C0",
     description="Standard LTE RRC Over-The-Air message with ASN.1 PER-encoded content",
-    version=43,
+    version=44,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
@@ -787,7 +794,7 @@ def parse_0xb0c0(log_time: int, data: bytes) -> Diag0xB0C0 | None:
     Version 20 (primary, SDX20/MDM9607/SDX55):
         Fixed 19-byte header with u32 EARFCN at offset 6.
 
-    Other versions (1, 2, 7, 9, 12, 13, 14, 15, 24, 26, 27, 30):
+    Other versions (1, 2, 6, 7, 9, 12, 13, 14, 15, 24, 26, 27, 30):
         Variable header with version-dependent EARFCN width and SIB mask.
     """
     if not data or data[0] not in _VERSIONS_B0C0_4918:  # unknown version -> None (warned)

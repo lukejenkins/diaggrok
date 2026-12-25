@@ -1,99 +1,132 @@
-"""NR5G L1 Measurement Trigger (0xB8C8).
+"""NR5G firmware per-slot record, type 0x03 (0xB8C8); nested TLV.
 
-Small variable-payload records (16-68B) indicating NR5G ML1 measurement
-trigger events. 16B sentinel when idle; 24/28/36/44B when triggers fire.
+Working name "NR5G L1 Measurement Trigger" is historical. The record is a
+list of type 0x03 elements, one per 0.5 ms slot, each stamped with an SFN and
+slot. What the element body holds is not grounded, so its words stay raw.
 
-Header (16 bytes) — offsets measured corpus-wide, version-aware
-(2,020,811 records / 289 captures):
-    [0]     u8   version — 0x02 SDX55/SDX65 (572,776 = 28%) / 0x00 SDX62
-                 (1,448,035 = 72%). The registry version invariant.
-    [1]     u8   0x00 (invariant, both versions — 2,020,811/2,020,811)
-    [2]     u8   companion byte — 0x00 on v0x02 (SDX55), 0x02 on v0x00
-                 (SDX62). PERFECTLY anti-tracks [0] corpus-wide (byte0=0x02
-                 ⟺ byte2=0x00 ×572,776; byte0=0x00 ⟺ byte2=0x02 ×1,448,035).
-                 Exposed raw as ``companion``; same structure as 0xB8C0's [2].
-    [3]     u8   0x00 (invariant, both versions)
-    [4:8]   u32  record_descriptor — on v0x02 the low byte [4]=0xFC is a
-                 fixed marker; on v0x00 [4:8] is NOT a marker but per-record
-                 data (varied 0x00..0xFF), so the two versions have GENUINELY
-                 DIFFERENT header layouts, not just a version tag.
-    [8:12]  u32  trigger_config (includes trigger type in low bits)
-    [12:16] u32  tail / counter
+## Framing
 
-Body (when > 16 bytes): per-trigger entries; ``num_triggers`` counts
-8-byte strides past the 16B header (a size-derived CANDIDATE, not a
-field-decoded count).
+    [0:4]   u32  header word: byte 0 = version, byte 2 = ``companion``
+                 v0x02 (SDX55 class)          0x00000002
+                 v0x00 (SDX62 / SDX65 class)  0x00020000
+    v0x00 only:
+    [4:12]  u64  ``timestamp``: a free-running 19.2 MHz counter
+    then the TLV body, at [4] on v0x02 and [12] on v0x00
 
-Per-chipset version map (corpus-wide, byte0):
-    v0x02 (SDX55/SDX65): RM500Q, EM9190, RXM-G1, SIM8202, LV55, M2000, FN980
-    v0x00 (SDX62):       RM520N-GL, EM9291, RG520N-NA, cfw3212
-A shared size does not imply a shared format — each version is grounded on its own.
+The body is one 0xFC container holding elements and 4-byte 0xFE markers, or,
+on the rare multi-kilobyte record, a 0xFD-led flat list (``spill``). Every TLV
+opens with a u32 header (length INCLUDES the header):
 
-Fires with 0xB8C0 (Config) and 0xB8C9 (Results) as a related NR5G ML1
-measurement cluster (they share a subsystem, not a 1:1 snapshot instant —
-see 0xB8C0 for the tick-offset measurement).
+    bits  0..7   type
+    bits  8..19  length
+    bits 20..31  tag    the previous TLV's length in u32 words (1 after the
+                        container header or a marker)
+
+The idle record is a container holding two tag-1 markers (16 B on v0x02,
+24 B on v0x00). Corpus-wide (621 captures) all 5,010,096 records tile:
+5,010,018 containers and 78 spills.
+
+## Element (type 0x03)
+
+    word 0  elem_rev     0x00 on v0x02; on v0x00 0x10 (M3100, M3000B,
+                         RM520N-GL R01 firmware) or 0x30 (later firmware)
+    word 1  timing word  -- F3-GROUNDED
+              bits  0..4   timing_lo  raw (2 or 3)
+              bits  5..9   slot       0..19, never above: the place in the
+                                      10 ms frame in 0.5 ms units
+              bits 10..19  sfn        0..1023
+              bits 20..31  timing_hi  raw
+    word 2  descriptor   bits 0..2 = S, bits 3..5 = G, rest raw
+    v0x00 only:
+    word 3  raw (0 or 1)
+    then S single words, then G groups of 8 words
+
+The element length is always ``4 * (4 + S + 8 * G)`` bytes on v0x02 and four
+bytes more on v0x00 (all 8,124,479 corpus elements). The S and group words are
+not grounded; ``words`` carries everything after the timing word, raw.
+
+## Legacy header fields
+
+``record_descriptor`` and ``trigger_config`` are the raw u32s at [4] and [8].
+On v0x02 they are the container's TLV header and the first child's TLV
+header; on v0x00 they are the two halves of ``timestamp``. ``num_triggers``
+is ``(size - 16) // 8``, a size quotient and not a count. All three are kept
+for compatibility; use ``num_elements``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from struct import unpack_from
 from typing import Any
 
+from diaggrok.parsers._nr5g_fw_tlv import FwTlvElement, body_overruns, walk_fw_tlv
 from diaggrok.registry import register
 
+_V00_HEADER_WORD = 0x00020000
 
-# --- Ground-truth recipe -------------------------------------------------
-# Offline recipe (not hardware-run). The Telit FN980m (SDX55) emits v=0x02.
-# Corpus caveat: every FN980m 0xB8C8 record in the corpus is the 16B sentinel
-# (idle — num_triggers=0); the 8-byte per-trigger entries only appear when NR5G
-# L1 measurement events actually fire. So this is an event-correlation recipe
-# with a capture prerequisite: drive NR5G mobility (cell edge, handover,
-# neighbour appearing) so measurement triggers populate the body. The fields
-# ground by co-variation with observable NR signal changes, not by equality with
-# any single AT reply.
+
+# ── Ground-truth recipe — WiGLE-indirect (rat-context) ───────────────────────
+# 0xB8C8 is a per-slot NR5G firmware log. It carries no cell identity; its SFN
+# and slot place the neighbouring NR5G L1 records in frame time.
 #
-# ── F3-VERDICT v0x02: GROUND (SDX55/SDX65) ──
-# Structural + version-enumeration grounding, corpus-wide over all 572,776 v0x02
-# records (289-capture sweep; emitters RM500Q/EM9190/RXM-G1/SIM8202/LV55/M2000/
-# FN980). Header invariants: [0]=0x02, [1]=0x00, [2]=0x00 (companion, the version
-# discriminator — anti-tracks [0]), [3]=0x00; [4]=0xFC descriptor marker (v0x02-
-# specific); sizes {16 sentinel, 28, 36, 44}. 16B sentinel form
-# 02000000fc0c0000fe041000fe041000 (shares the B8C0/B8C9 SDX55 sentinel shape,
-# byte0 aside).
-# ── F3-VERDICT v0x00: GROUND (SDX62) ──
-# Structural + version-enumeration grounding, corpus-wide over all 1,448,035 v0x00
-# records (emitters RM520N-GL/EM9291/RG520N-NA/cfw3212). Header: [0]=0x00,
-# [1]=0x00, [2]=0x02 (companion), [3]=0x00; [4:8] is per-record data (not the
-# v0x02 0xFC marker) → v0x00 is a distinct header layout; sizes {24, 44}.
-# Oracles (both versions):
-#   • F3: present and build-matched (RXM-G1, 100% resolved) but silent on this
-#     code's trigger fields — the meas F3 sites (rflte_mc_meas.c, rfmeas_mc.c,
-#     rfmeas_mdsp.c, lte_LL1_meas_ncell.c) label RF-measurement execution (IRAT
-#     tune-away, script build, RF handles, source/target tech), never the ML1
-#     trigger values this code snapshots. No 1:1 co-emission site.
-#   • 0x60 events: absent in the F3-mask captures; events report state
-#     transitions, not per-slot L1 trigger values — not a source for these fields.
-#   • AT-side (T0→T2 correlation, RM500Q-AE v0x02): trigger_config vs rsrp_prx
-#     r=−0.957 (r_Δ −0.689, survives the co-drift test — highest |r| in the
-#     run), +0.877 vs sinr_prx. A field named trigger_config behaving like a
-#     signal magnitude is flagged CANDIDATE (stationary/1-cell/300s regime; an
-#     in-motion recapture is needed to confirm). Body per-trigger fields stay
-#     PARTIAL pending a neighbour-rich / mobility drive.
+# Timing word, both versions: the firmware's own ``nrfw_iu_cfg.c`` print
+# "cmd id = N, sfn = M, fr_unit_slotn = K" (plaintext 0x79) is matched by an
+# element logged within 20 ms of it. fr_unit_slotn counts 120 kHz slots, so
+# K = 4 * slot. Of every other ten-bit window of the first three element
+# words, the best matches 264 of 1,500 prints (M3000B) and under a tenth of
+# them on the other modems.
+#
+#   SFN     prints whose SFN equals that of an element logged within 20 ms,
+#           of the prints with any element that close
+#   null    the same count for SFN + 37
+#   slot    of the SFN matches, prints whose slot is among those elements
+#   early   the same count for the slot two before it. The logged run starts
+#           at the printed slot, so a right bit position leaves this near zero.
+#           (On the FX3100 it more often starts two slots after it: 643.)
+#
+#   ver    modem      print site          SFN          null  slot   early
+#   v0x00  RM520N-GL  nrfw_iu_cfg.c:5846  4,786/4,954  0     4,656  16
+#   v0x00  M3000B     nrfw_iu_cfg.c:5014  1,500/1,500  0     1,500  0
+#   v0x00  FX3100     nrfw_iu_cfg.c:5846  652/662      0     325    14
+#   v0x02  M2000      nrfw_iu_cfg.c:4425  438/502      0     378    4
+#   v0x02  RM500Q-AE  nrfw_iu_cfg.c:4423  222/230      0     216    6
+#
+#   The same prints moved 3.7 s match no SFN (0 of 497; the M3000B logs
+#   nothing that much later).
+#   On MW513U and R562L5 the print comes 6 to 12 slots ahead of the logged
+#   run, so it grades the SFN there (10/78 and 18/52, null 0) but not the slot.
+#
+# F3-VERDICT v0x00: GROUND. Framing and timing word (above).
+# F3-VERDICT v0x02: GROUND. Framing and timing word (above).
+# Other oracles:
+#   * The element body (S single words, G groups of eight) is not grounded,
+#     and F3 has not been searched for those words.
+#   * ``trigger_config`` once looked signal-like against AT-side RSRP on a
+#     v0x02 capture. On v0x02 it is the first child's TLV header (type, length,
+#     tag), so it varies only with the first element's length.
+#   * 0x60 events: none seen in the F3-bearing captures (earlier check). They
+#     report state changes, not per-slot values.
 
 @dataclass
 class Diag0xB8C8:
-    """NR5G L1 Measurement Trigger (0xB8C8)."""
+    """NR5G firmware per-slot record, type 0x03 (0xB8C8)."""
 
     log_time: int
     version: int
-    companion: int  # raw [2] — chipset-family/format discriminator (anti-tracks version)
+    companion: int  # raw [2]: 0x00 on v0x02, 0x02 on v0x00
     record_descriptor: int
     trigger_config: int
     payload_size: int
     num_triggers: int
+    timestamp: int | None = None  # v0x00: u64 [4:12], 19.2 MHz counter
+    tiled: bool = False  # the TLV walk covered the payload exactly
+    spill: bool = False  # 0xFD-led flat list instead of a 0xFC container
+    num_elements: int = 0
+    num_markers: int = 0
+    elements: list[FwTlvElement] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "type": "Diag0xB8C8",
             "log_time": self.log_time,
             "version": self.version,
@@ -102,34 +135,60 @@ class Diag0xB8C8:
             "trigger_config": self.trigger_config,
             "payload_size": self.payload_size,
             "num_triggers": self.num_triggers,
+            "tiled": self.tiled,
+            "spill": self.spill,
+            "num_elements": self.num_elements,
+            "num_markers": self.num_markers,
+            "elements": [
+                {
+                    "elem_type": e.elem_type,
+                    "length": e.length,
+                    "tag": e.tag,
+                    "elem_rev": e.elem_rev,
+                    "timing_word": e.timing_word,
+                    "sfn": e.sfn,
+                    "slot": e.slot,
+                    "timing_lo": e.timing_lo,
+                    "timing_hi": e.timing_hi,
+                    "words": e.words,
+                }
+                for e in self.elements
+            ],
         }
+        if self.timestamp is not None:
+            d["timestamp"] = self.timestamp
+        return d
 
 
 @register(
     0xB8C8,
     name="0xB8C8",
-    description="NR5G L1 measurement trigger events — small variable-payload (16-68B), v=0x02 (SDX55/65, GROUND) + v=0x00 (SDX62, GROUND)",
-    version=7,
+    description="NR5G firmware per-slot record (nested TLV, type 0x03 elements): F3-grounded SFN/slot per element; v=0x02 (SDX55 class), v=0x00 (SDX62 / SDX65 class, with a 19.2 MHz timestamp)",
+    version=8,
     author="Luke Jenkins",
     author_url="https://github.com/lukejenkins",
     source_type="re",
     source_detail=(
-        "Two versions, each grounded structurally corpus-wide (572,776 v0x02 "
-        "SDX55/SDX65 + 1,448,035 v0x00 SDX62 records over 289 captures). The "
-        "companion byte [2] anti-tracks the version, and the header layouts "
-        "differ ([4]=0xFC marker only on v0x02). The body is a 0xFC container "
-        "(u32 type:8|length:12, length incl. header) at [4] (v0x02) / [12] "
-        "(v0x00); a container whose length overruns the payload (truncated "
-        "record) returns None (registry WARN). Sizes 16B (sentinel) to 68B; "
-        "8-byte trigger entries follow the 16B header. Cross-modem fixtures "
-        "from RM500Q + RM520N-GL. F3 is present but silent on the trigger "
-        "fields; the "
-        "trigger_config↔rsrp_prx correlation is a candidate only, and "
-        "num_triggers is size-derived."
+        "Both versions are one nested TLV after the record header (4 bytes on "
+        "v0x02, 12 on v0x00, which adds a u64 19.2 MHz counter): a 0xFC "
+        "container, or on rare multi-kilobyte records a 0xFD-led flat list, of "
+        "type 0x03 elements and 0xFE markers (u32 type:8|length:12|tag:12, "
+        "length incl. header, tag = the previous TLV's length in words). All "
+        "5,010,096 corpus records tile (621 captures, 78 of them flat "
+        "lists). Each element opens with a revision word and a timing word "
+        "whose SFN and slot match the firmware's F3 print on RM520N-GL, M3000B "
+        "and FX3100 (v0x00) and on M2000 and RM500Q-AE (v0x02). The element "
+        "length follows from two counts in the next word; the body words are "
+        "raw. A body that overruns the payload (truncated record) returns None "
+        "(registry WARN), as does any v0x00 record that does not tile or lacks "
+        "its header word; an untiled v0x02 body keeps the header-only decode "
+        "with tiled=False. record_descriptor, trigger_config and num_triggers "
+        "are kept for compatibility: they are TLV headers (v0x02), counter "
+        "halves (v0x00) and a size quotient."
     ),
     source_url="",
-    fields_identified=6,
-    fields_parsed=6,
+    fields_identified=16,
+    fields_parsed=16,
     issues=(),
     field_invariants={
         "version": {"enum": [0x00, 0x02]},
@@ -143,32 +202,32 @@ def parse_0xb8c8(log_time: int, data: bytes) -> Diag0xB8C8 | None:
     version = data[0]
     if version not in (0x00, 0x02):
         return None
-    # The body is a 0xFC container (u32 header type:8 | length:12,
-    # length incl. header) at [4] on v0x02 and at [12] on v0x00 (after the
-    # v0x00 preamble); its length equals size-4 / size-12 on every sampled
-    # record. A container overrunning the payload means truncation — fail
-    # LOUD (registry WARN). Bytes beyond the container chain are tolerated.
-    off = 4 if version == 0x02 else 12
-    while off + 4 <= len(data) and data[off] == 0xFC:
-        clen = (unpack_from("<I", data, off)[0] >> 8) & 0xFFF
-        if clen < 4:
-            break
-        if off + clen > len(data):
-            return None
-        off += clen
-    companion = data[2]  # raw [2] — anti-tracks version (see docstring)
-    record_descriptor = unpack_from("<I", data, 4)[0]
-    trigger_config = unpack_from("<I", data, 8)[0]
-
+    start = 4 if version == 0x02 else 12
+    # A body that declares more bytes than the record holds was cut short:
+    # fail loud (registry WARN) on both versions.
+    if body_overruns(data, start):
+        return None
+    walk = walk_fw_tlv(data, start)
+    # A zero version byte is weak evidence on its own, so v0x00 must also
+    # carry its full header word and tile. A v0x02 record that does not tile
+    # keeps the header-only decode, with ``tiled`` False.
+    if version == 0x00 and (
+        walk is None or unpack_from("<I", data, 0)[0] != _V00_HEADER_WORD
+    ):
+        return None
     extra = len(data) - 16
-    num_triggers = max(0, extra // 8) if extra > 0 else 0
-
     return Diag0xB8C8(
         log_time=log_time,
         version=version,
-        companion=companion,
-        record_descriptor=record_descriptor,
-        trigger_config=trigger_config,
+        companion=data[2],
+        record_descriptor=unpack_from("<I", data, 4)[0],
+        trigger_config=unpack_from("<I", data, 8)[0],
         payload_size=len(data),
-        num_triggers=num_triggers,
+        num_triggers=max(0, extra // 8) if extra > 0 else 0,
+        timestamp=unpack_from("<Q", data, 4)[0] if version == 0x00 else None,
+        tiled=walk is not None,
+        spill=walk.spill if walk else False,
+        num_elements=len(walk.elements) if walk else 0,
+        num_markers=walk.num_markers if walk else 0,
+        elements=walk.elements if walk else [],
     )
